@@ -45,14 +45,6 @@ export function FileViewer({
 }) {
   const layer = useRef<HTMLDivElement>(null);
   const image = useRef<HTMLImageElement>(null);
-  const zoomControl = useRef<HTMLButtonElement | null>(null);
-  const setZoomControl = useCallback((node: HTMLButtonElement | null) => {
-    const previous = zoomControl.current;
-    // Retiring the focused zoom button must not strand the viewer keyboard.
-    // Never move focus back from the file list or another window.
-    if (!node && previous && document.activeElement === previous) layer.current?.focus({ preventScroll: true });
-    zoomControl.current = node;
-  }, []);
   const entry = entries[index];
   const pdf = isPDFPreviewable(entry.name);
   const text = !pdf && isTextPreviewable(entry.name);
@@ -72,9 +64,10 @@ export function FileViewer({
       if (focused === document.body || viewer?.contains(focused)) returnTo?.focus({ preventScroll: true });
     };
   }, []);
-  // The ref of what the stage shows of a file that can take the focus. It goes
-  // with the file, and the focus in it goes to the viewer, whose keys would
-  // otherwise stop working; the cleanup runs while it is still in the page.
+  // The ref of what can take the focus and goes with the file: what the stage
+  // shows of it, the zoom button, and the paging buttons, which a PDF has
+  // elsewhere. The focus in it goes to the viewer, whose keys would otherwise
+  // stop working; the cleanup runs while it is still in the page.
   const keepFocus = useCallback(
     (shown: HTMLElement | null) => () => {
       if (shown?.contains(document.activeElement)) layer.current?.focus({ preventScroll: true });
@@ -162,7 +155,7 @@ export function FileViewer({
             <button
               type="button"
               className={viewerStyles.fvIcon}
-              ref={setZoomControl}
+              ref={keepFocus}
               aria-label={zoomed ? "适合窗口" : "实际大小"}
               title={zoomed ? "适合窗口" : "实际大小"}
               onClick={() => setZoomed(!zoomed)}
@@ -285,6 +278,7 @@ export function FileViewer({
         <>
           <button
             type="button"
+            ref={keepFocus}
             className={`${viewerStyles.fvStep} ${viewerStyles.prev}`}
             aria-label="上一个"
             title="上一个 (←)"
@@ -294,6 +288,7 @@ export function FileViewer({
           </button>
           <button
             type="button"
+            ref={keepFocus}
             className={`${viewerStyles.fvStep} ${viewerStyles.next}`}
             aria-label="下一个"
             title="下一个 (→)"
@@ -304,7 +299,7 @@ export function FileViewer({
         </>
       )}
       {many && pdf && (
-        <nav className={viewerStyles.fvPager} aria-label="切换文件">
+        <nav ref={keepFocus} className={viewerStyles.fvPager} aria-label="切换文件">
           <button type="button" aria-label="上一个" onClick={() => step(-1)}>
             <ChevronLeft />
           </button>

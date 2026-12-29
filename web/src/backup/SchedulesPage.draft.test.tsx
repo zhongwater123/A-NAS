@@ -121,6 +121,23 @@ it("keeps a draft and requires a read-only comparison before overwriting observe
   }
 });
 
+it("takes the number typed after the count was cleared, and keeps the old one when none is", async () => {
+  const { user, stop } = await setup();
+  try {
+    await user.click(card().getByRole("radio", { name: /^自定义/ }));
+    const keep = card().getByRole("spinbutton", { name: "保留份数" });
+    await user.clear(keep);
+    await user.type(keep, "30");
+    expect(keep).toHaveValue(30);
+    expect(card().getByText("可回到最近 30 天内的任一份")).toBeVisible();
+    await user.clear(keep);
+    await user.tab();
+    expect(keep).toHaveValue(30);
+  } finally {
+    stop();
+  }
+});
+
 it("withdraws an old comparison after a new read or draft edit, and discards without writing", async () => {
   const { user, refresh, reads, writes, editHour, stop } = await setup();
   try {
@@ -196,98 +213,65 @@ it("clears an already adopted draft and follows the next confirmed read", async 
   }
 });
 
+const refusal = (status: number, code: string) => () => Response.json({ error: { code, message: code } }, { status });
+const lost = "没有收到 NAS 的答复，请核对设置";
+
 it.each([
-  { label: "partial HTTP 200", status: 200, partial: true, wrongSpace: false },
-  { label: "wrong-space HTTP 200", status: 200, partial: false, wrongSpace: true },
-  { label: "complete HTTP 202", status: 202, partial: false, wrongSpace: false },
-  { label: "a service error HTTP 503", status: 503, partial: false, wrongSpace: false },
-  { label: "a request timeout HTTP 408", status: 408, partial: false, wrongSpace: false },
-  { label: "an access change HTTP 403", status: 403, partial: false, wrongSpace: false },
-])("keeps the schedule draft after $label and only rereads when asked", async ({ status, partial, wrongSpace }) => {
-  const { user, reads, scheduleReadIds, editHour, stop } = await setup(true);
-  const other = within(await screen.findByRole("region", { name: "共享空间的定时快照" }));
-  expect(other.getByRole("switch")).not.toBeChecked();
-  let writes = 0;
-  const readBefore = reads.schedule;
-  const seen = scheduleReadIds.length;
+  { label: "a refusal", answer: refusal(422, "validation_failed"), text: "填写的内容不符合要求" },
+  { label: "a refusal that can come after the write", answer: refusal(403, "forbidden"), text: "没有权限执行这项操作" },
+  { label: "a proxy error", answer: refusal(503, "request_failed"), text: lost },
+  { label: "a partial reply", answer: () => Response.json({ spaceId: ownSpace.id, enabled: true }), text: lost },
+  { label: "another space's reply", answer: () => Response.json(schedule(sharedSpace)), text: lost },
+])("keeps the draft after $label, reads that space's schedule once and can save again", async ({ answer, text }) => {
+  const { user, reads, scheduleReadIds, writes, editHour, stop } = await setup(true);
+  await screen.findByRole("region", { name: "共享空间的定时快照" });
+  const before = reads.schedule;
   server.use(
-    http.put("/api/v1/spaces/{spaceId}/snapshot-schedule", ({ response }) => {
-      writes++;
-      if (status >= 400) return response.untyped(Response.json({ error: { code: "request_failed" } }, { status }));
-      return response.untyped(
-        Response.json(
-          partial
-            ? { spaceId: ownSpace.id, enabled: true }
-            : schedule(ownSpace, { enabled: true, time: "09:00", ...(wrongSpace && { spaceId: sharedSpace.id }) }),
-          { status },
-        ),
-      );
+    http.put("/api/v1/spaces/{spaceId}/snapshot-schedule", ({ response }) => response.untyped(answer()), {
+      once: true,
     }),
   );
   try {
     editHour("04");
     await user.click(button("保存"));
-    expect(await card().findByText(/无法确认保存结果，草稿仍在/)).toBeVisible();
+    expect(await screen.findByRole("alert")).toHaveTextContent(text);
+    expect(screen.queryByText(/个人空间将每天/)).toBeNull();
+    expect(reads.schedule).toBe(before + 1);
+    expect(scheduleReadIds.at(-1)).toBe(ownSpace.id);
     expect(hour()).toHaveValue("04");
-    expect(button("保存")).toBeDisabled();
-    expect(screen.queryByText(/个人空间将每天/)).not.toBeInTheDocument();
-    expect(reads.schedule).toBe(readBefore);
-    expect(scheduleReadIds.slice(seen)).toEqual([]);
-    expect(other.getByRole("switch")).not.toBeChecked();
-    expect(writes).toBe(1);
-    if (status === 403) {
-      const deniedReads: string[] = [];
-      server.use(
-        http.get("/api/v1/spaces/{spaceId}/snapshot-schedule", ({ params, response }) => {
-          if (deniedReads.length) return;
-          deniedReads.push(params.spaceId);
-          return response(403).json({ error: { code: "forbidden", message: "not allowed" } });
-        }),
-      );
-      await user.click(button("读取设备设置"));
-      await waitFor(() => {
-        expect(deniedReads).toEqual([ownSpace.id]);
-        expect(button("读取设备设置")).toBeEnabled();
-      });
-      expect(button("保存")).toBeDisabled();
-      expect(hour()).toHaveValue("04");
-      expect(writes).toBe(1);
-      expect(other.getByRole("switch")).not.toBeChecked();
-    }
-    await user.click(button("读取设备设置"));
-    await waitFor(() => expect(button("保存")).toBeEnabled());
-    expect(reads.schedule).toBe(readBefore + 1);
-    expect(scheduleReadIds.slice(seen)).toEqual([ownSpace.id]);
-    expect(other.getByRole("switch")).not.toBeChecked();
-    expect(hour()).toHaveValue("04");
-    editHour("05");
-    expect(hour()).toHaveValue("05");
-    expect(writes).toBe(1);
+    await user.click(button("保存"));
+    expect(await screen.findByText("个人空间将每天 04:00拍摄快照")).toBeVisible();
+    expect(writes).toHaveLength(1);
   } finally {
     stop();
   }
 });
 
-it.each([
-  { code: "volume_unavailable", status: 423, notice: /无法确认保存结果，草稿仍在。数据卷当前不可用/ },
-  { code: "not_allowed_for_vnas", status: 403, notice: undefined },
-])("words a save that ends in $code", async ({ code, status, notice }) => {
-  const { user, editHour, stop } = await setup(true);
+it("holds saving after no answer until the schedule could be read", async () => {
+  const { user, writes, editHour, stop } = await setup();
+  let failing = 0;
   server.use(
-    http.put("/api/v1/spaces/{spaceId}/snapshot-schedule", ({ response }) =>
-      response.untyped(Response.json({ error: { code, message: code } }, { status })),
-    ),
+    http.put("/api/v1/spaces/{spaceId}/snapshot-schedule", () => {
+      failing = 2;
+      return Response.error();
+    }),
+    http.get("/api/v1/spaces/{spaceId}/snapshot-schedule", () => (failing-- > 0 ? Response.error() : undefined)),
   );
   try {
     editHour("04");
     await user.click(button("保存"));
-    if (notice) expect(await card().findByText(notice)).toBeVisible();
-    else {
-      // Refused before the request reached the schedule: the draft can be saved again.
-      expect(await screen.findByRole("alert")).toBeVisible();
-      expect(button("保存")).toBeEnabled();
-      expect(card().queryByText(/无法确认保存结果/)).toBeNull();
-    }
+    const line = "没有收到 NAS 的答复，设置也没有更新";
+    expect(await card().findByText(line)).toBeVisible();
+    expect(button("保存")).toBeDisabled();
+    await user.click(button("重新读取"));
+    await waitFor(() => expect(failing).toBe(0));
+    expect(await card().findByText(line)).toBeVisible();
+    expect(button("保存")).toBeDisabled();
+    await user.click(button("重新读取"));
+    await waitFor(() => expect(card().queryByText(line)).toBeNull());
+    expect(button("保存")).toBeEnabled();
+    expect(hour()).toHaveValue("04");
+    expect(writes).toHaveLength(0);
   } finally {
     stop();
   }

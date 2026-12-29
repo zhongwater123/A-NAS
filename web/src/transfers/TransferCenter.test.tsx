@@ -79,121 +79,6 @@ const open = () => {
 };
 
 describe("传输中心", () => {
-  it("can check an omitted row without accepting an older LIST reply or sending another LIST", async () => {
-    const row = transfer({ id: "dismissed-download", name: "待核对.txt" });
-    listed = [row];
-    let holdList = false;
-    let listReads = 0;
-    const { promise: stale, resolve: release } = deferred();
-    let reads = 0;
-    let deletes = 0;
-    server.use(
-      http.get("/api/v1/transfers", async ({ response }) => {
-        listReads++;
-        if (holdList) {
-          await stale;
-          return response(200).json({ items: [row] });
-        }
-        return response(200).json({ items: listed });
-      }),
-      http.delete("/api/v1/transfers/{transferId}", ({ response }) => {
-        deletes++;
-        return response.untyped(HttpResponse.json(apiError("unavailable"), { status: 503 }));
-      }),
-      http.get("/api/v1/transfers/{transferId}", ({ response }) => {
-        reads++;
-        return response.untyped(HttpResponse.json(apiError("not_found"), { status: 404 }));
-      }),
-    );
-    transferStore.attach("user:alice");
-    open();
-    const user = userEvent.setup();
-    try {
-      await user.click(await screen.findByRole("button", { name: /传输记录/ }));
-      const title = await screen.findByText(row.name);
-      const original = title.closest<HTMLElement>(`.${styles.tcHistoryRow}`)!;
-      await user.click(within(original).getByRole("button", { name: "从列表移除" }));
-      const check = await screen.findByRole("button", { name: /核对单条清除结果/ });
-      listed = [];
-      await act(() => transferStore.refresh());
-      expect(screen.queryByText(row.name)).not.toBeInTheDocument();
-      expect(check).toBeVisible();
-      holdList = true;
-      const before = listReads;
-      let refreshing!: Promise<void>;
-      act(() => {
-        refreshing = transferStore.refresh();
-      });
-      await waitFor(() => expect(listReads).toBe(before + 1));
-      await user.click(check);
-      await waitFor(() => expect(check).not.toBeInTheDocument());
-      await act(async () => {
-        release();
-        await refreshing;
-      });
-      expect(screen.queryByText(row.name)).not.toBeInTheDocument();
-      expect(reads).toBe(1);
-      expect(deletes).toBe(1);
-      expect(listReads).toBe(before + 1);
-    } finally {
-      release();
-    }
-  });
-
-  it("offers a record again when the check finds it still there", async () => {
-    const row = transfer({ id: "kept", name: "仍在.txt" });
-    listed = [row];
-    let deletes = 0;
-    server.use(
-      http.delete("/api/v1/transfers/{transferId}", ({ response }) => {
-        if (++deletes === 1) return response.untyped(HttpResponse.json(apiError("unavailable"), { status: 503 }));
-        listed = [];
-        return response(204).empty();
-      }),
-      http.get("/api/v1/transfers/{transferId}", ({ response }) => response(200).json(row)),
-    );
-    transferStore.attach("user:alice");
-    open();
-    const user = userEvent.setup();
-    await user.click(await screen.findByRole("button", { name: /传输记录/ }));
-    await screen.findByText(row.name);
-    await user.click(screen.getByRole("button", { name: "从列表移除" }));
-    expect(screen.getByRole("button", { name: "清除记录" })).toBeDisabled();
-    await user.click(await screen.findByRole("button", { name: /核对单条清除结果/ }));
-    expect(await screen.findByText("“仍在.txt”的记录仍在，可以再次移除。")).toBeVisible();
-    expect(screen.getByRole("button", { name: "清除记录" })).toBeEnabled();
-    expect(deletes).toBe(1);
-    await user.click(screen.getByRole("button", { name: "从列表移除" }));
-    await waitFor(() => expect(screen.queryByText(row.name, { exact: true })).not.toBeInTheDocument());
-    expect(deletes).toBe(2);
-  });
-
-  it("offers the check beside a failed upload whose removal is uncertain", async () => {
-    server.use(
-      http.delete("/api/v1/transfers/{transferId}", ({ response }) =>
-        response.untyped(HttpResponse.json(apiError("unavailable"), { status: 503 })),
-      ),
-      http.get("/api/v1/transfers/{transferId}", ({ response }) =>
-        response.untyped(HttpResponse.json(apiError("not_found"), { status: 404 })),
-      ),
-    );
-    transferStore.attach("user:alice");
-    transferStore.enqueue([{ file: new File(["x"], "失败.txt") }], target);
-    await waitFor(() => expect(tus.uploads).toHaveLength(1));
-    act(() => {
-      tus.uploads[0].created("failed-upload");
-      tus.uploads[0].fail("PATCH", 423, "upload_failed", "failed");
-    });
-    open();
-    const user = userEvent.setup();
-    await user.click(await screen.findByRole("button", { name: "从列表移除" }));
-    const check = await screen.findByRole("button", { name: "核对单条清除结果：失败.txt" });
-    expect(screen.queryByRole("button", { name: "从列表移除" })).toBeNull();
-    await user.click(check);
-    await waitFor(() => expect(screen.queryByText("失败.txt")).not.toBeInTheDocument());
-    expect(check).not.toBeInTheDocument();
-  });
-
   it("says that the NAS is saving a file it has in full", async () => {
     listed = [
       transfer({
@@ -266,25 +151,6 @@ describe("传输中心", () => {
     );
   });
 
-  it("takes a record the NAS no longer has as removed", async () => {
-    const row = transfer({ id: "gone", name: "已不在.txt" });
-    listed = [row];
-    server.use(
-      http.delete("/api/v1/transfers/{transferId}", ({ response }) => {
-        listed = [];
-        return response.untyped(HttpResponse.json(apiError("not_found"), { status: 404 }));
-      }),
-    );
-    transferStore.attach("user:alice");
-    open();
-    const user = userEvent.setup();
-    await user.click(await screen.findByRole("button", { name: /传输记录/ }));
-    await screen.findByText(row.name);
-    await user.click(screen.getByRole("button", { name: "从列表移除" }));
-    await waitFor(() => expect(screen.queryByText(row.name)).not.toBeInTheDocument());
-    expect(screen.queryByRole("button", { name: /核对单条清除结果/ })).toBeNull();
-  });
-
   it("allows a second completed row to be cleared while the first reply is pending", async () => {
     const first = transfer({ id: "download-first", name: "第一条.txt" });
     const second = transfer({ id: "download-second", name: "第二条.txt" });
@@ -325,128 +191,40 @@ describe("传输中心", () => {
     }
   });
 
-  it("keeps one dismissed row until the DELETE reply and checks ambiguity without replay", async () => {
-    const row = transfer({ name: "待核对的传输.txt" });
-    listed = [row];
-    const { promise: reply, resolve: release } = deferred();
-    let deletes = 0;
-    let checks = 0;
+  it("keeps every record until the NAS confirms a clear, then all that had not finished", async () => {
+    listed = [transfer({ name: "NAS 已完成.txt" })];
+    const { promise: delayed, resolve: release } = deferred();
     server.use(
-      http.delete("/api/v1/transfers/{transferId}", async ({ response }) => {
-        deletes += 1;
-        await reply;
-        return response.untyped(HttpResponse.json(apiError("unavailable"), { status: 503 }));
-      }),
-      http.get("/api/v1/transfers/{transferId}", ({ response }) => {
-        checks += 1;
-        return response.untyped(HttpResponse.json(apiError("not_found"), { status: 404 }));
+      http.delete("/api/v1/transfers", async ({ response }) => {
+        await delayed;
+        listed = [];
+        return response(204).empty();
       }),
     );
     transferStore.attach("user:alice");
+    const track = (key: string, name: string) =>
+      transferStore.trackExternal({ key, app: "photos", name, size: 42, label: "相册" }, { queued: true });
+    track("done", "本地已完成.txt").done();
+    const queued = track("queued", "排队中的.txt");
     open();
     const user = userEvent.setup();
     try {
       await user.click(await screen.findByRole("button", { name: /传输记录/ }));
-      await screen.findByText(row.name);
-      await user.click(screen.getByRole("button", { name: "从列表移除" }));
-      await waitFor(() => expect(deletes).toBe(1));
-      expect(screen.getByText(row.name, { exact: true })).toBeVisible();
-      expect(checks).toBe(0);
-      listed = [];
+      await screen.findByText("NAS 已完成.txt");
+      const clear = screen.getByRole("button", { name: "清除记录" });
+      await user.click(clear);
+      expect(clear).toBeDisabled();
+      expect(screen.getByText("NAS 已完成.txt")).toBeVisible();
+      expect(screen.getByText("本地已完成.txt")).toBeVisible();
       release();
-      await user.click(await screen.findByRole("button", { name: /核对单条清除结果/ }));
-      await waitFor(() => expect(screen.queryByText(row.name)).not.toBeInTheDocument());
-      expect(checks).toBe(1);
-      expect(deletes).toBe(1);
+      await waitFor(() => expect(screen.queryByText("NAS 已完成.txt")).not.toBeInTheDocument());
+      expect(screen.queryByText("本地已完成.txt")).not.toBeInTheDocument();
+      act(() => queued.done());
+      expect(await screen.findByText("排队中的.txt")).toBeVisible();
     } finally {
       release();
     }
   });
-
-  it.each([
-    { status: 204, committed: true },
-    { status: 503, committed: true },
-    { status: 503, committed: false },
-    { status: 202, committed: false },
-  ])(
-    "keeps transfer records until the clear response is known ($status, committed=$committed)",
-    async ({ status, committed }) => {
-      listed = [transfer({ name: "NAS 已完成.txt" })];
-      const { promise: delayed, resolve: release } = deferred();
-      let deletes = 0;
-      let reads = 0;
-      server.use(
-        http.get("/api/v1/transfers", ({ response }) => {
-          reads++;
-          return response(200).json({ items: listed });
-        }),
-        http.delete("/api/v1/transfers", async ({ response }) => {
-          deletes++;
-          await delayed;
-          if (committed) listed = [];
-          if (status === 204) return response(204).empty();
-          if (status === 202) return response.untyped(new HttpResponse(null, { status }));
-          return response.untyped(HttpResponse.json(apiError("unavailable"), { status }));
-        }),
-      );
-      transferStore.attach("user:alice");
-      transferStore
-        .trackExternal({
-          key: "local-clear-history",
-          app: "photos",
-          name: "本地已完成.txt",
-          size: 42,
-          label: "相册",
-        })
-        .done();
-      const queued = transferStore.trackExternal(
-        { key: "local-active-history", app: "photos", name: "排队中的.txt", size: 42, label: "相册" },
-        { queued: true },
-      );
-      open();
-      const user = userEvent.setup();
-      try {
-        await user.click(await screen.findByRole("button", { name: /传输记录/ }));
-        await screen.findByText("NAS 已完成.txt");
-        const clear = screen.getByRole("button", { name: "清除记录" });
-        await user.click(clear);
-        await waitFor(() => expect(deletes).toBe(1));
-        expect(clear).toBeDisabled();
-        expect(screen.getByText("NAS 已完成.txt")).toBeVisible();
-        expect(screen.getByText("本地已完成.txt")).toBeVisible();
-        await user.click(clear);
-        const before = reads;
-        release();
-        await waitFor(() => expect(reads).toBeGreaterThan(before));
-        if (status === 204) {
-          await waitFor(() => expect(screen.queryByText("NAS 已完成.txt")).not.toBeInTheDocument());
-          expect(screen.queryByText("本地已完成.txt")).not.toBeInTheDocument();
-        } else {
-          expect(await screen.findByText(/无法确认清除记录的结果/)).toBeVisible();
-          if (committed) expect(screen.queryByText("NAS 已完成.txt")).not.toBeInTheDocument();
-          else expect(screen.getByText("NAS 已完成.txt")).toBeVisible();
-          expect(screen.getByText("本地已完成.txt")).toBeVisible();
-          await user.click(screen.getByRole("button", { name: "关闭提示" }));
-          expect(screen.queryByText(/无法确认清除记录的结果/)).toBeNull();
-        }
-        expect(deletes).toBe(1);
-        await user.click(screen.getByRole("button", { name: /正在传输/ }));
-        expect(screen.getByText("排队中的.txt")).toBeVisible();
-        act(() => {
-          queued.start();
-          queued.progress(0.5);
-        });
-        expect(transferStore.getSnapshot().external).toContainEqual(
-          expect.objectContaining({ key: "local-active-history", phase: "running", progress: 0.5 }),
-        );
-        act(() => queued.done());
-        await user.click(screen.getByRole("button", { name: /传输记录/ }));
-        expect(screen.getByText("排队中的.txt")).toBeVisible();
-      } finally {
-        release();
-      }
-    },
-  );
 
   it("clears a completed upload enriched during confirmation without consuming a reactivated upload", async () => {
     let releaseReceipt!: () => void;
@@ -495,7 +273,7 @@ describe("传输中心", () => {
       releaseReceipt();
       await screen.findByText("已保存为“改名后.txt”");
       releaseClear();
-      await waitFor(() => expect(transferStore.getSnapshot().historyClear).toBeUndefined());
+      await waitFor(() => expect(transferStore.getSnapshot().clearing).toBe(false));
       expect(screen.queryByText("已完成.txt")).not.toBeInTheDocument();
       expect(screen.queryByText("已保存为“改名后.txt”")).not.toBeInTheDocument();
       expect(receiptReads).toBe(1);
@@ -532,7 +310,8 @@ describe("传输中心", () => {
     await user.click(await screen.findByRole("button", { name: /传输记录/ }));
     await screen.findByText("旧记录.txt");
     await user.click(screen.getByRole("button", { name: "清除记录" }));
-    const notice = await screen.findByText(/清除已确认，暂时无法刷新/);
+    const notice = await screen.findByText("无法刷新 NAS 传输列表");
+    expect(screen.queryByText(/没有收到 NAS 的答复/)).not.toBeInTheDocument();
     expect(screen.getByText("旧记录.txt")).toBeVisible();
     unavailable = false;
     await act(() => transferStore.refresh());
@@ -569,7 +348,6 @@ describe("传输中心", () => {
         await delayed;
       });
       expect(screen.getByText("新账号记录.txt")).toBeVisible();
-      expect(screen.queryByText(/无法确认清除记录的结果/)).not.toBeInTheDocument();
     } finally {
       release();
     }
@@ -788,6 +566,19 @@ describe("传输中心", () => {
     expect(within(batch).getByRole("article", { name: "上传 a.jpg" })).toBeTruthy();
   });
 
+  it("counts a batch's finished files as records once the whole batch is listed there", async () => {
+    transferStore.attach("user:alice");
+    transferStore.enqueue([{ file: new File(["12345678"], "a.jpg") }, { file: new File(["1234"], "b.jpg") }], target);
+    await waitFor(() => expect(tus.uploads).toHaveLength(2));
+    open();
+    const user = userEvent.setup();
+    act(() => tus.uploads[0].options.onSuccess());
+    await user.click(screen.getByRole("button", { name: "传输记录" }));
+    expect(await screen.findByText("还没有传输记录")).toBeTruthy();
+    act(() => tus.uploads[1].options.onSuccess());
+    expect(await screen.findByRole("button", { name: /^传输记录 ?2$/ })).toBeTruthy();
+  });
+
   it("explains a full volume and continues when asked", async () => {
     transferStore.attach("user:alice");
     transferStore.enqueue([{ file: new File(["1234"], "big.iso") }], target);
@@ -807,6 +598,7 @@ describe("传输中心", () => {
     const yesterday = new Date(Date.now() - 86_400_000).toISOString();
     listed = [
       transfer(),
+      transfer({ id: "download-2", name: "旅行.zip", state: "canceled" }),
       transfer({
         id: "upload-1",
         direction: "upload",
@@ -831,7 +623,11 @@ describe("传输中心", () => {
       expect.stringContaining("/api/v1/transfers/download-1/content"),
     );
     await user.click(screen.getByRole("radio", { name: "失败与取消" }));
-    expect(screen.queryByRole("region", { name: "今天" })).toBeNull();
+    expect(screen.queryByText("片段.mp4")).toBeNull();
+    // The NAS refuses to start a canceled download again.
+    const canceled = within(screen.getByRole("region", { name: "今天" }));
+    expect(canceled.getByText("旅行.zip")).toBeTruthy();
+    expect(canceled.queryByRole("button", { name: "重新下载" })).toBeNull();
   });
 
   it("continues uploads a closed page left behind once the same files are picked", async () => {

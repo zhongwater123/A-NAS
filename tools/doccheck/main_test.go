@@ -422,6 +422,30 @@ func TestValidateDocumentationKeepsTheSkillsCopyIdentical(t *testing.T) {
 	}
 }
 
+func TestValidateDocumentationCapsContributing(t *testing.T) {
+	tests := map[string]struct {
+		documents map[string]string
+		want      []string
+	}{
+		"within the cap": {documents: map[string]string{
+			contributingFile:           strings.Repeat("x", contributingMaxBytes),
+			"docs/" + contributingFile: strings.Repeat("x", contributingMaxBytes+1),
+		}},
+		"over": {
+			documents: map[string]string{contributingFile: strings.Repeat("x", contributingMaxBytes+1)},
+			want:      []string{fmt.Sprintf("CONTRIBUTING.md is %d bytes, over the %d-byte cap", contributingMaxBytes+1, contributingMaxBytes)},
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			writeRequiredDocuments(t, root)
+			writeDocuments(t, root, test.documents)
+			assertProblems(t, validateDocumentationProblems(root), test.want)
+		})
+	}
+}
+
 func TestValidateDocumentationCapsAgentsFiles(t *testing.T) {
 	tests := map[string]struct {
 		documents map[string]string

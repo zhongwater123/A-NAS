@@ -64,7 +64,7 @@ func TestAnotherMembersPrivateLibraryIsIndistinguishableFromNothing(t *testing.T
 		"timeline months": func(l, _, _ string) error { _, err := service.TimelineMonths(ctx, namedBob, l); return err },
 		"entries":         func(l, d, _ string) error { _, err := service.ListDirectory(ctx, namedBob, l, d, "", 0); return err },
 		"trash":           func(l, _, _ string) error { _, err := service.ListTrash(ctx, namedBob, l); return err },
-		"empty trash":     func(l, _, _ string) error { _, err := service.EmptyTrash(ctx, namedBob, l); return err },
+		"empty trash":     func(l, _, _ string) error { _, err := service.EmptyTrash(ctx, namedBob, l, time.Now()); return err },
 		"rename": func(_, _, a string) error {
 			_, err := service.Update(ctx, namedBob, a, photos.AssetUpdate{Name: new("x.png")})
 			return err

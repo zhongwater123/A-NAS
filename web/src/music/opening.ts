@@ -46,15 +46,11 @@ export function useOpeningResource<T>(
       ) !== undefined,
     [client, attempt, name, sessionActive],
   );
-  const cancel = useCallback(
-    () => void client.cancelQueries({ queryKey: [...openingKeys(attempt), name], exact: true }),
-    [client, attempt, name],
-  );
   const pending: PendingMusicRead = {
     failed: enabled && query.isError,
     retry: () => {
       if (enabled && sessionActive()) void query.refetch();
     },
   };
-  return { data: query.data, pending, update, cancel, queryKey };
+  return { data: query.data, pending, update, queryKey };
 }

@@ -10,6 +10,7 @@ description: 在共享开发服务器上运行 A-NAS 的完整门禁（make chec
 ## 前提
 
 - `~/.ssh/config` 里有服务器的别名，`ssh <别名> true` 能直接连上，不问密码。
+- 别名指的是共享开发服务器。`a-nas-dev` 是实验 NAS，名字像，但不要把门禁拷到那里跑。
 - 要测的改动已经提交：副本只含提交的内容。
 
 ## 步骤
@@ -75,5 +76,6 @@ ssh "$host" "rm -rf ~/$dir; ps -u \"\$USER\" -o pid,ppid,etime,args | grep -v -e
 ## 结果
 
 - 在最终报告或 PR 中写明 `PASS` 或失败的目标、跑的是哪个提交，以及本机日志路径 `build/shared-gate-<提交>.log`。
+- 同时写明没跑什么。`check-steps` 不含竞态测试、系统测试与 CodeQL，服务器上全绿的提交在 CI 仍可能败在这几项。
 - 失败时先读日志，修复当前变更引起的问题后重跑。与当前变更无关的失败如实报告，不要绕过。
 - `ANAS_MONTAGE_PYTHON` 与 `ANAS_QDRANT_REQUIRED` 让缺依赖的测试失败而不是跳过。日志里仍有跳过的测试时，看原因：缺依赖跳过的不能算完整门禁（[测试与验证](../../../docs/development/testing.md)）。

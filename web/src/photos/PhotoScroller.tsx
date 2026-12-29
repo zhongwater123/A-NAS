@@ -328,7 +328,7 @@ export function PhotoScroller({
       let position = Math.max(0, entryAt(top));
       for (; position < entries.length && index.starts[position] <= bottom; position++) {
         const entry = entries[position];
-        if (entry.kind !== "row") continue;
+        if (entry.kind !== "row" || index.starts[position] + entry.size <= top) continue;
         for (const box of entry.boxes) if (box.left < right && box.left + box.width > left) ids.push(box.item.id);
       }
       return ids;
@@ -501,7 +501,7 @@ export function PhotoScroller({
             return (
               <div
                 key={item.key}
-                className={`${styles.phEntry} ph-entry-${styles[entry.kind] ?? ""}`}
+                className={styles.phEntry}
                 style={{ transform: `translateY(${item.start}px)`, height: entry.size, left: inset, right: insetRight }}
               >
                 {entry.kind === "row"

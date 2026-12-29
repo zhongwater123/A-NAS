@@ -38,7 +38,7 @@ import { SharesProvider } from "../shares/SharesProvider";
 import { deferred } from "../test/deferred";
 import { entry, filesHandlers, folder, sharedSpace } from "../test/handlers/files";
 import { transfer, transfersHandlers } from "../test/handlers/transfers";
-import { http, server } from "../test/server";
+import { apiError, http, server } from "../test/server";
 import { fixToday } from "../test/today";
 import type { Transfer, TransferLocation } from "./api";
 import { transferItems } from "./model";
@@ -86,13 +86,13 @@ function gate() {
   return { wait, open };
 }
 
-function setup(first: Transfer | null = interrupted()) {
+function setup(first: Transfer | null = interrupted(), others: Transfer[] = []) {
   const entries: FileEntry[] = [folderEntry];
   let listed = first;
   const reads: string[] = [];
   const reports = vi.fn();
   const unsubscribe = transferStore.onUploaded(reports);
-  const transfers = transfersHandlers(() => (listed ? [listed] : []));
+  const transfers = transfersHandlers(() => (listed ? [listed, ...others] : others));
   server.use(
     ...filesHandlers({ spaces: [sharedSpace], entries, onList: (_, parentId) => reads.push(parentId) }),
     ...transfers.handlers,
@@ -206,28 +206,6 @@ describe("canceling a file manager upload", () => {
     }
   });
 
-  it("waits to announce the batch until a late saved file is confirmed", async () => {
-    const fixture = setup();
-    const reply = gate();
-    server.use(
-      http.post("/api/v1/transfers/{transferId}/cancel", async ({ response }) => {
-        await reply.wait;
-        return response(200).json(completed());
-      }),
-    );
-    try {
-      const ui = await openAndUpload();
-      render(<TransferToasts hidden={false} onOpen={() => undefined} />);
-      await ui.cancel();
-      expect(screen.queryByText("已上传 1 个文件")).toBeNull();
-      reply.open();
-      expect(await screen.findByText("已上传 1 个文件")).toBeInTheDocument();
-    } finally {
-      reply.open();
-      fixture.unsubscribe();
-    }
-  });
-
   it("never sends a bulk history delete that could overtake an active upload's cancel", async () => {
     const fixture = setup();
     const clear = vi.fn();
@@ -246,58 +224,75 @@ describe("canceling a file manager upload", () => {
     }
   });
 
-  it("only repeats a lost cancellation on request after checking the upload is still active", async () => {
-    const fixture = setup();
-    const asked = vi.fn();
-    server.use(
-      http.post("/api/v1/transfers/{transferId}/cancel", ({ response }) => {
-        asked();
-        return asked.mock.calls.length === 1
-          ? response.untyped(HttpResponse.error())
-          : response(200).json({ ...interrupted(), state: "canceled", finishedAt: new Date().toISOString() });
-      }),
-      http.get("/api/v1/transfers/{transferId}", ({ response }) => response(200).json(interrupted())),
-    );
-    try {
-      const ui = await openAndUpload();
-      await ui.cancel();
-      expect(screen.queryByRole("button", { name: "再次请求取消" })).toBeNull();
-      await ui.user.click(await screen.findByRole("button", { name: "查询取消结果" }));
-      const again = await screen.findByRole("button", { name: "再次请求取消" });
-      expect(asked).toHaveBeenCalledTimes(1);
-      await ui.user.click(again);
-      await waitFor(() => expect(transferStore.getSnapshot().uploads[0].phase).toBe("canceled"));
-      expect(asked).toHaveBeenCalledTimes(2);
-      expect(tus.uploads).toHaveLength(1);
-    } finally {
-      fixture.unsubscribe();
-    }
-  });
+  it.each([
+    {
+      end: "canceled",
+      reply: () => HttpResponse.json({ ...interrupted(), state: "canceled" }),
+      shows: "NAS 报告取消",
+    },
+    {
+      end: "completed",
+      reply: () => HttpResponse.json(completed()),
+      shows: `已保存为“${savedName}”`,
+      toast: "已上传 1 个文件",
+    },
+    {
+      end: "without a record",
+      reply: () => HttpResponse.json(apiError("not_found"), { status: 404 }),
+      shows: /找不到取消记录，文件可能已保存/,
+      toast: "1 个文件的上传结果未确认",
+      current: true,
+    },
+  ])(
+    "stays canceling after a lost reply, keeps its receipt, and asks again only when told to ($end)",
+    async ({ reply, shows, toast, current }) => {
+      const older = transfer({ id: "old-download", name: "更早完成的下载.mp4" });
+      const fixture = setup(interrupted(), [older]);
+      const asked = vi.fn();
+      server.use(
+        http.post("/api/v1/transfers/{transferId}/cancel", ({ response }) => {
+          asked();
+          return response.untyped(asked.mock.calls.length === 1 ? HttpResponse.error() : reply());
+        }),
+      );
+      try {
+        const ui = await openAndUpload();
+        render(<TransferToasts hidden={false} onOpen={() => undefined} />);
+        await ui.cancel();
+        expect(await screen.findByText("没有收到 NAS 的答复，请核对列表")).toBeVisible();
+        const row = within(ui.row());
+        expect(row.getByText("正在取消")).toBeVisible();
+        expect(row.queryByRole("button", { name: /继续|重试|从列表移除/ })).toBeNull();
+        expect(await row.findByRole("button", { name: "再次取消" })).toBeEnabled();
+        expect(screen.queryByText(/已上传|上传结果未确认/)).toBeNull();
 
-  it("lets the user leave a missing cancellation receipt without retrying or deleting on the NAS", async () => {
-    const fixture = setup();
-    server.use(
-      http.post("/api/v1/transfers/{transferId}/cancel", ({ response }) => response.untyped(HttpResponse.error())),
-      http.get("/api/v1/transfers/{transferId}", ({ response }) =>
-        response.untyped(HttpResponse.json({ error: { code: "not_found", message: "gone" } }, { status: 404 })),
-      ),
-    );
-    try {
-      const ui = await openAndUpload();
-      await ui.cancel();
-      render(<TransferToasts hidden={false} onOpen={() => undefined} />);
-      await ui.user.click(await screen.findByRole("button", { name: "查询取消结果" }));
-      const row = within(ui.row());
-      expect(await row.findByText(/找不到取消记录/)).toBeInTheDocument();
-      expect(screen.getByText("1 个文件的上传结果未确认")).toBeInTheDocument();
-      expect(row.queryByRole("button", { name: "重试" })).toBeNull();
-      await ui.user.click(row.getByRole("button", { name: "从列表移除" }));
-      expect(fixture.sent).toEqual([]);
-      expect(tus.uploads).toHaveLength(1);
-    } finally {
-      fixture.unsubscribe();
-    }
-  });
+        // Clearing the history could erase the only record of how it ended.
+        await ui.openHistory();
+        await screen.findByText(older.name);
+        const clear = screen.getByRole("button", { name: "清除记录" });
+        expect(clear).toBeDisabled();
+        expect(clear).toHaveAccessibleDescription("还有上传正在取消。结束后可以清除记录。");
+        await act(() => clearFinished(transferStore));
+        await act(() => dismiss(transferStore, uploadID));
+        expect(fixture.sent).toEqual([]);
+        expect(asked).toHaveBeenCalledOnce();
+
+        await ui.user.click(screen.getByRole("button", { name: /正在传输/ }));
+        await ui.user.click(within(ui.row()).getByRole("button", { name: "再次取消" }));
+        await waitFor(() => expect(transferStore.getSnapshot().uploads[0].phase).not.toBe("canceling"));
+        if (toast) expect(await screen.findByText(toast)).toBeVisible();
+        if (!current) await ui.openHistory();
+        else expect(within(ui.row()).queryByRole("button", { name: "重试" })).toBeNull();
+        expect(await screen.findByText(shows)).toBeVisible();
+        expect(screen.queryByText(/没有收到 NAS 的答复/)).toBeNull();
+        expect(asked).toHaveBeenCalledTimes(2);
+        expect(tus.uploads).toHaveLength(1);
+      } finally {
+        fixture.unsubscribe();
+      }
+    },
+  );
+
   it("keeps a completed NAS receipt, actual name and exactly one target refresh even after an older poll arrives", async () => {
     const fixture = setup();
     const requested: string[] = [];
@@ -378,7 +373,7 @@ describe("canceling a file manager upload", () => {
       await waitFor(() => expect(fixture.targetReads()).toBe(1));
       await ui.cancel();
       await waitFor(() => expect(asked).toHaveBeenCalledExactlyOnceWith(uploadID));
-      expect(within(ui.row()).getByText("正在确认取消")).toBeInTheDocument();
+      expect(within(ui.row()).getByText("正在取消")).toBeInTheDocument();
       expect(screen.queryByText("已取消")).toBeNull();
 
       await act(async () => waitReply.open());
@@ -405,474 +400,4 @@ describe("canceling a file manager upload", () => {
       fixture.unsubscribe();
     }
   });
-
-  it("preserves the only NAS completion receipt until it is confirmed, then lets history be cleared", async () => {
-    const fixture = setup();
-    const older = transfer({ id: "old-download", name: "更早完成的下载.mp4" });
-    const canList = gate();
-    const cleared = vi.fn();
-    let stored = [interrupted(), older];
-    let holdPolls = false;
-    server.use(
-      http.get("/api/v1/transfers", async ({ response }) => {
-        if (holdPolls) await canList.wait;
-        return response(200).json({ items: stored });
-      }),
-      http.post("/api/v1/transfers/{transferId}/cancel", ({ response }) => response.untyped(HttpResponse.error())),
-      http.delete("/api/v1/transfers", ({ response }) => {
-        cleared();
-        stored = stored.filter((item) => !item.finishedAt);
-        return response(204).empty();
-      }),
-    );
-    try {
-      const ui = await openAndUpload();
-      await waitFor(() => expect(transferStore.getSnapshot().server).toContainEqual(older));
-      fixture.storeFile();
-      holdPolls = true;
-      stored = [completed(), older];
-      await ui.cancel();
-      expect(await screen.findByText("取消结果未确认")).toBeInTheDocument();
-      await ui.openHistory();
-      expect(await screen.findByText(older.name)).toBeInTheDocument();
-      const clear = screen.getByRole("button", { name: "清除记录" });
-      const disabledWhilePending = clear.hasAttribute("disabled");
-      const hint = screen.queryByText(/还有上传的取消结果未确认/);
-      await ui.user.click(clear);
-      // On the buggy build wait until the real DELETE has removed the receipt.
-      if (!disabledWhilePending) await waitFor(() => expect(cleared).toHaveBeenCalledTimes(1));
-
-      await act(async () => {
-        holdPolls = false;
-        canList.open();
-        await transferStore.refresh();
-      });
-      expect(stored.some((item) => item.id === uploadID)).toBe(true);
-      expect(disabledWhilePending).toBe(true);
-      expect(hint).not.toBeNull();
-      expect(cleared).not.toHaveBeenCalled();
-      expect(await screen.findByText(`已保存为“${savedName}”`)).toBeInTheDocument();
-      await within(ui.files).findByRole("row", { name: /计划 \(1\)\.bin/ });
-      expect(fixture.reports).toHaveBeenCalledTimes(1);
-
-      expect(clear).toBeEnabled();
-      expect(screen.queryByText(/还有上传的取消结果未确认/)).toBeNull();
-      await ui.user.click(clear);
-      await waitFor(() => expect(cleared).toHaveBeenCalledTimes(1));
-      expect(stored).toEqual([]);
-    } finally {
-      canList.open();
-      fixture.unsubscribe();
-    }
-  });
-
-  it("guards direct history deletion calls, not the deletion of another transfer", async () => {
-    const fixture = setup();
-    const older = transfer({ id: "other-download" });
-    const history = transfersHandlers(() => [interrupted(), older]);
-    server.use(
-      http.post("/api/v1/transfers/{transferId}/cancel", ({ response }) => response.untyped(HttpResponse.error())),
-      ...history.handlers,
-    );
-    try {
-      const ui = await openAndUpload();
-      await waitFor(() => expect(transferStore.getSnapshot().server).toContainEqual(older));
-      await ui.cancel();
-      expect(await screen.findByText("取消结果未确认")).toBeInTheDocument();
-      const key = transferStore.getSnapshot().uploads[0].key;
-      await act(async () => {
-        await clearFinished(transferStore);
-        dismiss(transferStore, key);
-        dismiss(transferStore, uploadID);
-      });
-      expect(transferStore.getSnapshot().uploads[0]).toMatchObject({ key, transferId: uploadID, phase: "canceling" });
-      expect(history.sent).toEqual([]);
-
-      await act(async () => {
-        await dismiss(transferStore, older.id);
-      });
-      await waitFor(() => expect(history.sent).toEqual([{ method: "DELETE", path: `/api/v1/transfers/${older.id}` }]));
-    } finally {
-      fixture.unsubscribe();
-    }
-  });
-
-  it("does not call an interrupted upload canceled when cancel loses its reply; a read-only check resolves it", async () => {
-    const fixture = setup();
-    try {
-      const asked = vi.fn();
-      server.use(
-        http.post("/api/v1/transfers/{transferId}/cancel", ({ params, response }) => {
-          asked(params.transferId);
-          return response.untyped(HttpResponse.error());
-        }),
-      );
-      const ui = await openAndUpload();
-      await waitFor(() => expect(fixture.targetReads()).toBe(1));
-      await ui.cancel();
-      expect(await screen.findByText(/取消结果未确认/)).toBeInTheDocument();
-      await act(() => transferStore.refresh());
-      expect(within(ui.row()).getByText(/取消结果未确认/)).toBeInTheDocument();
-      expect(screen.queryByText("已取消")).toBeNull();
-      expect(within(ui.row()).queryByRole("button", { name: /继续|^重试$|从列表移除/ })).toBeNull();
-      const query = () => within(ui.row()).getByRole("button", { name: "查询取消结果" });
-      const lookedUp = vi.fn();
-      let receipt = interrupted();
-      server.use(
-        http.get("/api/v1/transfers/{transferId}", ({ params, response }) => {
-          lookedUp(params.transferId);
-          return response(200).json(receipt);
-        }),
-      );
-      await ui.user.click(query());
-      expect(await screen.findByText("取消结果未确认")).toBeInTheDocument();
-      expect(lookedUp).toHaveBeenCalledExactlyOnceWith(uploadID);
-      expect(asked).toHaveBeenCalledExactlyOnceWith(uploadID);
-
-      fixture.storeFile();
-      receipt = completed();
-      await ui.user.click(query());
-      await ui.openHistory();
-      expect(await screen.findByText(`已保存为“${savedName}”`)).toBeInTheDocument();
-      await within(ui.files).findByRole("row", { name: /计划 \(1\)\.bin/ });
-      expect(fixture.reports).toHaveBeenCalledTimes(1);
-      expect(fixture.targetReads()).toBe(2);
-      expect(asked).toHaveBeenCalledExactlyOnceWith(uploadID);
-      expect(lookedUp.mock.calls).toEqual([[uploadID], [uploadID]]);
-      expect(tus.uploads).toHaveLength(1);
-      expect(fixture.sent).toEqual([]);
-    } finally {
-      fixture.unsubscribe();
-    }
-  });
-});
-it("issues one cancellation while a server-only download receipt is pending", async () => {
-  const active = transfer({ id: "download-server-only", name: "资料.zip", state: "running", finishedAt: undefined });
-  let listed = active;
-  const canceled = transfer({ ...active, state: "canceled", finishedAt: new Date().toISOString() });
-  const held = gate();
-  let requests = 0;
-  server.use(...transfersHandlers(() => [listed]).handlers);
-  server.use(
-    http.post("/api/v1/transfers/{transferId}/cancel", async ({ params, response }) => {
-      expect(params.transferId).toBe(active.id);
-      requests++;
-      await held.wait;
-      listed = canceled;
-      return response(200).json(canceled);
-    }),
-  );
-  transferStore.attach("user:alice");
-  render(<TransferCenter onOpenFiles={() => undefined} onOpenLocation={() => undefined} />);
-  const user = userEvent.setup();
-  const row = await screen.findByRole("article", { name: "下载 资料.zip" });
-  const button = within(row).getByRole("button", { name: "取消" });
-  try {
-    await user.click(button);
-    await waitFor(() => expect(requests).toBe(1));
-    await user.click(button);
-    held.open();
-    await waitFor(() => expect(screen.queryByRole("article", { name: "下载 资料.zip" })).not.toBeInTheDocument());
-    expect(requests).toBe(1);
-  } finally {
-    held.open();
-  }
-});
-
-it.each([true, false])("keeps an ambiguous download cancellation read-only (applied: %s)", async (applied) => {
-  const active = transfer({ id: "download-unconfirmed", name: "备份.zip", state: "running", finishedAt: undefined });
-  const canceled = transfer({ ...active, state: "canceled", finishedAt: new Date().toISOString() });
-  let posts = 0;
-  let detailReads = 0;
-  let listed = active;
-  server.use(...transfersHandlers(() => [listed]).handlers);
-  server.use(
-    http.post("/api/v1/transfers/{transferId}/cancel", () => {
-      posts++;
-      return HttpResponse.json({ error: { code: "unknown", message: "无法确认" } }, { status: 503 });
-    }),
-    http.get("/api/v1/transfers/{transferId}", ({ params, response }) => {
-      expect(params.transferId).toBe(active.id);
-      detailReads++;
-      if (detailReads === 1)
-        return HttpResponse.json({ error: { code: "unknown", message: "查询失败" } }, { status: 503 });
-      if (applied) listed = canceled;
-      return response(200).json(listed);
-    }),
-  );
-  transferStore.attach("user:alice");
-  render(<TransferCenter onOpenFiles={() => undefined} onOpenLocation={() => undefined} />);
-  const user = userEvent.setup();
-  const row = await screen.findByRole("article", { name: "下载 备份.zip" });
-  await user.click(within(row).getByRole("button", { name: "取消" }));
-  const check = () => within(row).findByRole("button", { name: "查询取消结果" });
-  expect(await check()).toBeInTheDocument();
-  expect(within(row).queryByRole("button", { name: "取消" })).toBeNull();
-  expect(detailReads).toBe(0);
-  await user.click(await check());
-  expect(await check()).toBeInTheDocument();
-  await user.click(await check());
-  await waitFor(() => expect(detailReads).toBe(2));
-  if (applied) {
-    await waitFor(() => expect(screen.queryByRole("article", { name: "下载 备份.zip" })).not.toBeInTheDocument());
-  } else {
-    expect(await check()).toBeInTheDocument();
-  }
-  expect(posts).toBe(1);
-});
-
-it.each([false, true])(
-  "uses actual completed receipt only for its original account (switch: %s)",
-  async (switchAccount) => {
-    const first = transfer({ id: "download-completed", name: "文档.zip", state: "running", finishedAt: undefined });
-    const later = transfer({ ...first, name: "另一个文档.zip", state: "running", finishedAt: undefined });
-    const completed = transfer({ ...first, state: "completed", finishedAt: new Date().toISOString() });
-    let listed = first;
-    let posts = 0;
-    const held = gate();
-    server.use(...transfersHandlers(() => [listed]).handlers);
-    server.use(
-      http.post("/api/v1/transfers/{transferId}/cancel", async ({ response }) => {
-        posts++;
-        await held.wait;
-        if (!switchAccount) listed = completed;
-        return response(200).json(completed);
-      }),
-    );
-    transferStore.attach("user:alice");
-    render(<TransferCenter onOpenFiles={() => undefined} onOpenLocation={() => undefined} />);
-    const user = userEvent.setup();
-    const row = await screen.findByRole("article", { name: "下载 文档.zip" });
-    try {
-      await user.click(within(row).getByRole("button", { name: "取消" }));
-      await waitFor(() => expect(posts).toBe(1));
-      if (switchAccount) {
-        listed = later;
-        act(() => transferStore.attach("user:bob"));
-        expect(await screen.findByRole("article", { name: "下载 另一个文档.zip" })).toBeInTheDocument();
-        await act(async () => held.open());
-        expect(transferStore.getSnapshot().server).toEqual([later]);
-      } else {
-        await act(async () => held.open());
-        await waitFor(() => expect(transferStore.getSnapshot().server).toEqual([completed]));
-      }
-      expect(posts).toBe(1);
-    } finally {
-      held.open();
-    }
-  },
-);
-
-it.each([false, true])(
-  "rejects malformed or mismatched cancellation receipts (wrong ID first: %s)",
-  async (wrongIdFirst) => {
-    const active = transfer({ id: "download-exact", name: "档案.zip", state: "running", finishedAt: undefined });
-    const canceled = transfer({ ...active, state: "canceled", finishedAt: new Date().toISOString() });
-    const wrongId = { ...canceled, id: "download-other" };
-    const malformed = { ...canceled, finishedAt: true, location: undefined };
-    let listed = active;
-    let posts = 0;
-    let reads = 0;
-    const warning = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    server.use(...transfersHandlers(() => [listed]).handlers);
-    server.use(
-      http.post("/api/v1/transfers/{transferId}/cancel", () => {
-        posts++;
-        return HttpResponse.json((wrongIdFirst ? wrongId : malformed) as unknown as Transfer);
-      }),
-      http.get("/api/v1/transfers/{transferId}", () => {
-        reads++;
-        if (reads === 1) return HttpResponse.json((wrongIdFirst ? malformed : wrongId) as unknown as Transfer);
-        if (reads === 2) return HttpResponse.json({ ...canceled, finishedAt: "not-a-date" });
-        listed = canceled;
-        return HttpResponse.json(canceled);
-      }),
-    );
-    try {
-      transferStore.attach("user:alice");
-      render(<TransferCenter onOpenFiles={() => undefined} onOpenLocation={() => undefined} />);
-      const user = userEvent.setup();
-      const row = await screen.findByRole("article", { name: "下载 档案.zip" });
-      await user.click(within(row).getByRole("button", { name: "取消" }));
-      const check = () => within(row).findByRole("button", { name: "查询取消结果" });
-      await user.click(await check());
-      expect(await check()).toBeInTheDocument();
-      expect(transferStore.getSnapshot().server).toEqual([active]);
-      expect(warning).toHaveBeenCalledWith(
-        expect.stringContaining("the response breaks the contract"),
-        expect.anything(),
-      );
-      await user.click(await check());
-      expect(await check()).toBeInTheDocument();
-      expect(transferStore.getSnapshot().server).toEqual([active]);
-      await user.click(await check());
-      await waitFor(() => expect(transferStore.getSnapshot().server).toEqual([canceled]));
-      expect([posts, reads]).toEqual([1, 3]);
-    } finally {
-      warning.mockRestore();
-    }
-  },
-);
-
-it("keeps a terminal transfer observed while an older cancellation reply is pending", async () => {
-  const active = transfer({ id: "download-stale", name: "记录.zip", state: "running", finishedAt: undefined });
-  const observed = transfer({ ...active, state: "completed", finishedAt: new Date().toISOString() });
-  const older = transfer({ ...active, state: "canceled", finishedAt: new Date().toISOString() });
-  const held = gate();
-  let listed = active;
-  let posts = 0;
-  server.use(...transfersHandlers(() => [listed]).handlers);
-  server.use(
-    http.post("/api/v1/transfers/{transferId}/cancel", async ({ response }) => {
-      posts++;
-      await held.wait;
-      return response(200).json(older);
-    }),
-  );
-  transferStore.attach("user:alice");
-  render(<TransferCenter onOpenFiles={() => undefined} onOpenLocation={() => undefined} />);
-  const user = userEvent.setup();
-  const row = await screen.findByRole("article", { name: "下载 记录.zip" });
-  try {
-    await user.click(within(row).getByRole("button", { name: "取消" }));
-    await waitFor(() => expect(posts).toBe(1));
-    listed = observed;
-    await act(async () => transferStore.refresh());
-    expect(transferStore.getSnapshot().server).toEqual([observed]);
-    await act(async () => held.open());
-    await waitFor(() => expect(transferStore.getSnapshot().serverCancels?.size).toBe(0));
-    expect(transferStore.getSnapshot().server).toEqual([observed]);
-    expect(posts).toBe(1);
-  } finally {
-    held.open();
-  }
-});
-
-it("releases only the unavailable server-cancel record after exact detail not_found", async () => {
-  const original = transfer({
-    id: "download-removed-elsewhere",
-    name: "目标.zip",
-    state: "running",
-    finishedAt: undefined,
-  });
-  const other = transfer({ id: "download-existing-history", name: "另一条.zip" });
-  let items = [original, other];
-  let posts = 0;
-  let detailReads = 0;
-  let clearWrites = 0;
-  const stale = gate();
-  let holdList = false;
-  let heldLists = 0;
-  let listAborted = false;
-  server.use(...transfersHandlers(() => items).handlers);
-  server.use(
-    http.get("/api/v1/transfers", async ({ request, response }) => {
-      if (!holdList) return response(200).json({ items });
-      heldLists++;
-      request.signal.addEventListener("abort", () => (listAborted = true), { once: true });
-      await stale.wait;
-      return response(200).json({ items: [original, other] });
-    }),
-    http.post("/api/v1/transfers/{transferId}/cancel", () => {
-      posts++;
-      return HttpResponse.json({ error: { code: "temporary", message: "响应不可用" } }, { status: 503 });
-    }),
-    http.get("/api/v1/transfers/{transferId}", ({ params, response }) => {
-      expect(params.transferId).toBe(original.id);
-      detailReads++;
-      if (detailReads === 2)
-        return HttpResponse.json({ error: { code: "forbidden", message: "不可读" } }, { status: 403 });
-      if (detailReads === 3)
-        return HttpResponse.json({ error: { code: "unavailable", message: "不可读" } }, { status: 503 });
-      if (detailReads === 4) return response(200).json(original);
-      return response(404).json({
-        error: {
-          code: detailReads === 1 ? "not_the_transfer_contract" : "not_found",
-          message: "the file or folder was not found",
-        },
-      });
-    }),
-    http.delete("/api/v1/transfers", ({ response }) => {
-      clearWrites++;
-      return response(204).empty();
-    }),
-  );
-  transferStore.attach("user:alice");
-  render(<TransferCenter onOpenFiles={() => undefined} onOpenLocation={() => undefined} />);
-  const user = userEvent.setup();
-  const row = await screen.findByRole("article", { name: "下载 目标.zip" });
-  await user.click(within(row).getByRole("button", { name: "取消" }));
-  const check = () => within(row).findByRole("button", { name: "查询取消结果" });
-  expect(await check()).toBeInTheDocument();
-  items = [other];
-  await act(async () => transferStore.refresh());
-  expect(await check()).toBeInTheDocument(); // LIST omission alone proves nothing.
-  await user.click(await check());
-  expect(await check()).toBeInTheDocument(); // Generic 404 does not release.
-  for (const count of [2, 3, 4]) {
-    await user.click(await check());
-    expect(await check()).toBeInTheDocument();
-    expect(detailReads).toBe(count);
-  }
-  holdList = true;
-  let staleList!: ReturnType<typeof transferStore.refresh>;
-  act(() => {
-    staleList = transferStore.refresh();
-  });
-  try {
-    await waitFor(() => expect(heldLists).toBe(1));
-    await user.click(await check());
-    await waitFor(() => expect(detailReads).toBe(5));
-    expect(await screen.findByText("当前查不到这条记录，无法确认是否取消")).toBeInTheDocument();
-    expect(listAborted).toBe(true);
-    holdList = false;
-    await act(async () => {
-      stale.open();
-      await staleList;
-    });
-    expect(screen.queryByRole("article", { name: "下载 目标.zip" })).not.toBeInTheDocument();
-  } finally {
-    stale.open();
-  }
-  await user.click(screen.getByRole("button", { name: /传输记录/ }));
-  await waitFor(() => expect(screen.getByRole("button", { name: "清除记录" })).toBeEnabled(), { timeout: 1000 });
-  expect(transferStore.getSnapshot().server.map((item) => item.id)).toEqual([other.id]);
-  expect([posts, clearWrites]).toEqual([1, 0]);
-});
-
-it("does not retire another account's row when an older detail check returns not_found", async () => {
-  const old = transfer({ id: "shared-fixture-id", name: "旧会话.zip", state: "running", finishedAt: undefined });
-  const next = transfer({ ...old, name: "新会话.zip" });
-  let listed = old;
-  let checks = 0;
-  const held = gate();
-  server.use(...transfersHandlers(() => [listed]).handlers);
-  server.use(
-    http.post("/api/v1/transfers/{transferId}/cancel", () =>
-      HttpResponse.json({ error: { code: "unavailable", message: "响应不可用" } }, { status: 503 }),
-    ),
-    http.get("/api/v1/transfers/{transferId}", async ({ response }) => {
-      checks++;
-      await held.wait;
-      return response(404).json({ error: { code: "not_found", message: "the file or folder was not found" } });
-    }),
-  );
-  transferStore.attach("user:alice");
-  render(<TransferCenter onOpenFiles={() => undefined} onOpenLocation={() => undefined} />);
-  const user = userEvent.setup();
-  try {
-    const row = await screen.findByRole("article", { name: "下载 旧会话.zip" });
-    await user.click(within(row).getByRole("button", { name: "取消" }));
-    await user.click(await within(row).findByRole("button", { name: "查询取消结果" }));
-    await waitFor(() => expect(checks).toBe(1));
-    listed = next;
-    act(() => transferStore.attach("user:bob"));
-    const newRow = await screen.findByRole("article", { name: "下载 新会话.zip" });
-    await act(async () => held.open());
-    expect(within(newRow).getByRole("button", { name: "取消" })).toBeEnabled();
-    expect(screen.queryByText("当前查不到这条记录，无法确认是否取消")).not.toBeInTheDocument();
-    expect(transferStore.getSnapshot().server).toEqual([next]);
-  } finally {
-    held.open();
-  }
 });

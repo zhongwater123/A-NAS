@@ -16,10 +16,13 @@ import {
 import { DragEvent, ReactNode, RefObject, useMemo, useState } from "react";
 
 import { errorCodeText } from "../api/errorMessages";
+import { rereadLabel } from "../api/unanswered";
 import type { MusicStatus, Track } from "./api";
 import { carriesTracks, Mosaic, MusicReadNotice, type Place, readDrag, useMusic } from "./context";
 import styles from "./music.module.css";
 import { playlistCovers, SearchField } from "./views";
+
+export const playlistsUnread = "歌单列表没有更新";
 
 interface Props {
   place: Place;
@@ -27,17 +30,15 @@ interface Props {
   searchRef: RefObject<HTMLInputElement | null>;
   status?: MusicStatus;
   libraryReady: boolean;
-  scanRequest?: "starting" | "unknown" | "checking" | "check-failed" | "observed" | "rejected";
+  scanStarting: boolean;
   catalogRefresh?: "reading" | "failed";
   onRetryCatalog: () => void;
-  onReadScanStatus: () => void;
   counts: { tracks: number; albums: number; artists: number; genres: number; favorites: number };
   onPlace: (place: Place) => void;
   onQuery: (query: string) => void;
   onCreatePlaylist: (ids?: string[]) => void;
-  canCreatePlaylist: boolean;
-  createRecovery?: "unknown" | "reading";
-  onCheckCreate: () => void;
+  // The playlists must be read before another is made or songs are added.
+  onReadPlaylists?: () => void;
   onRescan: () => void;
   onSources: () => void;
 }
@@ -50,17 +51,14 @@ export function Sidebar({
   searchRef,
   status,
   libraryReady,
-  scanRequest,
+  scanStarting,
   catalogRefresh,
   onRetryCatalog,
-  onReadScanStatus,
   counts,
   onPlace,
   onQuery,
   onCreatePlaylist,
-  canCreatePlaylist,
-  createRecovery,
-  onCheckCreate,
+  onReadPlaylists,
   onRescan,
   onSources,
 }: Props) {
@@ -139,21 +137,18 @@ export function Sidebar({
         <div className={`${styles.muNavLabel} ${styles.withAction}`}>
           <span>歌单</span>
           {libraryReady && !music.playlistsPending && (
-            <button
-              type="button"
-              aria-label="新建歌单"
-              title="新建歌单"
-              disabled={!canCreatePlaylist}
-              onClick={() => onCreatePlaylist()}
-            >
+            <button type="button" aria-label="新建歌单" title="新建歌单" onClick={() => onCreatePlaylist()}>
               <Plus />
             </button>
           )}
         </div>
-        {createRecovery && (
-          <button type="button" disabled={createRecovery === "reading"} onClick={onCheckCreate}>
-            核对歌单
-          </button>
+        {onReadPlaylists && (
+          <div className={styles.muPlaylistsUnread}>
+            <span role="status">{playlistsUnread}</span>
+            <button type="button" onClick={onReadPlaylists}>
+              {rereadLabel}
+            </button>
+          </div>
         )}
         {libraryReady &&
           (music.playlistsPending ? (
@@ -175,19 +170,17 @@ export function Sidebar({
                   </DropLink>
                 );
               })}
-              {canCreatePlaylist && (
-                <DropLink
-                  active={false}
-                  className={styles.muNewPlaylist}
-                  onDrop={(ids) => onCreatePlaylist(ids)}
-                  onClick={() => onCreatePlaylist()}
-                >
-                  <span className={`${styles.muNavThumb} ${styles.add}`}>
-                    <Plus />
-                  </span>
-                  <span>{music.playlists.length ? "新建歌单" : "新建第一个歌单"}</span>
-                </DropLink>
-              )}
+              <DropLink
+                active={false}
+                className={styles.muNewPlaylist}
+                onDrop={(ids) => onCreatePlaylist(ids)}
+                onClick={() => onCreatePlaylist()}
+              >
+                <span className={`${styles.muNavThumb} ${styles.add}`}>
+                  <Plus />
+                </span>
+                <span>{music.playlists.length ? "新建歌单" : "新建第一个歌单"}</span>
+              </DropLink>
             </div>
           ))}
       </div>
@@ -195,10 +188,9 @@ export function Sidebar({
       <LibraryCard
         status={status}
         libraryReady={libraryReady}
-        scanRequest={scanRequest}
+        scanStarting={scanStarting}
         catalogRefresh={catalogRefresh}
         onRetryCatalog={onRetryCatalog}
-        onReadScanStatus={onReadScanStatus}
         loadedTrackCount={counts.tracks}
         onRescan={onRescan}
         onSources={onSources}
@@ -274,27 +266,23 @@ const phaseLabels = { listing: "正在查找音乐文件", reading: "正在读�
 function LibraryCard({
   status,
   libraryReady,
-  scanRequest,
+  scanStarting,
   catalogRefresh,
   onRetryCatalog,
-  onReadScanStatus,
   loadedTrackCount,
   onRescan,
   onSources,
 }: {
   status?: MusicStatus;
   libraryReady: boolean;
-  scanRequest?: Props["scanRequest"];
+  scanStarting: boolean;
   catalogRefresh?: Props["catalogRefresh"];
   onRetryCatalog: () => void;
-  onReadScanStatus: () => void;
   loadedTrackCount: number;
   onRescan: () => void;
   onSources: () => void;
 }) {
-  const unknown = scanRequest === "unknown" || scanRequest === "checking" || scanRequest === "check-failed";
-  const starting = scanRequest === "starting";
-  const scanning = !unknown && !starting && status?.scan.state === "scanning";
+  const scanning = !scanStarting && status?.scan.state === "scanning";
   const scan = status?.scan;
   const share = scan && scan.total ? scan.done / scan.total : 0;
   let title = status
@@ -302,35 +290,24 @@ function LibraryCard({
     : libraryReady
       ? "音乐库"
       : "正在打开音乐库";
-  let detail = status ? "音乐库已是最新" : "等待扫描";
-  if (starting) detail = "正在请求扫描";
-  else if (scanRequest === "checking") detail = "正在读取扫描状态";
-  else if (scanRequest === "check-failed") detail = "暂未读到扫描状态";
-  else if (unknown) detail = "未收到扫描确认";
+  let detail = status ? "音乐库已是最新" : libraryReady ? "暂未读到扫描状态" : "等待扫描";
+  if (scanStarting) detail = "正在请求扫描";
   else if (scanning) {
     title = phaseLabels[scan!.phase ?? "listing"];
     detail = scan!.total
       ? `${scan!.done.toLocaleString("zh-CN")} / ${scan!.total.toLocaleString("zh-CN")}`
       : `已有 ${status!.tracks.toLocaleString("zh-CN")} 首`;
-  } else if (scanRequest === "rejected") detail = "扫描请求未发送";
-  else if (scan?.error === "volume_unavailable") detail = errorCodeText("volume_unavailable")!;
+  } else if (scan?.error === "volume_unavailable") detail = errorCodeText("volume_unavailable")!;
   else if (scan?.error) detail = "上次整理没有完成";
   else if (catalogRefresh) {
     title = `已载入 ${loadedTrackCount.toLocaleString("zh-CN")} 首歌曲`;
-    detail =
-      scanRequest === "observed"
-        ? catalogRefresh === "failed"
-          ? "暂未读取到更新后的歌曲"
-          : "正在读取更新后的歌曲"
-        : catalogRefresh === "failed"
-          ? "扫描已完成，暂未读取到最新歌曲"
-          : "扫描已完成，正在读取歌曲";
-  } else if (scanRequest === "observed") detail = "当前未在扫描";
-  const busy = starting || scanning || scanRequest === "checking" || (!unknown && catalogRefresh === "reading");
-  const action = unknown ? "查看扫描状态" : catalogRefresh ? "重试读取歌曲" : "重新扫描音乐库";
+    detail = catalogRefresh === "failed" ? "扫描已完成，暂未读取到最新歌曲" : "扫描已完成，正在读取歌曲";
+  }
+  const busy = scanStarting || scanning || catalogRefresh === "reading";
+  const action = catalogRefresh ? "重试读取歌曲" : "重新扫描音乐库";
   return (
     <div
-      className={`${styles.muLibraryCard}${scanning ? ` ${styles.scanning}` : ""}${scan?.error || unknown || scanRequest === "rejected" || catalogRefresh === "failed" ? ` ${styles.problem}` : ""}`}
+      className={`${styles.muLibraryCard}${scanning ? ` ${styles.scanning}` : ""}${scan?.error || catalogRefresh === "failed" ? ` ${styles.problem}` : ""}`}
       role="status"
       aria-label="音乐库状态"
     >
@@ -352,7 +329,7 @@ function LibraryCard({
         aria-label={action}
         title={action}
         disabled={!libraryReady || busy}
-        onClick={unknown ? onReadScanStatus : catalogRefresh ? onRetryCatalog : onRescan}
+        onClick={catalogRefresh ? onRetryCatalog : onRescan}
       >
         {busy ? <Loader2 className={styles.spin} /> : <RefreshCw />}
       </button>

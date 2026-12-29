@@ -113,6 +113,22 @@ it("keeps scrolled album photos and selection on a tail failure, then retries on
   expect(calls).toEqual(["", "tail", "tail"]);
 });
 
+it("selects nothing with a box drawn in the empty space below the last photo", async () => {
+  readAlbum(() => HttpResponse.json({ items: firstPage.slice(0, 2) }));
+  const scroller = await openAlbum();
+  await selectFirst();
+  vi.spyOn(scroller, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 1000, 640));
+  const drag = (fromY: number, toY: number) => {
+    fireEvent.pointerDown(scroller, { button: 0, clientX: 900, clientY: fromY });
+    fireEvent.pointerMove(scroller, { clientX: 20, clientY: toY });
+    fireEvent.pointerUp(scroller);
+  };
+  drag(600, 100);
+  expect(screen.getByText("已选 2 张")).toBeInTheDocument();
+  drag(600, 560);
+  expect(screen.queryByText(/^已选/)).not.toBeInTheDocument();
+});
+
 it("retires the album selection on 404 and does not resurrect it after a fresh read", async () => {
   const calls: string[] = [];
   readAlbum((cursor) => {

@@ -127,12 +127,13 @@
 /api/v1/music/playlists/{playlistId}:
   patch:
     operationId: updateMusicPlaylist
-    description: Renames the playlist and/or replaces its tracks in order.
+    description: Renames the playlist and/or replaces its tracks in order. trackIds is the whole list and needs updatedAt, the value of the playlist it was made from; 409 playlist_changed when the playlist has changed since.
     parameters: [{ $ref: "../components/music.yaml#/parameters/PlaylistID" }, { $ref: "../components/common.yaml#/parameters/CSRFToken" }]
-    requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, properties: { name: { type: string, minLength: 1, maxLength: 80 }, trackIds: { type: array, items: { type: string } } } } } } }
+    requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, properties: { name: { type: string, minLength: 1, maxLength: 80 }, trackIds: { type: array, items: { type: string } }, updatedAt: { type: string, format: date-time } } } } } }
     responses:
       "200": { description: Playlist updated, content: { application/json: { schema: { $ref: "../components/music.yaml#/schemas/MusicPlaylist" } } } }
       "404": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "409": { $ref: "../components/common.yaml#/responses/ProductError" }
       "422": { $ref: "../components/common.yaml#/responses/ProductError" }
   delete:
     operationId: deleteMusicPlaylist

@@ -226,12 +226,19 @@ func TestMusicAPIScansStreamsAndKeepsUserData(t *testing.T) {
 	if err := json.Unmarshal(client.do(http.MethodPost, "/api/v1/music/playlists", `{"name":"Mix","trackIds":["`+id+`"]}`, nil, http.StatusCreated).Body.Bytes(), &playlist); err != nil {
 		t.Fatal(err)
 	}
-	client.do(http.MethodPost, "/api/v1/music/playlists/"+playlist.ID+"/tracks", `{"trackIds":["`+id+`"]}`, nil, http.StatusOK)
+	made := playlist.UpdatedAt.Format(time.RFC3339Nano)
+	if err := json.Unmarshal(client.do(http.MethodPost, "/api/v1/music/playlists/"+playlist.ID+"/tracks", `{"trackIds":["`+id+`"]}`, nil, http.StatusOK).Body.Bytes(), &playlist); err != nil {
+		t.Fatal(err)
+	}
 	badTrack := client.do(http.MethodPost, "/api/v1/music/playlists/"+playlist.ID+"/tracks", `{"trackIds":[""]}`, nil, http.StatusUnprocessableEntity)
 	if code := answerCode(badTrack); code != "validation_failed" {
 		t.Fatalf("invalid track code = %q, want validation_failed", code)
 	}
-	client.do(http.MethodPatch, "/api/v1/music/playlists/"+playlist.ID, `{"name":"Evening","trackIds":[]}`, nil, http.StatusOK)
+	stale := client.do(http.MethodPatch, "/api/v1/music/playlists/"+playlist.ID, `{"trackIds":[],"updatedAt":"`+made+`"}`, nil, http.StatusConflict)
+	if code := answerCode(stale); code != "playlist_changed" {
+		t.Fatalf("stale order code = %q, want playlist_changed", code)
+	}
+	client.do(http.MethodPatch, "/api/v1/music/playlists/"+playlist.ID, `{"name":"Evening","trackIds":[],"updatedAt":"`+playlist.UpdatedAt.Format(time.RFC3339Nano)+`"}`, nil, http.StatusOK)
 	client.do(http.MethodPatch, "/api/v1/music/playlists/"+playlist.ID, `{"name":" "}`, nil, http.StatusUnprocessableEntity)
 	client.do(http.MethodGet, "/api/v1/music/playlists", "", nil, http.StatusOK)
 	client.do(http.MethodDelete, "/api/v1/music/playlists/"+playlist.ID, "", nil, http.StatusNoContent)

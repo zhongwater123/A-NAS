@@ -35,6 +35,7 @@ import {
   type Album,
   type Artist,
   artistKey,
+  compareText,
   folderTracks,
   type Genre,
   hue,
@@ -299,10 +300,7 @@ export function AlbumsView({ sort, onSort }: { sort: AlbumSort; onSort: (sort: A
   const albums = useMemo(() => {
     const list = [...index.albums];
     if (sort === "artist")
-      list.sort(
-        (left, right) =>
-          left.artist.localeCompare(right.artist, "zh-CN") || left.title.localeCompare(right.title, "zh-CN"),
-      );
+      list.sort((left, right) => compareText(left.artist, right.artist) || compareText(left.title, right.title));
     if (sort === "year") list.sort((left, right) => (right.year ?? 0) - (left.year ?? 0));
     if (sort === "added") list.sort((left, right) => right.addedAt.localeCompare(left.addedAt));
     return list;
@@ -716,13 +714,11 @@ export function FoldersView({
 export function RecentView({
   recent,
   onClear,
-  clearBusy,
-  onClearRetry,
+  clearing,
 }: {
   recent: PlayRecord[];
   onClear: () => void;
-  clearBusy?: boolean;
-  onClearRetry?: () => void;
+  clearing: boolean;
 }) {
   const { index } = useMusic();
   const { scrollRef } = useList();
@@ -748,17 +744,11 @@ export function RecentView({
         tracks={tracks}
         missing={recent.length - tracks.length}
         actions={
-          onClearRetry ? (
-            <button type="button" className={styles.muGhost} onClick={onClearRetry}>
-              重新读取
+          rows.length > 0 && (
+            <button type="button" className={styles.muGhost} onClick={onClear} disabled={clearing}>
+              <Trash2 />
+              <span>清空记录</span>
             </button>
-          ) : (
-            rows.length > 0 && (
-              <button type="button" className={styles.muGhost} onClick={onClear} disabled={clearBusy}>
-                <Trash2 />
-                <span>清空记录</span>
-              </button>
-            )
           )
         }
       />
@@ -819,26 +809,13 @@ export function playlistCovers(trackIds: readonly string[], tracks: ReadonlyMap<
   return covers;
 }
 
-export type PlaylistCheck = "unknown" | "checking" | "unconfirmed" | "failed";
-
-const playlistCheckText: Record<PlaylistCheck, string> = {
-  unknown: "歌单修改结果未确认，核对前不能继续编辑。",
-  checking: "正在读取歌单当前内容。",
-  unconfirmed: "还未看到预期的歌单内容，暂不能继续编辑。",
-  failed: "暂未读取到有效的歌单内容，仍未解除编辑限制。",
-};
-
 export function PlaylistView({
   playlist,
-  check,
-  onCheck,
   onRename,
   onDelete,
   onReorder,
 }: {
   playlist?: Playlist;
-  check?: PlaylistCheck;
-  onCheck: () => void;
   onRename: () => void;
   onDelete: () => void;
   onReorder: (positions: number[], to: number) => void;
@@ -889,7 +866,6 @@ export function PlaylistView({
               className={`${styles.muGhost} ${styles.icon} ${styles.danger}`}
               aria-label="删除歌单"
               title="删除歌单"
-              disabled={check !== undefined}
               onClick={onDelete}
             >
               <Trash2 />
@@ -897,14 +873,6 @@ export function PlaylistView({
           </>
         }
       />
-      {check && (
-        <div className={styles.muPlaylistCheck}>
-          <p role="status">{playlistCheckText[check]}</p>
-          <button type="button" className={styles.muSecondary} onClick={onCheck} disabled={check === "checking"}>
-            查看歌单状态
-          </button>
-        </div>
-      )}
       {tracks.length ? (
         <TrackList
           tracks={tracks}
@@ -1121,7 +1089,7 @@ export function LibraryEmpty({
   onSources,
   onRescan,
 }: {
-  scanState?: "starting" | "scanning" | "unknown";
+  scanState?: "waiting" | "scanning";
   progress?: string;
   volumeOffline: boolean;
   onOpenFiles?: () => void;
@@ -1131,21 +1099,13 @@ export function LibraryEmpty({
   if (scanState) {
     return (
       <div className={`${styles.muView} ${styles.muWelcome}`}>
-        <span className={`${styles.muWelcomeArt} ${scanState === "unknown" ? styles.offline : styles.scanning}`}>
+        <span className={`${styles.muWelcomeArt} ${styles.scanning}`}>
           <Music2 />
         </span>
-        <h1>
-          {scanState === "starting"
-            ? "正在请求扫描音乐库"
-            : scanState === "unknown"
-              ? "尚未确认扫描请求"
-              : "正在整理你的音乐"}
-        </h1>
-        {scanState === "unknown" ? (
-          <p>可以在音乐库状态中查看当前是否在扫描。</p>
-        ) : scanState === "scanning" ? (
+        <h1>{scanState === "waiting" ? "正在等待扫描状态" : "正在整理你的音乐"}</h1>
+        {scanState === "scanning" && (
           <p>A-NAS 正在读取个人空间和共享空间里的音乐文件，整理成专辑、歌手和类型。{progress}</p>
-        ) : null}
+        )}
       </div>
     );
   }

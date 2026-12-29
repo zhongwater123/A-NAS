@@ -1,7 +1,7 @@
 # 部署 A-NAS 软件包
 
 状态：partial（2026-11-11 在系统测试的 Debian 13 容器中验证了安装、升级、回滚与再升级，2026-11-12 起包括从软件源装上 Docker 与 Caddy；Experimental NAS 自 2026-11-17 起按本手册升级，最近一次见[当前状态](../status/CURRENT.md)；没有实机回滚的记录）
-更新时间：2026-11-25
+更新时间：2026-12-28
 
 ## 目的
 
@@ -26,6 +26,7 @@ A-NAS 以签名软件源中的 Debian 软件包发布（[ADR 0034](../adr/0034-r
 - 签名密钥：A-NAS 存档密钥，开发机 B 与开发机 A 各用自己的子密钥签名（[管理发布签名密钥](manage-release-key.md)）。测试密钥只签开发机自己的测试软件源；换了密钥的软件源，各台机器要重新做一次第 4 步。近期以局域网推送发布（[决定记录](../decisions/2026-11-13-release-by-lan-push.md)）：开发机 B 构建并签名，软件源目录经开发机 A 或开发机 B 推送到 NAS 的暂存账号（第 2 步）。GitHub 的 `zhongwater123/A-NAS-dist` 是备选，平时不发布。
 - 空间：软件源保留每个版本，内容包约 4.4 GB，每个 release 的产品包约 45 MB，Docker 与 Caddy 每更新一次约 92 MB；NAS 的系统盘要放得下软件源的副本、`/opt/a-nas` 中的内容与 apt 的缓存。开发机上 `make release` 在 `/var/tmp` 逐个组装内容包，最大的约 2.6 GiB，用完即删；2026-11-11 用全部真实内容第一次运行，用时 22 分钟，软件源 4.1 GB。
 - 服务影响：升级与回滚各重启一次 Host Agent、产品服务、相册、分享、家庭与剪辑服务，几秒内进行中的文件操作、终端、上传与相册整理会断开后重连。升级前 `preinst` 停下写数据库的服务，复制数据库：系统盘的复制到 `/var/backups/a-nas`，数据卷上的（相册、分享、家庭与剪辑的数据库）留在数据卷的 `.a-nas-backups`，与原数据库共用数据块，几乎不占空间。正在运行的容器代理不重启，要换上新程序见[容器代理手册](install-container-agent.md)。
+- 可选组件：安装前把这一版可以另装的组件连同各自的前提列给维护者，问要不要装：`a-nas-console`、[`a-nas-hotspot-radio`](#可选硬件包)、[美学打分模型](../architecture/photo-ai.md#美学打分)、[配乐分析](enable-montage-music.md)与[照片打分模块](install-and-remove-photo-scoring.md)。没装的在部署记录里写明，不默默跳过。
 - 停止条件：
   - 第 4 步的哈希与开发者给出的不一致；
   - apt 报告签名或哈希错误（`NO_PUBKEY`、`BADSIG`、`Hash Sum mismatch`）；
@@ -194,7 +195,15 @@ git diff deploy/upstream/packages.json
 - `dpkg --verify a-nas a-nas-host`：没有输出，即每个文件都与软件包相同。
 - 正常重启一次后再运行 `a-nas-check`：开机时 `a-nas-generator` 与 `anas-site.service` 重新生成本机的配置，结果应相同。
 
+## 部署当天收尾
+
+- 先运行 [`scripts/undeployed.sh <装上的提交>`](../../scripts/undeployed.sh)，列出这次带上的 PR；有人在 issue 或 PR 里等这次部署的，在原处回复装上的提交。改写“已部署”一行之后再运行，就列不出这些 PR 了。
+- 再按[写入规则](../README.md#写入规则)第 7、8 条存快照，改写当前状态的“已部署”一行。
+- [验收手册](accept-features-on-experimental-nas.md)中能用日志或只读命令核对的项，当天核对：通过的删去，把证据写进对应的调查或 PR；其余的写明还差什么。
+
 ## 回滚或恢复
+
+**先保全相册。** 如果备份后相册仍有写入，在退回软件包或覆盖数据库前，先确认目标数据卷，停止相册写入并保全当前完整的 `photos` 子卷（含 Catalog、SQLite 日志和原件），确认能从副本还原。安装时保存的数据库副本不包含原件。旧 Catalog 可能把已恢复的照片仍列为待到期删除，早期相册程序还会在启动时删除旧库中没有记录的原件。无法核对时暂停回滚，优先恢复同一时点的 Catalog 与原件。恢复后核对[相册日志和原图](enable-photo-service.md#验证)。
 
 - 退回上一个版本：同一条命令写旧版本号，加 `--allow-downgrades`；之后运行 `a-nas-check`。
   ```bash
@@ -239,5 +248,6 @@ git diff deploy/upstream/packages.json
 - 决定记录：[发布用的签名密钥](../decisions/2026-11-11-release-signing-key.md)、[近期以局域网推送发布](../decisions/2026-11-13-release-by-lan-push.md)、[软件源与更新文件放在哪里](../decisions/2026-11-11-update-hosting.md)（已被取代）
 - 规格：[系统更新](../specs/system-update.md)
 - 运行手册：[管理发布签名密钥](manage-release-key.md)
+- 调查：[恢复旧 Catalog 后误删原件](../investigations/2026-12-26-photo-catalog-restore.md)
 - 代码：[`make release`](../../scripts/release.sh)、[软件源](../../scripts/apt-repository.sh)、[软件包](../../scripts/build-packages.sh)、[内容包](../../scripts/build-content-packages.sh)、[Docker 与 Caddy 的固定版本](../../deploy/upstream/packages.json)（[更新](../../scripts/update-upstream-packages.sh)、[下载](../../scripts/fetch-upstream-packages.sh)）、[`a-nas` 的维护脚本](../../deploy/debian/a-nas/DEBIAN/postinst)、[`a-nas-check`](../../deploy/site/a-nas-check.sh)、[`a-nas-site`](../../deploy/site/a-nas-site.sh)、[系统测试](../../scripts/system-test.sh)
 - 研究：[设备镜像与 systemd-sysupdate 的验证](../research/sysupdate-image-verification.md)（软件包布局的约束）

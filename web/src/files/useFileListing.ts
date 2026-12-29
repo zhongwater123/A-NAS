@@ -224,6 +224,14 @@ export function useFileListing(keepReceiptTarget = false) {
     client,
   );
 
+  // reread reads this folder again, unless it is no longer open, and rejects
+  // when that fails.
+  const reread = () =>
+    client.refetchQueries(
+      { queryKey: ["files", "directory", spaceID, parentID], type: "active" },
+      { throwOnError: true },
+    );
+
   const [operationKey, setOperationKey] = useState(queryKey);
   if (operationKey !== queryKey) {
     setOperationKey(queryKey);
@@ -354,6 +362,7 @@ export function useFileListing(keepReceiptTarget = false) {
     setError,
     loadSpaces,
     reload,
+    reread,
     refreshVolume,
     // Keep the last rows visible during automatic reads. Interrupted writes
     // still need an up-to-date listing before they can continue.

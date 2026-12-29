@@ -134,7 +134,7 @@ function Episodes({ detail, onPick }: { detail: VideoDetail; onPick: (videoId: s
           ))}
         </div>
       )}
-      <ol className={`${styles.mcPickList} episodes`} aria-label="剧集">
+      <ol className={styles.mcPickList} aria-label="剧集">
         {episodes.map((episode) => {
           const playing = episode.id === detail.id;
           const share = progressShare(episode.progress);
@@ -375,7 +375,7 @@ function Library({ detail, onPick }: { detail: VideoDetail; onPick: (videoId: st
       ) : !items.length && !error ? (
         <p className={styles.mcPickEmpty}>{empty}</p>
       ) : (
-        <ul className={`${styles.mcPickList} ${still ? "stills" : "posters"}`} aria-label="影片">
+        <ul className={styles.mcPickList} aria-label="影片">
           {items.map((title) => {
             const playing = title.id === playingID;
             const share = progressShare(title.progress);
