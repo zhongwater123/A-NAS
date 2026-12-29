@@ -47,7 +47,10 @@ class ChangeReceiptTests(unittest.TestCase):
         return said
 
     def test_a_submission_is_sent_once_and_its_receipt_or_refusal_passed_on_as_it_is(self):
-        for status, receipt in ((200, "用户已确认，1 项更改已执行（编号 A）。"), (503, "accounts cannot be verified right now\n")):
+        for status, receipt in (
+            (200, "用户已确认，1 项更改已执行（编号 A）。"),
+            (400, "请求读取失败\n"), (403, "not available\n"), (503, "accounts cannot be verified right now\n"),
+        ):
             broker = Broker(reply(receipt, status))
             self.assertEqual(self.said(broker), receipt)
             head, _, body = broker.sent.partition(b"\r\n\r\n")
@@ -72,7 +75,8 @@ class ChangeReceiptTests(unittest.TestCase):
         ):
             with self.subTest(name):
                 said = self.said(broker)
-                for words in ("不能确定是否执行", "也不能仅凭它确认是这一批", "不要再次提交"):
+                for words in ("不能确定是否执行", "recent_changes 只能提供只读线索", "也不能仅凭它确认是这一批",
+                              "或判断执行了多少", "结果仍未知", "不要再次提交"):
                     self.assertIn(words, said)
                 self.assertNotIn(success, said)
                 self.assertEqual(broker.sent.count(b"POST /apply"), 1)

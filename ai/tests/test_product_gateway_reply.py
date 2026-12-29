@@ -86,7 +86,9 @@ class GatewayReplyTest(unittest.TestCase):
         self.assertTrue(head.startswith(f"POST {CHAT} HTTP/1.1\r\n".encode()))
         self.assertIn(b"\r\nAuthorization: Bearer synthetic-key\r\n", head)
         self.assertEqual(forwarded, body)
-        self.assertEqual(got.partition(b"\r\n\r\n")[2], EVENT + DONE)
+        head, _, passed_on = got.partition(b"\r\n\r\n")
+        self.assertIn(b"\r\nContent-Type: text/event-stream\r\n", head)
+        self.assertEqual(passed_on, EVENT + DONE)
         del record["t"], record["seconds"]
         self.assertEqual(record, {
             "account": pwd.getpwuid(os.getuid()).pw_name, "method": "POST", "path": CHAT, "status": 200,

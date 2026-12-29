@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 from tests.test_companion_mcp import ASSISTANT, execute
 
-JOB, SECOND, THIRD = "a1b2c3d4e5f6", "ffeeddccbbaa", "ffeeddccbbab"
+JOB, SECOND, THIRD = "a1b2c3d4e5f6", "1a2b3c4d5e6f", "0123456789ab"
 PAST, FUTURE = "2020-01-01T00:00:00+00:00", "2999-01-01T00:00:00+00:00"
 CLOCK = datetime(2026, 12, 11, tzinfo=UTC)
 WHOLE_ROUND = ["gateway run --quiet", "cron tick", "gateway stop"]
@@ -202,10 +202,10 @@ class CronRoundTests(unittest.TestCase):
 
     def test_a_task_asked_to_run_now_is_queued_and_run_to_its_end(self):
         world = World({JOB: {"next_run_at": FUTURE}}, (JOB, 1, 12, None))
-        # A one-off that already ran and a job that is not the member's stop nothing; the rest are no job ids.
+        # A one-off that already ran and a job that is not the member's come first and stop nothing. The rest are no ids.
         module = self.load(world, JOB, THIRD, SECOND, "not-a-job", "A1B2C3D4E5F6", f"{JOB}.bak")
         self.assertEqual(module.main(), 0)
-        self.assertEqual(world.triggered, [JOB, SECOND, THIRD])
+        self.assertEqual(world.triggered, [THIRD, SECOND, JOB])
         self.assertEqual(world.calls, WHOLE_ROUND)
         self.assertStoppedAfter(world, 12, module.QUIET)
 
@@ -232,6 +232,7 @@ class CronRoundTests(unittest.TestCase):
         thrice = ["gateway stop"] * 3
         for name, fails, calls in (
             ("a tick that hangs", {"cron tick": ["hung"]}, WHOLE_ROUND),
+            ("a tick Hermes refuses", {"cron tick": ["refused"]}, WHOLE_ROUND),
             ("stops that did nothing", {"gateway stop": ["ignored"] * 3},
              [*WHOLE_ROUND[:2], *thrice, "gateway stop --yes"]),
             ("stops that hang", {"gateway stop": ["hung"] * 3}, [*WHOLE_ROUND[:2], *thrice, "gateway stop --yes"]),
