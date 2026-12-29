@@ -59,7 +59,6 @@
 .hero::after {
   background: linear-gradient(#0b0b0c24, transparent 33%, transparent 77%, #0b0b0c);
 }
-/* Static canvas artwork from the v1.12 start page, exported once at its original resolution. */
 .leftRibbon,
 .rightRibbon {
   position: absolute;
@@ -71,11 +70,27 @@
 .leftRibbon {
   left: 0;
   top: 3.5%;
-  background-image: url("./left-ribbon.webp");
 }
 .rightRibbon {
   right: 0;
   top: 6.5%;
+}
+.leftRibbon canvas,
+.rightRibbon canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  transition: opacity 0.6s;
+}
+[data-state="moving"] > canvas {
+  opacity: 1;
+}
+/* The v1.12 artwork, for a browser that cannot draw the moving ribbon (Ribbon.tsx). */
+.leftRibbon[data-state="still"] {
+  background-image: url("./left-ribbon.webp");
+}
+.rightRibbon[data-state="still"] {
   background-image: url("./right-ribbon.webp");
 }
 .intro {

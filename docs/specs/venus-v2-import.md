@@ -9,6 +9,7 @@
 
 ## 行为与取舍
 
+- 标题两侧的照片弧带沿原型 v1.12 的走向缓慢移动，从窗口边缘进来，在标题旁转到背面后淡出，每侧六张循环。看不见时（窗口最小化、滚出视野）停画；系统设为减少动态效果时静止；浏览器没有 WebGL 2 时显示原型的静态图。它只是装饰，不放成员的素材。照片八张取自示例作品和原型的示例图，海浪、京都、五渔村、舷窗四张没有原图，从原型的静态图展平后用 macOS 自带的超分放大，拿到原图可以直接换。
 - 列表只统计成员作品。2.2 的回访表格还写了片长，卡片采用开始页专章规定的两个字段，按本地日历显示编辑时间，后接草稿、正在生成、已生成或生成失败。名称和封面由服务端决定。任务的进度、失败原因和操作留在详情页。
 - 本机文件和文件夹都在导入弹窗中选择。目录递归展开，非视频文件静默跳过。按原有文件身份去重，单个 MP4 或 MOV 最多 4 GiB，现有文件加本次新有效文件超过 200 段时整批拒绝。通过后只登记清单和元数据，准备页读首帧，点击开始 AI 剪辑才上传原片。
 - 按当前批已完成读取的文件字节数加权，元数据读取会跳读文件，不能用实际磁盘读取量代替文件大小。暂停时在途解码可完成，结果暂存到继续后才提交。确认离开保留就绪文件，尚无就绪文件时在标签页存活期间继续读取。取消且没有就绪文件时删除空项目。
@@ -52,6 +53,7 @@ NAS 选片以原文件为准，剪辑期间需保留原片及其读取权限。�
 ## 验收与关联
 
 - [NAS 选择器测试](../../web/src/videocut/screens/start/NasPicker.test.tsx)覆盖目录选择、全选与上限、同时登记、取消和错误处理。[上传队列测试](../../web/src/videocut/model/venusUpload.test.ts)覆盖混合项目只上传本机视频。
+- [弧带](../../web/src/videocut/screens/start/ribbonRenderer.ts)与[它的测试](../../web/src/videocut/screens/start/ribbonRenderer.test.ts)覆盖走向、停画、减少动态效果；画面在浏览器里看。
 - [开始页组件测试](../../web/src/videocut/screens/start/StartPage.test.tsx)覆盖 NAS 选片、追加、草稿回访、慢目录扫描、取消、上限、部分不符、示例回访与名称校验。
 - [准备页测试](../../web/src/videocut/screens/prepare/PreparePage.test.tsx)与[选曲测试](../../web/src/videocut/screens/prepare/Settings.test.tsx)覆盖批次隔离、失败重试、选片和配乐。
 - [本地读取](../../web/src/videocut/model/localImport.ts)、[示例文件](../../web/src/videocut/model/example.ts)、[成片页](venus-cut.md)。
