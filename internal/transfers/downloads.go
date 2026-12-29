@@ -251,17 +251,11 @@ func (s *Service) serveFile(ctx context.Context, w *countingWriter, r *http.Requ
 		return err
 	}
 	defer func() { _ = content.Reader.Close() }()
-	// The range validator describes the opened file, not its catalog entry.
-	// Without a live stat, give ServeContent no modification date.
-	var modifiedAt time.Time
+	// A browser resumes with the ETag of the file it began with, and another
+	// one sends the file from the start. ServeContent gets no date to compare
+	// instead: HTTP dates cannot tell two saves within a second apart.
 	if info, err := content.Reader.Stat(); err == nil {
-		modifiedAt = info.ModTime()
-		// HTTP dates have second precision. A known change within that same
-		// second makes a date-based resume ambiguous even with a live stat.
-		if r.Header.Get("If-Range") != "" && modifiedAt.Unix() == content.ModifiedAt.Unix() && !modifiedAt.Equal(content.ModifiedAt) {
-			r = r.Clone(ctx)
-			r.Header.Del("Range")
-		}
+		w.Header().Set("ETag", fmt.Sprintf(`"%x-%x"`, info.ModTime().UnixNano(), info.Size()))
 		s.mu.Lock()
 		live.transfer.TotalBytes = info.Size()
 		s.mu.Unlock()
@@ -269,7 +263,7 @@ func (s *Service) serveFile(ctx context.Context, w *countingWriter, r *http.Requ
 	// An attachment needs no sniffed type; the browser saves it as it is.
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": content.Name}))
-	http.ServeContent(w, r, content.Name, modifiedAt, &cancelableFile{ReadSeeker: content.Reader, ctx: ctx})
+	http.ServeContent(w, r, content.Name, time.Time{}, &cancelableFile{ReadSeeker: content.Reader, ctx: ctx})
 	if w.status != http.StatusOK && w.status != http.StatusPartialContent {
 		return fmt.Errorf("%w: download answered %d", ErrState, w.status)
 	}

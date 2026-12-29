@@ -34,6 +34,19 @@ describe("a feature's notice on the desktop", () => {
     expect(onDismiss).not.toHaveBeenCalled();
   });
 
+  it("hides the next notice after a while when the pointer was over the one just closed", () => {
+    const onDismiss = vi.fn();
+    const notice = (lines: string[]) => (
+      <DeskNotice label="测试提醒" source="测试" icon={<Bell />} lines={lines} onOpen={vi.fn()} onDismiss={onDismiss} />
+    );
+    const { rerender } = render(notice(["第一件事"]));
+    fireEvent.pointerEnter(screen.getByRole("status").parentElement as HTMLElement);
+    rerender(notice([]));
+    rerender(notice(["第二件事"]));
+    act(() => vi.advanceTimersByTime(15_000));
+    expect(onDismiss).toHaveBeenCalledOnce();
+  });
+
   it("keeps a thing to a line with its note, says what it leaves out, and offers the feature's own action", () => {
     const onAction = vi.fn();
     const onDismiss = vi.fn();

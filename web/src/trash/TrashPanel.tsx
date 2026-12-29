@@ -77,6 +77,7 @@ const purgeRefusals: Readonly<Record<string, number>> = {
   not_allowed_for_vnas: 403,
   workspace_forbidden: 403,
   name_conflict: 409,
+  deleted_again: 409,
   volume_unavailable: 423,
 };
 
@@ -604,17 +605,17 @@ function AccountTrashPanel({
     if (!isCurrent() || !canWrite(batch)) return;
     const confirmed: BinItem[] = [];
     const gone: BinItem[] = [];
-    let stopped: { text: string; unconfirmed: BinItem[]; remaining: number } | undefined;
+    let stopped: { text: string; reread: BinItem[]; remaining: number } | undefined;
     const stillVerified = watchBatchSources(batch);
     for (const [index, item] of batch.entries()) {
       if (!sameSession()) break;
       if (!stillVerified(index)) {
-        stopped = { text: "无法核对剩余项目", unconfirmed: [], remaining: batch.length - index };
+        stopped = { text: "无法核对剩余项目", reread: [], remaining: batch.length - index };
         break;
       }
       setProgress({ label: "正在永久删除", done: index, total: batch.length });
       try {
-        await (item.kind === "page" ? purgePage(item.page.id) : purgeTrash(item.id));
+        await (item.kind === "page" ? purgePage(item.page) : purgeTrash(item.id));
         confirmed.push(item);
       } catch (caught) {
         if (caught instanceof APIError && caught.status === 404 && caught.code === "not_found") {
@@ -626,7 +627,7 @@ function AccountTrashPanel({
           text: refused
             ? `无法永久删除“${item.name}”：${messageOf(caught, item)}`
             : `“${item.name}”的永久删除结果未确认，请核对回收站`,
-          unconfirmed: refused ? [] : [item],
+          reread: refused && !isCode(caught, "deleted_again") ? [] : [item],
           remaining: batch.length - index - 1,
         };
         break;
@@ -638,7 +639,7 @@ function AccountTrashPanel({
     refocus();
     // The fresh list can show where things stand, but cannot prove which
     // request made an item leave. Never repeat the unconfirmed DELETE.
-    void forget([...confirmed, ...gone], stopped?.unconfirmed);
+    void forget([...confirmed, ...gone], stopped?.reread);
     const parts: string[] = [];
     if (confirmed.length)
       parts.push(batch.length === 1 ? `已永久删除“${confirmed[0].name}”` : `已永久删除 ${confirmed.length} 项`);

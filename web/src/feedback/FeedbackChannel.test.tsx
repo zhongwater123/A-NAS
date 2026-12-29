@@ -753,6 +753,20 @@ describe("问题反馈", () => {
     expect(within(panel).getByRole("button", { name: "移除附图 1" })).toBeTruthy();
   });
 
+  it("keeps the panel and the edit open when Esc only dismisses pinyin candidates", async () => {
+    server.use(...feedbackHandlers(() => [heic]));
+    const user = userEvent.setup();
+    render(<FeedbackChannel />);
+    const panel = await openPanel(user);
+    fireEvent.keyDown(within(panel).getByLabelText("新反馈内容"), { key: "Escape", isComposing: true });
+    await user.click(await within(panel).findByRole("button", { name: "编辑反馈" }));
+    const field = within(panel).getByRole("textbox", { name: "编辑反馈内容" });
+    await user.type(field, "，还有 HEIF");
+    fireEvent.keyDown(field, { key: "Escape", isComposing: true });
+    expect(field).toBeInTheDocument();
+    expect(field).toHaveValue("希望相册支持 HEIC，还有 HEIF");
+  });
+
   it("frees the pasted images of an edit that closing the panel leaves behind", async () => {
     server.use(...feedbackHandlers(() => [heic]));
     const user = userEvent.setup();

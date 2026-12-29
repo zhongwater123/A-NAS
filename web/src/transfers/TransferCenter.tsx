@@ -109,7 +109,9 @@ export function TransferCenter({
   const items = useMemo(() => transferItems(snapshot), [snapshot]);
   const totals = useMemo(() => transferTotals(items, snapshot.rates), [items, snapshot.rates]);
   const current = items.filter(isCurrent);
-  const history = items.filter((item) => !isCurrent(item));
+  const history = groupItems(items)
+    .filter((group) => !group.items.some(isCurrent))
+    .flatMap((group) => group.items);
   const listReady = snapshot.loaded && !snapshot.listError;
   const clearBlocked = historyClearBlock(snapshot);
   const historyHintID = useId();
@@ -912,7 +914,8 @@ function RowActions({ item }: { item: TransferItem }) {
     ) : null;
   return (
     <>
-      {server.direction === "download" && ["interrupted", "failed", "canceled", "completed"].includes(server.state) && (
+      {/* The NAS never starts a canceled download again. */}
+      {server.direction === "download" && ["interrupted", "failed", "completed"].includes(server.state) && (
         <IconButton label="重新下载" onClick={() => transferStore.retryDownload(server)}>
           <RotateCcw />
         </IconButton>

@@ -26,6 +26,7 @@ import {
 } from "react";
 
 import { displayName } from "../people/people";
+import { CountInput } from "../ui/CountInput";
 import { Dialog, EmptyState, Notice, Spinner } from "../ui/workspace";
 import {
   batchStats,
@@ -1145,7 +1146,6 @@ function BatchFields({
   items: ReactNode;
 }) {
   const requiredLabel = useId();
-  const setCount = (value: number) => setRequired(Math.min(mostRaters, Math.max(fewestRaters, Math.round(value) || 1)));
   return (
     <>
       <div className={styles.scPair}>
@@ -1164,23 +1164,22 @@ function BatchFields({
               type="button"
               aria-label="少一人"
               disabled={required <= fewestRaters}
-              onClick={() => setCount(required - 1)}
+              onClick={() => setRequired(required - 1)}
             >
               −
             </button>
-            <input
-              type="number"
+            <CountInput
               min={fewestRaters}
               max={mostRaters}
               value={required}
               aria-labelledby={requiredLabel}
-              onChange={(event) => setCount(Number(event.target.value))}
+              onChange={setRequired}
             />
             <button
               type="button"
               aria-label="多一人"
               disabled={required >= mostRaters}
-              onClick={() => setCount(required + 1)}
+              onClick={() => setRequired(required + 1)}
             >
               +
             </button>

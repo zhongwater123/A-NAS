@@ -303,7 +303,7 @@ describe("file manager", () => {
     expect(order()).toEqual(["b", "c", "a"]);
     expect(screen.getByRole("button", { name: "上移所选项目" }).hasAttribute("disabled")).toBe(true);
     await user.click(screen.getByRole("button", { name: "查看" }));
-    await user.click(screen.getByRole("button", { name: "图标视图" }));
+    await user.click(screen.getByRole("menuitem", { name: "图标视图" }));
     expect(order()).toEqual(["b", "c", "a"]);
     const dataTransfer = { types: ["text/plain"], setData: vi.fn(), effectAllowed: "", dropEffect: "" };
     fireEvent.dragStart(item("a"), { dataTransfer });
@@ -325,6 +325,27 @@ describe("file manager", () => {
     await user.click(item("b"));
     await user.click(screen.getByRole("button", { name: "取消置顶" }));
     expect(item("b").querySelector('[aria-label="已置顶"]')).toBeNull();
+  });
+
+  it("closes the view menu on a press elsewhere, and keeps the keyboard in the window after a choice", async () => {
+    serve({ spaces: [sharedSpace], entries: [entry("a.txt")] });
+    const user = userEvent.setup();
+    renderFiles();
+    await screen.findByRole("row", { name: /a\.txt/ });
+    const toggle = screen.getByRole("button", { name: "查看" });
+    // jsdom plays no animations, and a menu that has not heard its own begin waits for one to close.
+    const shown = () => fireEvent.animationStart(screen.getByText("图标视图").parentElement!);
+    await user.click(toggle);
+    shown();
+    await user.click(screen.getByLabelText("搜索当前目录"));
+    await waitFor(() => expect(screen.queryByText("图标视图")).toBeNull());
+
+    toggle.focus();
+    await user.keyboard("{Enter}");
+    shown();
+    await user.keyboard("{ArrowDown}{Enter}");
+    expect(await screen.findByRole("option", { name: /a\.txt/ })).toBeVisible();
+    await waitFor(() => expect(toggle).toHaveFocus());
   });
 
   it("offers only commands that can work, each named where its text is hidden", async () => {
@@ -931,6 +952,17 @@ describe("file manager", () => {
     expect(screen.getByRole("button", { name: "新建" }).hasAttribute("disabled")).toBe(false);
     tus.uploads[0].options.onProgress(5, 5);
     expect(await screen.findByRole("button", { name: /正在上传 2 个文件/ })).toBeTruthy();
+    // A name conflict of one asks for one, not for the whole batch.
+    tus.uploads[1].options.onError(
+      Object.assign(new Error("name_conflict"), {
+        originalRequest: { getMethod: () => "POST" },
+        originalResponse: {
+          getStatus: () => 409,
+          getBody: () => JSON.stringify({ error: { code: "name_conflict", message: "name_conflict" } }),
+        },
+      }),
+    );
+    expect(await screen.findByText("1 个需处理")).toBeTruthy();
 
     const browser = screen.getByRole("region", { name: "文件浏览器" });
     const dataTransfer = { types: ["Files"], items: [], files: [new File(["dropped"], "c.txt")], dropEffect: "none" };
@@ -1208,7 +1240,7 @@ describe("file context menu keyboard", () => {
       await screen.findByRole("row", { name: /Alpha\.png/ });
       if (mode === "grid") {
         await user.click(screen.getByRole("button", { name: "查看" }));
-        await user.click(screen.getByRole("button", { name: "图标视图" }));
+        await user.click(screen.getByRole("menuitem", { name: "图标视图" }));
       }
       const role = mode === "grid" ? "option" : "row";
       const a = screen.getByRole(role, { name: /Alpha\.png/ });
@@ -1287,7 +1319,7 @@ describe("file context menu keyboard", () => {
     expect(within(blank).getByRole("menuitem", { name: /^粘贴/ })).not.toHaveAttribute("aria-disabled", "true");
     expect(within(blank).queryByRole("menuitem", { name: /^复制/ })).not.toBeInTheDocument();
     expect(d).toHaveAttribute("aria-selected", "true");
-    const outside = screen.getByRole("button", { name: "查看" });
+    const outside = screen.getByLabelText("搜索当前目录");
     await user.click(outside);
     await waitFor(() => expect(screen.queryByRole("menu", { name: "文件操作" })).not.toBeInTheDocument());
     expect(outside).toHaveFocus();

@@ -121,6 +121,23 @@ it("keeps a draft and requires a read-only comparison before overwriting observe
   }
 });
 
+it("takes the number typed after the count was cleared, and keeps the old one when none is", async () => {
+  const { user, stop } = await setup();
+  try {
+    await user.click(card().getByRole("radio", { name: /^自定义/ }));
+    const keep = card().getByRole("spinbutton", { name: "保留份数" });
+    await user.clear(keep);
+    await user.type(keep, "30");
+    expect(keep).toHaveValue(30);
+    expect(card().getByText("可回到最近 30 天内的任一份")).toBeVisible();
+    await user.clear(keep);
+    await user.tab();
+    expect(keep).toHaveValue(30);
+  } finally {
+    stop();
+  }
+});
+
 it("withdraws an old comparison after a new read or draft edit, and discards without writing", async () => {
   const { user, refresh, reads, writes, editHour, stop } = await setup();
   try {

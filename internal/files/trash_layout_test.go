@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/accounts"
 	"github.com/zhongwater123/A-NAS/internal/files"
@@ -89,5 +90,59 @@ func TestSambaKeeptreeDeletionsBecomeSeparateRestorableItems(t *testing.T) {
 	}
 	if info, err := os.Stat(userTrash); err != nil || !info.IsDir() {
 		t.Fatalf("restoring removed the per-user trash directory: %v", err)
+	}
+}
+
+// A purge or a restore that stopped before its rows leaves an item whose file
+// is gone, and Samba gives its path to the next file of that name and folder.
+func TestAnItemWithoutItsFileDoesNotPurgeTheNextFileAtItsPath(t *testing.T) {
+	f := newRaceFixture(t)
+	recycled := filepath.Join(f.root, ".a-nas-trash", "owner", "报告.txt")
+	if err := os.MkdirAll(filepath.Dir(recycled), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	recycle := func() {
+		t.Helper()
+		if err := os.Rename(filepath.Join(f.root, "报告.txt"), recycled); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list := func(want int) []files.TrashItem {
+		t.Helper()
+		items, err := f.service.ListTrash(f.ctx, f.owner)
+		if err != nil || len(items) != want {
+			t.Fatalf("ListTrash() = %+v, %v; want %d items", items, err, want)
+		}
+		return items
+	}
+	expire := func() {
+		t.Helper()
+		if _, err := f.db.Exec("UPDATE trash SET deleted_at = '2000-01-01T00:00:00Z'"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.upload("", "报告.txt", "old")
+	recycle()
+	list(1)
+	next := f.upload("", "报告.txt", "new")
+	if err := os.Remove(recycled); err != nil {
+		t.Fatal(err)
+	}
+	expire()
+	recycle()
+
+	before := time.Now()
+	item := list(1)[0]
+	if content, err := os.ReadFile(recycled); err != nil || string(content) != "new" {
+		t.Fatalf("the file deleted now = %q, %v; want it kept", content, err)
+	}
+	if item.EntryID != next.ID || item.PurgeAt.Before(before.Add(30*24*time.Hour)) {
+		t.Fatalf("item = %+v; want %s kept for 30 days", item, next.ID)
+	}
+	// An item whose file is still there goes when its time is up.
+	expire()
+	list(0)
+	if _, err := os.Stat(recycled); !os.IsNotExist(err) {
+		t.Fatalf("expired file: %v", err)
 	}
 }

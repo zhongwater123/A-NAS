@@ -18,6 +18,7 @@ import { readInTime } from "../api/readInTime";
 import type { FileEntry, Space, Volume } from "../api.generated";
 import { BackupCenterIcon } from "../desktop/AppIconArtwork";
 import { listSpaces } from "../files/api";
+import { onRestored } from "../files/changes";
 import type { FileLocationIntent } from "../files/model";
 import { spaceLabel } from "../lib/spaces";
 import { listVolumes } from "../settings/api";
@@ -255,6 +256,13 @@ export function BackupCenter({
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
+
+  // A restore into a space makes what was compared with it stale, whether made
+  // here, in 回收站 or in 历史版本.
+  useEffect(
+    () => onRestored((id) => setRestoredBySpace((before) => new Map(before).set(id, (before.get(id) ?? 0) + 1))),
+    [],
+  );
 
   // Viewing another member's space is for browsing files, not for managing
   // its snapshots, so the backup center shows only the user's own spaces.
@@ -761,10 +769,6 @@ export function BackupCenter({
               }
               onRestored={(entry: FileEntry, location: string, folders: Crumb[]) => {
                 finishRestore(job.key);
-                setRestoredBySpace((before) => {
-                  const spaceId = job.request.space.id;
-                  return new Map(before).set(spaceId, (before.get(spaceId) ?? 0) + 1);
-                });
                 toast(
                   `已恢复“${entry.name}”到 ${location}`,
                   "success",

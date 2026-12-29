@@ -260,6 +260,26 @@ describe("DockerPanel", () => {
     }
   });
 
+  it("keeps the row of a line that is being read when older lines expire above it", async () => {
+    let first = 0;
+    server.use(
+      http.get("/api/v1/containers/{containerId}/logs", ({ response }) => {
+        first += 1;
+        const lines = [first, first + 1, first + 2].map((second) => ({
+          stream: "stdout" as const,
+          time: `2026-10-06T00:00:0${second}Z`,
+          text: `line ${second}`,
+        }));
+        return response(200).json({ lines });
+      }),
+    );
+    render(<ContainerLogs item={container("jellyfin")} readWindow={{ shown: true, canRead: () => true }} />);
+    const read = await screen.findByText("line 3");
+    fireEvent.click(screen.getByRole("button", { name: "刷新日志" }));
+    await screen.findByText("line 4");
+    expect(screen.getByText("line 3")).toBe(read);
+  });
+
   it("pauses both readers in a minimized frame and resumes once only when the page is also visible", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const pageHidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);

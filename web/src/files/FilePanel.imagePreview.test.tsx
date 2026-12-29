@@ -187,6 +187,17 @@ describe("file image preview version", () => {
       else expect(screen.getByRole("dialog", { name: "预览 b-v2.png" })).toBeVisible();
     },
   );
+  it("keeps the viewer keyboard active after paging between an image and a PDF, whose buttons differ", async () => {
+    const { user } = fixture();
+    await user.dblClick(await row(/b\.png/));
+    const next = () => screen.getByRole("button", { name: "下一个" });
+    await user.click(next());
+    expect(screen.getByRole("dialog", { name: "预览 c.pdf" })).toHaveFocus();
+    await user.click(next());
+    expect(screen.getByRole("dialog", { name: "预览 a.heic" })).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
   it("does not move focus back from another surface when the loaded image changes", async () => {
     const { user, refresh } = fixture();
     render(<button type="button">另一窗口</button>);

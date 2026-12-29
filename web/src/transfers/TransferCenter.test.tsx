@@ -788,6 +788,19 @@ describe("传输中心", () => {
     expect(within(batch).getByRole("article", { name: "上传 a.jpg" })).toBeTruthy();
   });
 
+  it("counts a batch's finished files as records once the whole batch is listed there", async () => {
+    transferStore.attach("user:alice");
+    transferStore.enqueue([{ file: new File(["12345678"], "a.jpg") }, { file: new File(["1234"], "b.jpg") }], target);
+    await waitFor(() => expect(tus.uploads).toHaveLength(2));
+    open();
+    const user = userEvent.setup();
+    act(() => tus.uploads[0].options.onSuccess());
+    await user.click(screen.getByRole("button", { name: "传输记录" }));
+    expect(await screen.findByText("还没有传输记录")).toBeTruthy();
+    act(() => tus.uploads[1].options.onSuccess());
+    expect(await screen.findByRole("button", { name: /^传输记录 ?2$/ })).toBeTruthy();
+  });
+
   it("explains a full volume and continues when asked", async () => {
     transferStore.attach("user:alice");
     transferStore.enqueue([{ file: new File(["1234"], "big.iso") }], target);
@@ -807,6 +820,7 @@ describe("传输中心", () => {
     const yesterday = new Date(Date.now() - 86_400_000).toISOString();
     listed = [
       transfer(),
+      transfer({ id: "download-2", name: "旅行.zip", state: "canceled" }),
       transfer({
         id: "upload-1",
         direction: "upload",
@@ -831,7 +845,11 @@ describe("传输中心", () => {
       expect.stringContaining("/api/v1/transfers/download-1/content"),
     );
     await user.click(screen.getByRole("radio", { name: "失败与取消" }));
-    expect(screen.queryByRole("region", { name: "今天" })).toBeNull();
+    expect(screen.queryByText("片段.mp4")).toBeNull();
+    // The NAS refuses to start a canceled download again.
+    const canceled = within(screen.getByRole("region", { name: "今天" }));
+    expect(canceled.getByText("旅行.zip")).toBeTruthy();
+    expect(canceled.queryByRole("button", { name: "重新下载" })).toBeNull();
   });
 
   it("continues uploads a closed page left behind once the same files are picked", async () => {

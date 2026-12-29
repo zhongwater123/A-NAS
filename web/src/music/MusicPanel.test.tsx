@@ -24,6 +24,7 @@ import {
   setupMusicPanel,
   stamp,
 } from "./testMusicPanel";
+import { track } from "./testTracks";
 
 const { played } = setupMusicPanel();
 
@@ -142,6 +143,20 @@ it("plays an album and then the next song taken from another card's menu", async
   expect(played.at(-1)).toContain("file%3Ab1/stream");
   expect(first.closest("article")).not.toHaveClass(styles.playing);
   expect(second.closest("article")).toHaveClass(styles.playing);
+});
+
+it("sorts an artist's numbered albums by value", async () => {
+  await openMusic({
+    tracks: [10, 2].map((number) =>
+      track(`file:v${number}`, { artist: "周杰伦", album: `Volume ${number}`, albumId: `album:v${number}` }),
+    ),
+  });
+  await goTo("专辑");
+  fireEvent.change(screen.getByRole("combobox", { name: "排序方式" }), { target: { value: "artist" } });
+  expect(screen.getAllByRole("button", { name: /^Volume/ }).map((title) => title.textContent)).toEqual([
+    "Volume 2",
+    "Volume 10",
+  ]);
 });
 
 const button = (name: string | RegExp) => screen.getByRole("button", { name });
