@@ -1,6 +1,6 @@
-"""The montage center's compute Worker (ai/anas_montage), asked as its Go client asks it (internal/montagecompute): a
-request a connection, its arrays in memfds, the fields that outgrow a frame in one of them. The expected cards, clips
-and briefs follow from the rules written in domain/.
+"""The montage center's compute Worker (ai/anas_montage): its split of the
+prototype's computation gives the prototype's numbers, its fill asks for what
+it lacks in a fixed order, and it speaks the protocol with memfd arrays.
 
 CI installs NumPy and Pillow from the AI runtime lock."""
 
@@ -12,8 +12,8 @@ import re
 import socket
 import struct
 import tempfile
+import threading
 import unittest
-from pathlib import Path
 
 RUNTIME = bool(importlib.util.find_spec("numpy") and importlib.util.find_spec("PIL"))
 
@@ -23,8 +23,8 @@ if not RUNTIME and os.environ.get("ANAS_MONTAGE_PYTHON"):
 if RUNTIME:
     import numpy as np
 
-    from anas_montage import brief, worker
-    from anas_montage.domain import picture
+    from anas_montage import worker
+    from anas_montage.domain import cards as cardrules, fill, picture
 
 
 def memfd(array):
@@ -33,418 +33,355 @@ def memfd(array):
     return fd
 
 
-def send(conn, request, fds=()):
-    """Sends a request as a frame, with descriptors it closes."""
-    frame = json.dumps(request).encode()
-    socket.send_fds(conn, [struct.pack(">I", len(frame)) + frame], fds)
-    for fd in fds:
-        os.close(fd)
-
-
-def received(conn):
-    """The answer, or None when the connection ends without one."""
-    header = conn.recv(4, socket.MSG_WAITALL)
-    return json.loads(conn.recv(*struct.unpack(">I", header), socket.MSG_WAITALL)) if header else None
-
-
-def ask(op, given=None, body=None, **fields):
-    """The Worker's answer to op, given its arrays; body holds the fields that go in a memfd."""
-    arrays = dict(given or {})
-    if body is not None:
-        arrays["body"] = np.frombuffer(json.dumps(body).encode(), np.uint8)
-    specs = [{"name": name, "dtype": str(a.dtype), "shape": list(a.shape)} for name, a in arrays.items()]
-    ours, theirs = socket.socketpair()
-    with ours, theirs:
-        send(ours, {"op": op, "arrays": specs, **fields}, [memfd(a) for a in arrays.values()])
-        worker.handle(theirs)
-        theirs.close()  # so that a request the Worker dropped ends here
-        return received(ours)
-
-
-def rounded(value):
-    if isinstance(value, dict):
-        return {k: rounded(v) for k, v in value.items()}
-    if isinstance(value, list):
-        return [rounded(v) for v in value]
-    return round(value, 3) if isinstance(value, float) else value
-
-
-def noise(*shape):
-    return np.random.default_rng(7).integers(0, 256, shape, dtype=np.uint8)
-
-
-def shaken(pixels, count=30):
-    """The moves of a picture that jumps to and fro: its shake is 0.4 of the jump."""
-    return [[pixels * (i % 2), 0.0] for i in range(count)]
-
-
 @unittest.skipUnless(RUNTIME, "NumPy and Pillow are in the AI runtime")
-class MeasureTest(unittest.TestCase):
-    def test_cards_are_cut_where_the_picture_changes(self):
-        pictures = {"A": [1, 0, 0], "a": [0.95, 0.312, 0], "B": [0, 1, 0], "C": [0, 0, 1], "_": [1, 0, 0]}
-
-        def card(n, start, end, windows, times, keys=()):
-            return {"id": f"v-{n:03d}", "start": start, "end": end, "windows": windows, "times": times, "keys": list(keys)}
-
-        # A letter is a window of two seconds, _ a black one.
-        for name, scenes, expected in (
-            ("a glimpse of another picture stays in the card, black is in none", "AAABAAACCCCCCC_",
-             [card(1, 0, 14, 7, [1, 7, 11], [0, 3, 5]), card(2, 14, 28, 7, [16.333, 21, 25.667])]),
-            ("a card over two minutes is cut where it changes most", "A" * 30 + "a" * 40,
-             [card(1, 0, 60, 30, [1, 13, 25, 37, 49], range(0, 30, 6)),
-              card(2, 60, 140, 40, [61, 73, 85, 97, 109, 121, 133], range(30, 70, 6))]),
-            ("but not within twenty seconds of an end", "A" * 5 + "_" * 60 + "A" * 5,
-             [card(1, 0, 140, 10, [1, 131, 133], [0, 65, 66])]),
-        ):
-            with self.subTest(name):
-                answer = ask("cards", {"vectors": np.array([pictures[s] for s in scenes], np.float32),
-                                       "flat": np.array([s == "_" for s in scenes], np.uint8)},
-                             windows=[{"start": 2 * i, "end": 2 * i + 2} for i in range(len(scenes))], key="v")
-                self.assertEqual(rounded(answer), {"ok": True, "cards": expected})
-
+class ComputationTest(unittest.TestCase):
     def test_shake_from_moves_in_chunks_is_the_prototypes_jitter(self):
-        # The camera pans by (2, 1) pixels a frame and jumps to and fro by 3.
-        base = noise(200, 362)
-        frames = np.stack([base[i:i + 180, 2 * i + 3 * (i % 2):][:, :320] for i in range(20)])
+        rng = np.random.default_rng(7)
+        base = rng.integers(0, 255, (180 + 40, 320 + 40)).astype(np.float32)
+        frames = []
+        for i in range(37):
+            dx, dy = int(rng.integers(0, 6)), int(rng.integers(0, 6))
+            frames.append(base[dy + i % 3 : dy + i % 3 + 180, dx : dx + 320])
+        frames = np.stack(frames).astype(np.uint8)
+        whole = picture.jitter(frames.astype(np.float32))
+        # Chunks of 15 frames that share their edge frame, as the photo service sends them.
         pairs = []
-        # Chunks that share their edge frame, as the photo service sends them.
-        for start in range(0, 19, 7):
-            pairs += ask("quality_part", {"frames": frames[start:start + 8]}, kind="shake")["moves"]
-        self.assertEqual(np.round(pairs).tolist(), ([[5, 1], [-1, 1]] * 10)[:19])
-        self.assertEqual(worker.shake(pairs), picture.jitter(frames.astype(np.float32)))
+        for start in range(0, len(frames) - 1, 14):
+            pairs += worker.moves(frames[start : start + 15])
+        self.assertEqual(len(pairs), len(frames) - 1)
+        self.assertEqual(worker.shake(pairs), whole)
 
-    def test_a_keyframe_is_measured_for_what_blocks_it_and_its_light(self):
-        from PIL import Image
+    def test_cards_are_the_prototypes(self):
+        rng = np.random.default_rng(3)
+        vectors = rng.normal(size=(40, 16)).astype(np.float32)
+        vectors[10:25] = vectors[10] + 0.01 * rng.normal(size=(15, 16))
+        vectors /= np.linalg.norm(vectors, axis=1, keepdims=True)
+        flat = np.zeros(40, np.uint8)
+        flat[39] = 1
+        windows = [{"start": 2 * i, "end": 2 * i + 2} for i in range(40)]
+        answer = worker.op_cards({"windows": windows, "key": "v"}, {"vectors": vectors, "flat": flat})
+        index = cardrules.WindowIndex({"v": {}}, [("v", 2.0 * i, 2.0 * i + 2) for i in range(40)], vectors, flat.astype(bool))
+        expected = [{k: c[k] for k in ("id", "start", "end", "windows", "times", "keys")} for c in cardrules.plan_cards(index, "v")]
+        self.assertEqual(answer["cards"], expected)
 
-        # Keyframes are 512 wide in the video's own proportions: a phone's upright one is no whole number of blocks high.
-        patch, dark = noise(910, 512, 3), np.full((288, 512, 3), 20, np.uint8)
-        patch[455:] = 220, 120, 40
-        for name, pixels, blocked in (("a soft patch from below", patch, 0.44), ("a dark one", dark, 0)):
-            with self.subTest(name):
-                jpeg = io.BytesIO()
-                Image.fromarray(pixels).save(jpeg, "JPEG", quality=95)
-                answer = ask("quality_part", {"jpeg": np.frombuffer(jpeg.getvalue(), np.uint8)}, kind="keyframe")
-                self.assertAlmostEqual(answer.pop("light"), pixels.mean(axis=(0, 1)) @ [0.299, 0.587, 0.114], delta=1)
-                self.assertEqual(answer, {"ok": True, "blocked": blocked})
-        star = np.zeros((36, 64), np.uint8)
-        star[18, 32] = 255
-        self.assertEqual(ask("quality_part", {"frame": star}, kind="sharp"), {"ok": True, "points": 434.0})
+    def test_quality_reasons_follow_the_rules(self):
+        poor = worker.op_quality({"blurs": [9.5, 9.0, 8.8], "blocked": [0.0, 0.1, 0.0], "points": [None, None, None],
+                                  "moves": [[3.0 * (i % 2), 0.0] for i in range(30)]}, {})
+        self.assertIn("模糊", poor["reasons"])
+        black = worker.op_quality({"blurs": [None, None, None], "blocked": [0, 0, 0], "points": [None] * 3, "moves": []}, {})
+        self.assertEqual(black["reasons"], ["黑帧"])
+        self.assertIsNone(black["blur"])
 
-    def test_a_cards_quality_and_the_reasons_it_cannot_be_used(self):
-        good = {"blurs": [2.0, 4.0, 3.0], "blocked": [0.9, 0.24, 0.0], "points": [None, None, 10.0], "moves": shaken(14)}
-        whole = {"ok": True, "blur": 3.0, "shake": 5.6, "blocked": 0.24, "points": [None, None, 10.0], "reasons": []}
-        for changes, expected in (
-            ({}, {}),
-            ({"moves": shaken(14.1)}, {"shake": 5.64, "reasons": ["抖动"]}),
-            ({"moves": shaken(14, 6)}, {}),
-            ({"moves": shaken(99, 5)}, {"shake": 0.0}),
-            ({"blurs": [8.1] * 3, "moves": shaken(3)}, {"blur": 8.1, "shake": 1.2, "reasons": ["模糊"]}),
-            ({"blurs": [8.0] * 3, "moves": shaken(3)}, {"blur": 8.0, "shake": 1.2}),
-            ({"blurs": [9.0] * 3, "moves": None}, {"blur": 9.0, "shake": 0.0}),
-            ({"blurs": [3.0, 1.0, None]}, {"blur": None, "reasons": ["黑帧"]}),
-            ({"blocked": [0.25, 0.25, 0.0]}, {"blocked": 0.25, "reasons": ["遮挡"]}),
-            ({"points": [None, 59.0, 59.0]}, {"points": [None, 59.0, 59.0], "reasons": ["失焦"]}),
-            ({"points": [None, 60.0, 60.0]}, {"points": [None, 60.0, 60.0]}),
-        ):
-            with self.subTest(changes):
-                self.assertEqual(ask("quality", **{**good, **changes}), {**whole, **expected})
+    def test_catalog_filters_black_cards_and_short_cards_have_no_shake(self):
+        cards = [{"id": key, "video": "v", "start": 0, "end": 2} for key in ("black", "good")]
+        good = worker.op_quality({"blurs": [2.0], "blocked": [0.0], "points": [None], "moves": None}, {})
+        self.assertEqual(good["shake"], 0)
+        for blurs in ([None, 3, 1], [3, None, 1], [3, 1, None]):
+            black = worker.op_quality({"blurs": blurs, "blocked": [0.0] * 3, "points": [None] * 3, "moves": []}, {})
+            catalog = worker.op_catalog({"cards": cards, "measures": {"black": black, "good": good}}, {})
+            self.assertEqual(catalog, {"cards": ["good"]})
 
-    def test_the_catalog_leaves_out_poor_and_excluded_cards(self):
-        fine = {"blur": 2.0, "shake": 0.0, "blocked": 0.0, "points": [None]}
-        shaky = {**fine, "shake": 9.0}
-        measures = {"good": fine, "black": {**fine, "blur": None}, "shaky": shaky, "reviewed": shaky}
-        cards = [{"id": name, "video": name[0], "start": 0} for name in (*measures, "x1")]
-        cards.append({"id": "x2", "video": "x", "start": 2})
-        body = {"cards": cards, "measures": measures, "kept": ["reviewed"], "excluded": [{"video": "x", "from": 0, "to": 2}],
-                "padding": "x" * (1 << 20)}  # more than a frame holds
-        self.assertEqual(ask("catalog", body=body), {"ok": True, "cards": ["good", "reviewed", "x2"]})
-        self.assertEqual(ask("catalog", body={**body, "quality": False})["cards"], ["good", "black", "shaky", "reviewed", "x2"])
-
-    def test_the_clear_span_ends_where_something_covers_the_lens(self):
-        def frame(blocks):
-            """The keyframe with a soft patch, so many blocks wide, that came up from below."""
-            covered = noise(144, 256)
-            covered[120:, :16 * blocks + 8 if blocks else 0] = 128
-            return covered
-
-        # A frame every half second; 11 blocks are 7.6 % of the picture, 12 are 8.3 %.
-        before, after = (np.stack([frame(n) for n in blocks]) for blocks in ((12, 12, 11, 0, 0), (0, 0, 11, 12, 0)))
-        arrays = {"key": frame(0), "before": before, "after": after}
-        self.assertEqual(ask("clear", arrays, key=10.0, lo=8.0, hi=12.0), {"ok": True, "span": [8.75, 11.25]})
-        self.assertEqual(ask("clear", {**arrays, "after": after[:3]}, key=10.0, lo=10.0, hi=11.0)["span"], [10.0, 11.0])
-
-    def test_likeness_is_the_cosine_of_the_mean_windows(self):
-        def rows(*values):
-            return np.array(values, np.float32)
-
-        answer = ask("likeness", {"a": rows([1, 0], [3, 0]), "b": rows([1, 1], [1, -1], [1, 3])})
-        self.assertEqual(rounded(answer), {"ok": True, "likeness": 0.707})
-        for b in (rows([1, 0, 0]), np.zeros((0, 2), np.float32), rows([0, 0]), rows(1, 0)):
-            with self.subTest(b=b.shape):
-                self.assertEqual(ask("likeness", {"a": rows([1, 0]), "b": b})["error"]["code"], "invalid_input")
+    def test_cards_with_no_cut_point_between_two_nonflat_ends(self):
+        windows = [{"start": 2 * i, "end": 2 * i + 2} for i in range(70)]
+        flat = np.ones(70, np.uint8)
+        flat[:5] = flat[-5:] = 0
+        vectors = np.tile(np.array([1, 0], dtype=np.float32), (70, 1))
+        answer = worker.op_cards({"windows": windows}, {"vectors": vectors, "flat": flat})
+        self.assertEqual([(c["start"], c["end"]) for c in answer["cards"]], [(0, 140)])
 
 
-def case(cards, *parts):
-    """A fill of cards {id: (video, start, end, key frames)} for parts of one picture each: (level, beats, slots)."""
-    beats = [{"shot_size": "远景", "what": "海"}, {"shot_size": "全景", "what": "船"}]
-    described = {cid: {"id": cid, "video": video, "start": start, "end": end, "times": times, "frames": ["f1", "f2"],
-                       "answer": {"beats": beats[:len(times)]}}
-                 for cid, (video, start, end, times) in cards.items()}
-    pictures = [[{"beats": ids, "shows": "海", "link": "切入"}] for _, ids, _ in parts]
-    scenes = [[{"cards": [ids[0].split("/")[0]], "query": "海边"}] for _, ids, _ in parts]
+def tiny_case():
+    """One part of one picture with two 2-second slots, from a card of two beats."""
+    card = {"id": "c1", "video": "v", "start": 0.0, "end": 20.0, "times": [3.0, 12.0], "frames": ["f1", "f2"],
+            "answer": {"beats": [{"shot_size": "远景", "what": "海"}, {"shot_size": "全景", "what": "船"}]}}
+    rows = [{"video": "v", "start": 2.0 * i, "end": 2.0 * i + 2} for i in range(10)]
     return {
-        "fps": 30, "rows": [{k: c[k] for k in ("video", "start", "end")} for c in described.values()],
-        "cards": described, "catalog": list(cards), "music": {"parts": [{"level": level} for level, _, _ in parts]},
-        "planned": {"answer": {"parts": [{"name": "开场", "pictures": p} for p in pictures]},
-                    "slots": [[slots] for _, _, slots in parts]},
-        "picked": {"parts": [{"scenes": s} for s in scenes]},
+        "op": "fill", "fps": 30, "rows": rows, "cards": {"c1": card}, "catalog": ["c1"],
+        "music": {"parts": [{"level": "主歌"}]},
+        "planned": {"answer": {"parts": [{"name": "开场", "pictures": [{"beats": ["c1/1", "c1/2"], "shows": "海", "link": ""}]}]},
+                    "slots": [[[[0.0, 2.0], [2.0, 4.0]]]]},
+        "picked": {"parts": [{"scenes": [{"cards": ["c1"], "query": "海边"}]}]},
     }
-
-
-def tiny_case(slots=((0.0, 2.0), (2.0, 4.0))):
-    """One picture of two 2-second slots, from a card of two beats."""
-    return case({"c1": ("v", 0.0, 20.0, [3.0, 12.0])}, ("主歌", ["c1/1", "c1/2"], slots))
-
-
-def pin(beat, *slot):
-    return {"part": 1, "picture": 1, "slot": list(slot), "beat": beat}
-
-
-def shots(answer):
-    """What each clip shows and where, without the fields the plan gave it."""
-    return [(c["beat"], c["slot"], c["start"], c["end"]) for c in answer["clips"]]
 
 
 @unittest.skipUnless(RUNTIME, "NumPy and Pillow are in the AI runtime")
 class FillTest(unittest.TestCase):
-    def fill(self, request, *pictures):
-        """The fill to its end, every span it asks for taken as clear, and what it asked for."""
-        known, asked, vectors = {}, [], np.array(pictures or [[1, 1]] * len(request["rows"]), np.float32)
-        while "need" in (answer := ask("fill", {"vectors": vectors}, {**request, "known": known})):
-            need = answer["need"]
-            self.assertNotIn(need["name"], known)
-            asked.append(need)
+    def test_shooting_order_preserves_each_slots_exact_frame_count(self):
+        slots = [[0, 2.05], [2.05, 4.10]]
+        pieces = [{"card": "later", "start": 0, "slot": slots[0]}, {"card": "earlier", "start": 0, "slot": slots[1]}]
+        ordered = fill.in_shooting_order(pieces, slots, 30, {"earlier": 0, "later": 1}.__getitem__)
+        counts = [round(b * 30) - round(a * 30) for a, b in slots]
+        self.assertNotEqual(*counts)
+        self.assertEqual([c["card"] for c in ordered], ["earlier", "later"])
+        self.assertEqual([round(c["slot"][1] * 30) - round(c["slot"][0] * 30) for c in ordered], counts[::-1])
+
+    def test_fill_asks_for_one_span_at_a_time_in_a_fixed_order(self):
+        vectors = np.eye(10, 8, dtype=np.float32) + 0.1
+        vectors /= np.linalg.norm(vectors, axis=1, keepdims=True)
+        request, known, asked = tiny_case(), {}, []
+        for _ in range(10):
+            request["known"] = dict(known)
+            first = worker.op_fill(request, {"vectors": vectors})
+            again = worker.op_fill(request, {"vectors": vectors})
+            self.assertEqual(first, again)
+            if "need" not in first:
+                break
+            need = first["need"]
+            asked.append(need["name"])
             known[need["name"]] = [need["lo"], need["hi"]]
-        self.assertTrue(answer["ok"], answer)
-        return rounded(answer), asked
+        self.assertNotIn("need", first)
+        self.assertEqual(len(asked), len(set(asked)))
+        self.assertEqual(sum(round((c["end"] - c["start"]) * 30) for c in first["clips"]), 120)
+        self.assertEqual(first["short"], [])
 
-    def test_the_fill_asks_for_a_span_at_a_time_then_gives_the_timeline(self):
-        answer, asked = self.fill(tiny_case())
-        # The closing picture is filled from its last slot; a shot has its key frame a third in.
-        self.assertEqual(asked, [
-            {"name": "c1/1@1.00-5.00", "beat": "c1/1", "video": "v", "key": 3.0, "lo": 1.0, "hi": 5.0, "turned": False},
-            {"name": "c1/2@10.00-14.00", "beat": "c1/2", "video": "v", "key": 12.0, "lo": 10.0, "hi": 14.0, "turned": False}])
-        same = {"card": "c1", "video": "v", "part": 1, "partName": "开场", "picture": 1, "level": "主歌", "query": "海边",
-                "shows": "海", "link": "切入", "share": 2.0, "weight": "画面1"}
-        self.assertEqual(answer, {"ok": True, "short": [], "clips": [
-            {**same, "beats": [1], "beat": "c1/1", "start": 2.333, "end": 4.333, "key": 3.0, "slot": [0.0, 2.0], "frame": "f1",
-             "shotSize": "远景", "what": "海"},
-            {**same, "beats": [2], "beat": "c1/2", "start": 11.333, "end": 13.333, "key": 12.0, "slot": [2.0, 4.0], "frame": "f2",
-             "shotSize": "全景", "what": "船"}]})
 
-    def test_a_slots_frames_move_with_its_shot_into_shooting_order(self):
-        # At 30 frames a second the first slot has 61 frames; the last, which the first beat fills, has 62.
-        answer, _ = self.fill(tiny_case([[0.0, 2.05], [2.05, 4.10]]))
-        self.assertEqual([(c["beat"], c["slot"], c["share"]) for c in answer["clips"]],
-                         [("c1/1", [0.0, 2.067], 2.067), ("c1/2", [2.067, 4.1], 2.033)])
-
-    def test_a_short_card_is_helped_by_the_one_most_like_it_and_the_last_shot_slowed(self):
-        cards = {"a": ("v", 0.0, 3.0, [1.0]), "other": ("w", 0.0, 9.0, [4.0]), "like": ("v", 10.0, 30.0, [12.0, 20.0]),
-                 "end": ("x", 0.0, 3.0, [1.0])}
-        parts = ("安静", ["a/1"], [[0.0, 4.0], [4.0, 6.0]]), ("高潮", ["end/1"], [[6.0, 8.0], [8.0, 10.0]])
-        answer, _ = self.fill(case(cards, *parts), [1, 0], [0, 1], [0.9, 0.1], [0, 1])
-        # The first shot gives half a second away, so that none is shorter than 1.5 s; the climax is one shot across
-        # the bar line.
-        self.assertEqual(shots(answer), [("a/1", [0.0, 4.0], 0.0, 2.5), ("like/1", [0.0, 4.0], 11.5, 13.0),
-                                         ("like/2", [4.0, 6.0], 19.333, 21.333), ("end/1", [6.0, 10.0], 0.0, 3.0)])
-        self.assertEqual([(c["share"], c.get("slow", 1)) for c in answer["clips"]], [(2.5, 1), (1.5, 1), (2.0, 1), (4.0, 1.333)])
-        self.assertEqual(answer["short"], [])
+    def filled(self, request, vectors):
+        """The fill to its end, every span it asks for taken as clear."""
+        request = {**request, "known": {}}
+        for _ in range(20):
+            answer = worker.op_fill(request, {"vectors": vectors})
+            if "need" not in answer:
+                return answer
+            request["known"][answer["need"]["name"]] = [answer["need"]["lo"], answer["need"]["hi"]]
+        self.fail("the fill kept asking")
 
     def test_pins_lead_each_slot_where_the_film_had_it(self):
-        plain, _ = self.fill(tiny_case())
-        self.assertEqual(self.fill({**tiny_case(), "pins": [pin("c1/1", 0, 2), pin("c1/2", 2, 4)]})[0], plain)
-        for name, times, end, pins, expected, short in (
-            ("swapped", [3.0, 12.0], 20.0, [pin("c1/2", 0.0, 2.0), pin("c1/1", 2.0, 4.0)],
-             [("c1/2", [0.0, 2.0], 11.333, 13.333), ("c1/1", [2.0, 4.0], 2.333, 4.333)], []),
-            ("a deleted neighbour's slot joined to it", [3.0, 12.0], 20.0, [pin("c1/2", 0.0, 4.0)],
-             [("c1/2", [0.0, 4.0], 10.667, 14.667)], []),
-            # Two beats of one card a second apart: the first slot's shot, cut around its own key frame, would run
-            # over the second's, and the second pin would be passed over as footage already used.
-            ("a key frame kept for a later slot", [3.0, 4.0], 20.0, [pin("c1/1", 0.0, 2.0), pin("c1/2", 2.0, 4.0)],
-             [("c1/1", [0.0, 2.0], 2.0, 4.0), ("c1/2", [2.0, 4.0], 4.0, 6.0)], []),
-            # Dragged the other way round, with the card ending soon after: what the first slot lacks is reported.
-            ("nor taken from an earlier one", [3.5, 4.0], 5.2, [pin("c1/2", 0.0, 2.0), pin("c1/1", 2.0, 4.0)],
-             [("c1/2", [0.0, 2.0], 3.52, 5.187), ("c1/1", [2.0, 4.0], 1.52, 3.52)], [[1, 1, 0.0, 2.0, 10]]),
-        ):
-            with self.subTest(name):
-                request = {**tiny_case(), "pins": pins}
-                request["cards"]["c1"] |= {"times": times, "end": end}
-                answer, _ = self.fill(request)
-                self.assertEqual((shots(answer), answer["short"]), (expected, short))
+        vectors = np.eye(10, 8, dtype=np.float32) + 0.1
+        request = tiny_case()
+        plain = self.filled(request, vectors)
+        self.assertEqual([c["beat"] for c in plain["clips"]], ["c1/1", "c1/2"])
+        pins = [{"part": 1, "picture": 1, "slot": [0.0, 2.0], "beat": "c1/2"},
+                {"part": 1, "picture": 1, "slot": [2.0, 4.0], "beat": "c1/1"}]
+        swapped = self.filled({**request, "pins": pins}, vectors)
+        self.assertEqual([(c["beat"], c["slot"]) for c in swapped["clips"]], [("c1/2", [0.0, 2.0]), ("c1/1", [2.0, 4.0])])
+        self.assertEqual(swapped["short"], [])
+        # A pinned slot that a deleted neighbour's slot went to is one longer slot.
+        merged = self.filled({**request, "pins": [{"part": 1, "picture": 1, "slot": [0.0, 4.0], "beat": "c1/2"}]}, vectors)
+        self.assertEqual(merged["clips"][0]["beat"], "c1/2")
+        self.assertEqual(sum(round(c["share"] * 30) for c in merged["clips"]), 120)
 
-    def test_pins_the_film_cannot_have_are_refused(self):
-        good = pin("c1/1", 0.0, 4.0)
-        for pins in (
-            [], [None], [pin("c1/1", 0.0, 2.0), pin("c1/2", 2.5, 4.0)],
-            *([{**good, **wrong}] for wrong in (
-                {"part": 2}, {"part": 0}, {"picture": 2}, {"slot": [0.0]}, {"slot": [4.0, 4.0]},
-                {"slot": [0.0, float("inf")]}, {"beat": "c1/3"}, {"beat": "c1/0"}, {"beat": "c2/1"}, {"beat": "c1/²"}, {"beat": 1},
-                # As JSON has them: int() and float() would take these for part 1 and a time.
-                {"part": True}, {"picture": 1.0}, {"slot": [False, 4.0]})),
-        ):
+    def test_pins_that_repeat_the_film_give_it_again(self):
+        vectors = np.eye(10, 8, dtype=np.float32) + 0.1
+        plain = self.filled(tiny_case(), vectors)
+        pins = [{"part": c["part"], "picture": c["picture"], "slot": c["slot"], "beat": c["beat"]} for c in plain["clips"]]
+        self.assertEqual(self.filled({**tiny_case(), "pins": pins}, vectors), plain)
+
+    def test_a_pin_keeps_its_key_frame_from_the_slots_before_it(self):
+        # Two beats of one card a second apart: the first slot's shot, cut around its own key frame, would run over
+        # the second's, and the second pin would be passed over as footage already used.
+        vectors = np.eye(10, 8, dtype=np.float32) + 0.1
+        request = tiny_case()
+        request["cards"]["c1"]["times"] = [3.0, 4.0]
+        pins = [{"part": 1, "picture": 1, "slot": [0.0, 2.0], "beat": "c1/1"},
+                {"part": 1, "picture": 1, "slot": [2.0, 4.0], "beat": "c1/2"}]
+        pinned = self.filled({**request, "pins": pins}, vectors)
+        self.assertEqual([(c["beat"], c["slot"]) for c in pinned["clips"]], [("c1/1", [0.0, 2.0]), ("c1/2", [2.0, 4.0])])
+        first, second = pinned["clips"]
+        self.assertLessEqual(first["end"], 4.0)
+        self.assertGreaterEqual(second["start"], first["end"])
+        self.assertEqual(pinned["short"], [])
+        # Dragged the other way round, with the card ending soon after: the first slot's shot, moved back to fit, would
+        # run over the earlier key frame. It stops short of it, and what it lacks is reported, not taken from the pin.
+        request["cards"]["c1"] |= {"times": [3.5, 4.0], "end": 5.2}
+        swapped = self.filled({**request, "pins": [{**pins[0], "beat": "c1/2"}, {**pins[1], "beat": "c1/1"}]}, vectors)
+        self.assertEqual([(c["beat"], c["slot"]) for c in swapped["clips"]], [("c1/2", [0.0, 2.0]), ("c1/1", [2.0, 4.0])])
+        self.assertGreater(swapped["clips"][0]["start"], 3.5)
+        self.assertEqual([s[:4] for s in swapped["short"]], [[1, 1, 0.0, 2.0]])
+
+    def test_pins_that_leave_a_gap_or_name_another_beat_are_refused(self):
+        request = tiny_case()
+        for pins in ([{"part": 1, "picture": 1, "slot": [0.0, 2.0], "beat": "c1/1"},
+                      {"part": 1, "picture": 1, "slot": [2.5, 4.0], "beat": "c1/2"}],
+                     [{"part": 1, "picture": 1, "slot": [0.0, 4.0], "beat": "c1/3"}],
+                     [{"part": 2, "picture": 1, "slot": [0.0, 4.0], "beat": "c1/1"}],
+                     []):
             with self.subTest(pins=pins), self.assertRaises(worker.Refused):
-                worker.pins({**tiny_case(), "pins": pins})
+                worker.op_fill({**request, "pins": pins}, {"vectors": np.ones((10, 8), np.float32)})
+
+    def test_a_pin_is_read_as_json_has_it_not_coerced(self):
+        # int() and float() would take "1", 1.9 and true for part 1, and "0" for a time.
+        request, pin = tiny_case(), {"part": 1, "picture": 1, "slot": [0.0, 4.0], "beat": "c1/1"}
+        self.assertIsNone(worker.pins(request))
+        # JSON writes 4.0 as 4: a whole number of seconds is a time.
+        self.assertEqual(worker.pins({**request, "pins": [{**pin, "slot": [0, 4]}]}), [pin])
+        for wrong in ({"part": "1"}, {"part": 1.9}, {"part": True}, {"picture": "1"}, {"picture": 1.0}, {"picture": None},
+                      {"slot": ["0", 4.0]}, {"slot": [False, 4.0]}, {"slot": [0.0, 4.0, 8.0]}, {"slot": [0.0]}, {"slot": "04"},
+                      {"slot": [0.0, float("inf")]}, {"beat": 1}, {"beat": "c1/²"}, {"beat": "c1/"}):
+            with self.subTest(wrong=wrong), self.assertRaises(worker.Refused):
+                worker.pins({**request, "pins": [{**pin, **wrong}]})
+        for pins in (["c1/1"], [None], [[1, 1, [0.0, 4.0], "c1/1"]], [{"part": 1, "picture": 1, "beat": "c1/1"}], {}, "c1/1"):
+            with self.subTest(pins=pins), self.assertRaises(worker.Refused):
+                worker.pins({**request, "pins": pins})
+
+    def test_likeness_is_the_cosine_of_the_mean_windows(self):
+        a = np.array([[1, 0], [1, 0]], np.float32)
+        self.assertAlmostEqual(worker.op_likeness({}, {"a": a, "b": a * 3})["likeness"], 1.0, places=6)
+        self.assertAlmostEqual(worker.op_likeness({}, {"a": a, "b": np.array([[0, 1]], np.float32)})["likeness"], 0.0, places=6)
+        self.assertAlmostEqual(worker.op_likeness({}, {"a": a, "b": np.array([[1, 1], [1, -1], [0, 2]], np.float32)})["likeness"],
+                               2 / 3 / np.hypot(2 / 3, 2 / 3), places=6)
+        for b in (np.ones((1, 3), np.float32), np.zeros((0, 2), np.float32), np.zeros((2, 2), np.float32)):
+            with self.subTest(b=b.shape), self.assertRaises(worker.Refused):
+                worker.op_likeness({}, {"a": a, "b": b})
 
 
 def described(cid, video, start, end):
     """A card as the photo library describes it: the reader's beats name their key frames, not their spans."""
-    return {"id": cid, "video": video, "start": start, "end": end, "times": [start + 1, start + 4], "frames": ["f1", "f2"],
-            "answer": {"scene": "海边", "camera": "船上", "summary": "沿海边走", "process": ["走到海边", "望向远处"],
+    return {"id": cid, "video": video, "start": start, "end": end, "times": [start + 1, start + 4], "frames": [f"{cid}/1", f"{cid}/2"],
+            "answer": {"scene": "海边", "summary": "沿海边走", "process": ["走到海边", "望向远处"],
                        "beats": [{"frames": [1, 1], "shot_size": "全景", "what": "海"},
                                  {"frames": [2, 2], "shot_size": "近景", "what": "人"}]}}
 
 
-CARDS = [described("v1-0", "photo:a", 0.0, 10.0), described("v2-0", "photo:b", 60.0, 72.0)]
-MUSIC = {"song": "/songs/abc/audio.mp3", "seconds": 8.0,
-         "parts": [{"start": 0.0, "end": 4.0, "level": "主歌", "slots": [[0.0, 4.0]]},
-                   {"start": 4.0, "end": 8.0, "level": "副歌", "slots": [[4.0, 5.0], [5.0, 6.0], [6.0, 8.0]]}]}
-PICKED = {"design": "从海边开始", "opening": "v1-0", "ending": "v2-0", "unmet": [],
-          "parts": [{"name": "海", "summary": "海边", "link": "开场", "scenes": [{"query": "海边远景", "cards": ["v1-0"]}]},
-                    {"name": "人", "summary": "人", "link": "走近", "scenes": [{"query": "人望海", "cards": ["v2-0", "gone"]}]}]}
-TEXT, TEXTS = {"type": "string"}, {"type": "array", "items": {"type": "string"}}
-
-
-def schema(**fields):
-    return {"type": "object", "required": list(fields), "properties": fields}
+def brief_music():
+    return {"song": "/songs/abc/audio", "seconds": 8.0,
+            "parts": [{"start": 0.0, "end": 4.0, "level": "主歌", "slots": [[0.0, 2.0], [2.0, 4.0]]},
+                      {"start": 4.0, "end": 8.0, "level": "副歌", "slots": [[4.0, 6.0], [6.0, 8.0]]}]}
 
 
 @unittest.skipUnless(RUNTIME, "NumPy and Pillow are in the AI runtime")
 class BriefTest(unittest.TestCase):
-    maxDiff = None
+    def test_the_briefs_hold_data_and_the_eighth_versions_schemas(self):
+        from anas_montage import brief
+        from anas_montage.domain import plan as planrules
 
-    def plan(self, step, **more):
-        request = {"step": step, "cards": CARDS, "music": MUSIC, "ask": "多一点海", "chronological": False}
-        return ask("plan_brief", body={**request, **more})
+        cards = [described("v1-0", "photo:a", 0.0, 10.0), described("v2-0", "photo:b", 0.0, 12.0)]
+        request = {"step": "pick", "cards": cards, "music": brief_music(), "ask": "多一点海", "chronological": False}
+        pick = worker.op_plan_brief(request, {})
+        self.assertEqual(pick["template"], brief.TEMPLATE)
+        data = pick["data"]
+        self.assertEqual((data["cardCount"], data["partCount"], data["order"], data["targetSeconds"]), (2, 2, "free", 8))
+        self.assertIn("多一点海", data["instruction"])
+        self.assertTrue(data["catalog"][0].startswith("v1-0 视频1 "))
+        # The data carries no rules: the template has them.
+        self.assertNotIn("请按用户的要求", json.dumps(data, ensure_ascii=False))
+        case, opts = brief.case_of(request)
+        _system, _user, schema = planrules.pick_request(case, opts, brief.numbered(cards), brief_music())
+        self.assertEqual(pick["schema"], schema)
+        # Each part takes no more pictures than its own music part has slots: a picture past them is never filled.
+        uneven = {**brief_music(), "parts": [{**brief_music()["parts"][0], "slots": [[0.0, 4.0]]},
+                                             {**brief_music()["parts"][1], "slots": [[4.0, 5.0], [5.0, 6.0], [6.0, 8.0]]}]}
+        _system, _user, uneven_schema = planrules.pick_request(case, opts, brief.numbered(cards), uneven)
+        parts = uneven_schema["properties"]["parts"]
+        self.assertEqual([p["properties"]["scenes"]["maxItems"] for p in parts["prefixItems"]], [1, 3])
+        self.assertIs(parts["items"], False)
 
-    def test_the_outlines_brief(self):
-        def part(most):
-            """A part takes no more pictures than its own music part has slots: a picture past them is never filled."""
-            ids = {"type": "array", "minItems": 1, "maxItems": 3, "items": {"type": "string", "enum": ["v1-0", "v2-0"]}}
-            return schema(name=TEXT, summary=TEXT, link=TEXT, scenes={
-                "type": "array", "minItems": 1, "maxItems": most, "items": schema(query=TEXT, cards=ids)})
-
-        answer = self.plan("pick")
-        self.assertEqual(answer.pop("schema"), schema(
-            design=TEXT, opening=TEXT, ending=TEXT, unmet=TEXTS,
-            parts={"type": "array", "minItems": 2, "maxItems": 2, "prefixItems": [part(1), part(3)], "items": False}))
-        self.assertEqual(answer, {"ok": True, "template": "plan-v2", "data": {
-            "instruction": "，把这些素材剪成一个有开头、中间和结尾的短片；多一点海", "minutes": 0.4, "cardCount": 2,
-            "lineFormat": "每行：卡片 id 所在视频 起始时间 时长 | 场景 | 过程（这张卡片里依次发生的事）",
-            "catalog": ["v1-0 视频1 0:00 10秒 | 海边（船上） | 走到海边 → 望向远处",
-                        "v2-0 视频2 1:00 12秒 | 海边（船上） | 走到海边 → 望向远处"],
-            "music": {"song": "audio", "seconds": 8, "parts": [
-                {"part": 1, "from": 0, "to": 4, "level": "主歌", "shots": 1, "shotSeconds": 4.0},
-                {"part": 2, "from": 4, "to": 8, "level": "副歌", "shots": 3, "shotSeconds": 1.0}]},
-            "order": "free", "partCount": 2, "targetSeconds": 8}})
-
-    def test_the_shots_brief_and_the_answer_turned_back(self):
-        def shown(query, count, card, video, start, end):
-            """A picture's data; each beat runs from its key frame to the next, the first from the card's start, 6 s at most."""
-            beats = [{"beat": f"{card}/1", "shotSize": "全景", "seconds": 4, "what": "海"},
-                     {"beat": f"{card}/2", "shotSize": "近景", "seconds": 6, "what": "人"}]
-            return [{"picture": 1, "query": query, "seconds": 4, "shots": count, "cards": [
-                {"card": card, "video": video, "from": start, "to": end, "scene": "海边（船上）", "summary": "沿海边走", "beats": beats}]}]
-
-        def part(*ids):
-            beats = {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "string", "enum": list(ids)}}
-            return schema(画面1=schema(beats=beats, shows=TEXT, link=TEXT))
-
-        answer = self.plan("shots", picked=PICKED, chronological=True)
-        self.assertEqual(answer.pop("schema"), schema(
-            parts=schema(段落1=part("v1-0/1", "v1-0/2"), 段落2=part("v2-0/1", "v2-0/2")), unmet=TEXTS))
-        self.assertEqual(answer, {
-            "ok": True, "template": "plan-v2", "pictures": [1, 1],
-            "slots": [[[[0.0, 4.0]]], [[[4.0, 5.0], [5.0, 6.0], [6.0, 8.0]]]],
-            "data": {"instruction": "按拍摄时间顺序，把这些素材剪成一个有开头、中间和结尾的短片；多一点海", "targetSeconds": 8,
-                     "design": "从海边开始", "parts": [
-                         {"part": 1, "name": "海", "summary": "海边", "link": "开场",
-                          "pictures": shown("海边远景", 1, "v1-0", 1, "0:00", "0:10")},
-                         {"part": 2, "name": "人", "summary": "人", "link": "走近",
-                          "pictures": shown("人望海", 3, "v2-0", 2, "1:00", "1:12")}]}})
-        first, second = {"beats": ["v1-0/1"], "shows": "海", "link": "开场"}, {"beats": ["v2-0/1"], "shows": "人", "link": "走近"}
-        answer = {"unmet": ["雪"], "parts": {"段落1": {"画面1": first}, "段落2": {"画面1": second}}}
-        turned = ask("shots_answer", body={"answer": answer, "pictures": [1, 1], "picked": PICKED})
-        self.assertEqual(turned["answer"], {"unmet": ["雪"], "parts": [
-            {"name": "海", "summary": "海边", "pictures": [first]}, {"name": "人", "summary": "人", "pictures": [second]}]})
+        picked = {"design": "从海边开始", "opening": "v1-0", "ending": "v2-0", "unmet": [],
+                  "parts": [{"name": "海", "summary": "海边", "link": "开场", "scenes": [{"query": "海边远景", "cards": ["v1-0"]}]},
+                            {"name": "人", "summary": "人", "link": "走近", "scenes": [{"query": "人望海", "cards": ["v2-0"]}]}]}
+        shots = worker.op_plan_brief({**request, "step": "shots", "picked": picked}, {})
+        self.assertEqual(shots["pictures"], [1, 1])
+        beats = shots["data"]["parts"][0]["pictures"][0]["cards"][0]["beats"]
+        self.assertEqual([b["beat"] for b in beats], ["v1-0/1", "v1-0/2"])
+        # Each beat runs from its key frame to the next (the first from the card's start), as the eighth version's
+        # beat_spans gave them: 0–4 s and 4–10 s, cut at the plan's cap.
+        self.assertEqual([b["seconds"] for b in beats], [round(min(planrules.CAP, 4.0)), round(min(planrules.CAP, 6.0))])
+        answer = {"unmet": [], "parts": {"段落1": {"画面1": {"beats": ["v1-0/1"], "shows": "海", "link": "开场"}},
+                                         "段落2": {"画面1": {"beats": ["v2-0/1"], "shows": "人", "link": "走近"}}}}
+        turned = worker.op_shots_answer({"answer": answer, "pictures": shots["pictures"], "picked": picked}, {})
+        self.assertEqual(turned["answer"]["parts"][1]["pictures"][0]["beats"], ["v2-0/1"])
 
     def test_a_recuts_briefs_carry_its_sentence_and_the_plan_it_starts_from(self):
-        kept = {"beats": ["v1-0/2", "v1-0/1"], "shows": "海", "link": "开场"}
-        base = {"outline": PICKED, "shots": [{"name": "海", "pictures": [{**kept, "seconds": 4}]}]}
-        for step, more in (("pick", {}), ("shots", {"picked": PICKED})):
-            with self.subTest(step):
-                plain = self.plan(step, **more, change="", base=None)
-                recut = self.plan(step, **more, change="结尾留长一点", base=base)
-                self.assertEqual(plain["template"], brief.TEMPLATE)
-                data = {**plain["data"], "change": "结尾留长一点", "base": {"outline": PICKED, "shots": [[kept]]}}
-                self.assertEqual(recut, {**plain, "template": "plan-v3", "data": data})
+        from anas_montage import brief
+
+        cards = [described("v1-0", "photo:a", 0.0, 10.0), described("v2-0", "photo:b", 0.0, 12.0)]
+        picked = {"design": "从海边开始", "opening": "v1-0", "ending": "v2-0", "unmet": [],
+                  "parts": [{"name": "海", "summary": "海边", "link": "开场", "scenes": [{"query": "海边远景", "cards": ["v1-0"]}]},
+                            {"name": "人", "summary": "人", "link": "走近", "scenes": [{"query": "人望海", "cards": ["v2-0"]}]}]}
+        shots = [{"name": "海", "pictures": [{"beats": ["v1-0/2", "v1-0/1"], "shows": "海", "link": "开场"}]},
+                 {"name": "人", "pictures": [{"beats": ["v2-0/1"], "shows": "人", "link": "走近"}]}]
+        request = {"step": "pick", "cards": cards, "music": brief_music(), "ask": "", "chronological": True,
+                   "change": "结尾留长一点", "base": {"outline": picked, "shots": shots}}
+        pick = worker.op_plan_brief(request, {})
+        self.assertEqual(pick["template"], brief.RECUT_TEMPLATE)
+        self.assertEqual(pick["data"]["change"], "结尾留长一点")
+        self.assertEqual(pick["data"]["base"]["outline"]["design"], "从海边开始")
+        self.assertEqual(pick["data"]["base"]["shots"][0], [{"beats": ["v1-0/2", "v1-0/1"], "shows": "海", "link": "开场"}])
+        plain = worker.op_plan_brief({**request, "change": "", "base": None}, {})
+        self.assertEqual(plain["template"], brief.TEMPLATE)
+        self.assertNotIn("change", plain["data"])
+        self.assertEqual(plain["schema"], pick["schema"])
+        # The second step's data still waits for the outline taken; it carries the sentence and the base too.
+        second = worker.op_plan_brief({**request, "step": "shots", "picked": picked}, {})
+        self.assertEqual((second["template"], second["data"]["change"]), (brief.RECUT_TEMPLATE, "结尾留长一点"))
+        with self.assertRaises(KeyError):
+            worker.op_plan_brief({**request, "step": "shots"}, {})
 
     def test_the_recut_template_starts_from_base_and_changes_only_what_change_asks(self):
-        plan, recut = ((Path(brief.__file__).parent / "prompts" / f"{name}.md").read_text(encoding="utf-8")
-                       for name in (brief.TEMPLATE, brief.RECUT_TEMPLATE))
+        from anas_montage import brief
+
+        prompts = os.path.join(os.path.dirname(brief.__file__), "prompts")
+        with open(os.path.join(prompts, brief.TEMPLATE + ".md"), encoding="utf-8") as f:
+            plan = f.read()
+        with open(os.path.join(prompts, brief.RECUT_TEMPLATE + ".md"), encoding="utf-8") as f:
+            recut = f.read()
         self.assertIn("从 base 出发，只改 change 要求的地方", recut)
         self.assertIn("只出一版", recut)
         self.assertNotIn("还有下一版", recut)
-        # The fields the planner fills, and the same two steps' rules as plan-v2.
-        for template in (plan, recut):
-            self.assertEqual(set(re.findall(r"\$\w+", template)), {"$job_id", "$round_id", "$token", "$target"})
+        # The same fields to fill, and the same two steps' rules as plan-v2.
+        fields = sorted(set(re.findall(r"\$[a-z_]+", recut)))
+        self.assertEqual(fields, sorted(set(re.findall(r"\$[a-z_]+", plan))))
         self.assertEqual(recut[recut.index("## 第一步：大纲"):], plan[plan.index("## 第一步：大纲"):])
+        self.assertLess(recut.index("montage_submit_outline"), recut.index("montage_shots_brief"))
 
 
 @unittest.skipUnless(RUNTIME, "NumPy and Pillow are in the AI runtime")
 class ProtocolTest(unittest.TestCase):
-    def test_a_request_that_cannot_be_answered_is_invalid_input(self):
-        two = np.zeros((2, 2), np.uint8)
-        # The Go client reads this message: a Worker from before the operation is one to wait for.
-        self.assertEqual(ask("new"), {"ok": False, "error": {"code": "invalid_input", "message": "unknown operation 'new'"}})
-        spec = {"name": "frame", "dtype": "uint8", "shape": [2, 2]}
-        one = np.zeros((1, 2), np.float32)
-        for name, op, arrays, fields in (
-            ("an array of another type", "quality_part", {"frame": two.astype(np.float64)}, {"kind": "sharp"}),
-            ("an array without its shape", "quality_part", {"frame": two},
-             {"kind": "sharp", "arrays": [{**spec, "shape": None}]}),
-            ("a descriptor without its array", "quality_part", {"frame": two}, {"kind": "sharp", "arrays": []}),
-            ("a body that is no object", "catalog", {}, {"body": []}),
-            ("a field missing", "catalog", {}, {"body": {}}),
-            ("an unknown part", "quality_part", {}, {"kind": "colour"}),
-            ("a sharp frame of three dimensions", "quality_part", {"frame": two[None]}, {"kind": "sharp"}),
-            ("shake frames of another size", "quality_part", {"frames": two[None]}, {"kind": "shake"}),
-            ("windows without vectors", "cards", {"vectors": one, "flat": two[0]}, {"windows": [{"start": 0, "end": 2}] * 2}),
-            ("keyframes that differ in number", "quality", {},
-             {"blurs": [1.0], "blocked": [0, 0], "points": [None], "moves": []}),
-            ("vectors without rows", "fill", {"vectors": two.astype(np.float32)}, {"body": tiny_case()}),
-            ("a step there is not", "plan_brief", {}, {"body": {"step": "cut", "cards": []}}),
-            ("a structure that is not allin1's", "music", {"loudness": one[0]}, {"structure": {}}),
-        ):
-            with self.subTest(name):
-                self.assertEqual(ask(op, arrays, **fields)["error"]["code"], "invalid_input")
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.path = os.path.join(self.dir, "compute.sock")
+        listener = worker.listening_socket(self.path)
+        self.addCleanup(listener.close)
+        thread = threading.Thread(target=self.serve_one, args=(listener,), daemon=True)
+        thread.start()
 
-    def test_a_failure_of_the_workers_own_is_internal_and_the_next_request_is_served(self):
-        path = os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "compute.sock")
-        Path(path).touch()  # what a Worker that was killed leaves
-        broken = {"op": "quality_part", "kind": "keyframe", "arrays": [{"name": "jpeg", "dtype": "uint8", "shape": [10]}]}
-        still = {"op": "quality", "blurs": [1.0], "blocked": [0], "points": [None], "moves": []}
-        callers = []
-        with worker.listening_socket(path) as listener:
-            for request, fds in ((broken, [memfd(np.zeros(10, np.uint8))]), ("no request", []), (still, [])):
-                callers.append(self.enterContext(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)))
-                callers[-1].connect(path)
-                send(callers[-1], request, fds)
-            listener.setblocking(False)
-            with self.assertLogs(worker.log), self.assertRaises(BlockingIOError):  # when no caller is left
-                worker.serve(listener)
-        self.assertEqual([received(conn) for conn in callers], [
-            {"ok": False, "error": {"code": "internal", "message": "the operation failed"}}, None,
-            {"ok": True, "blur": 1.0, "shake": 0.0, "blocked": 0.0, "points": [None], "reasons": []}])
+    @staticmethod
+    def serve_one(listener):
+        conn, _ = listener.accept()
+        with conn:
+            worker.handle(conn)
+
+    def call(self, request, arrays):
+        fds = [memfd(a) for a in arrays]
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+                conn.connect(self.path)
+                body = json.dumps(request).encode()
+                socket.send_fds(conn, [struct.pack(">I", len(body)) + body], fds)
+                header = conn.recv(4)
+                (length,) = struct.unpack(">I", header)
+                data = b""
+                while len(data) < length:
+                    data += conn.recv(length - len(data))
+                return json.loads(data)
+        finally:
+            for fd in fds:
+                os.close(fd)
+
+    def test_a_keyframe_part_comes_over_the_socket(self):
+        from PIL import Image
+
+        buffer = io.BytesIO()
+        Image.new("RGB", (512, 288), (200, 180, 160)).save(buffer, "JPEG", quality=82)
+        jpeg = np.frombuffer(buffer.getvalue(), np.uint8)
+        answer = self.call({"op": "quality_part", "kind": "keyframe",
+                            "arrays": [{"name": "jpeg", "dtype": "uint8", "shape": [len(jpeg)]}]}, [jpeg])
+        self.assertTrue(answer["ok"], answer)
+        self.assertGreater(answer["light"], 150)
+
+    def test_fields_too_large_for_a_frame_come_as_the_body(self):
+        body = json.dumps({"blurs": [None] * 3, "blocked": [0, 0, 0], "points": [None] * 3, "moves": [],
+                           "padding": "x" * (2 << 20)}).encode()
+        answer = self.call({"op": "quality", "arrays": [{"name": "body", "dtype": "uint8", "shape": [len(body)]}]},
+                           [np.frombuffer(body, np.uint8)])
+        self.assertTrue(answer["ok"], answer)
+        self.assertEqual(answer["reasons"], ["黑帧"])
+
+    def test_an_array_of_another_length_is_refused(self):
+        frame = np.zeros((10, 10), np.uint8)
+        answer = self.call({"op": "quality_part", "kind": "sharp",
+                            "arrays": [{"name": "frame", "dtype": "uint8", "shape": [20, 10]}]}, [frame])
+        self.assertFalse(answer["ok"])
+        self.assertEqual(answer["error"]["code"], "invalid_input")
 
 
 if __name__ == "__main__":

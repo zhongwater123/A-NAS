@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import patch
 
-from tests.test_companion_mcp import ASSISTANT, Service, execute
+from tests.assistant_scripts import ASSISTANT, Service, execute
 
 waker = execute(ASSISTANT / "cron-waker.py")
 NOW = datetime(2026, 10, 27, tzinfo=UTC)

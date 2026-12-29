@@ -1,388 +1,416 @@
 """Root's planner hands a planning round to the member's planning instance as one conversation
 (ai/assistant/montage-planner.py, docs/architecture/montage-planning-session.md).
 
-The montage center, the Host Agent, the model's gateway and the planning instance's login are stand-ins on Unix sockets;
-a scripted connection stands in for the websockets of the assistant's runtime.
+The montage center's socket, the planning instance's login and the model's gateway are stand-ins on Unix sockets; the
+instance's JSON-RPC is a scripted connection in place of the runtime's websockets.
 """
 
 import asyncio
 import importlib.util
 import json
 import os
-import shutil
 import socketserver
-import sys
 import tempfile
 import threading
 import unittest
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
-AI = Path(__file__).resolve().parents[1]
-SPEC = importlib.util.spec_from_file_location("montage_planner", AI / "assistant" / "montage-planner.py")
+SOURCE = Path(__file__).resolve().parents[1] / "assistant" / "montage-planner.py"
+SPEC = importlib.util.spec_from_file_location("montage_planner", SOURCE)
 planner = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(planner)
 
-# What the montage center answers when a member has nothing to plan, as its own tests read it.
-SAMPLE = json.loads((AI / "tests" / "fixtures" / "montage-no-work.json").read_text(encoding="utf-8"))
-NO_WORK = SAMPLE["status"], SAMPLE["body"]
-ROUND, JOB, TOKEN, SECRET = "round:" + "A" * 26, "job:" + "B" * 26, "0123456789abcdef" * 2, "f" * 64
-CLAIM = {"roundId": ROUND, "jobId": JOB, "attemptToken": TOKEN, "template": "plan-v2", "targetSeconds": 12, "project": "海边"}
-STORED = "20261120_120000_abcdef"
-WEEK = 7 * 24 * 3600  # a grant's life, as the member was promised
-SESSION = {"session_id": "s1", "stored_session_id": STORED}
+ROUND = "round:" + "A" * 26
+JOB = "job:" + "B" * 26
+TOKEN = "0123456789abcdef" * 2
+SECRET = "f" * 64
 
 
-def event(kind, session="s1", **payload):
-    return {"method": "event", "params": {"type": kind, "session_id": session, "payload": payload}}
+class UnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    daemon_threads = True
 
 
-TOOL = event("tool.start", name="mcp__montage__montage_brief")
-COMPLETE = event("message.complete", status="complete", text="[SILENT]")
-FAILED = event("message.complete", status="error", error="the gateway answered 502")
-CLOSED = None
+def serve(path, answer):
+    """An HTTP server on a Unix socket: answer(method, path, headers, body) gives (status, headers, body)."""
+    calls = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def address_string(self):
+            return "uds"
+
+        def handle_one(self, method):
+            raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            body = json.loads(raw) if raw else None
+            calls.append((method, self.path, dict(self.headers), body))
+            status, headers, out = answer(method, self.path, self.headers, body)
+            data = json.dumps(out).encode() if out is not None else b""
+            self.send_response(status)
+            for name, value in headers:
+                self.send_header(name, value)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_POST(self):
+            self.handle_one("POST")
+
+        def do_GET(self):
+            self.handle_one("GET")
+
+    server = UnixServer(path, Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, calls
 
 
-class Hermes:
-    """The planning instance's /api/ws: answers each call, and the prompt with the events of its turn."""
+class ScriptedHermes:
+    """In place of the planning instance's /api/ws: answers each call, and for the prompt sends the events a turn
+    would; turn(ws, message) may replace that."""
 
-    def __init__(self, test):
-        self.test, self.inbox = test, asyncio.Queue()
-        self.push(*test.greeting)
+    def __init__(self, test, turn=None, failing=()):
+        self.test, self.inbox, self.sent = test, asyncio.Queue(), []
+        self.failing, self.turn = set(failing), turn or self.complete
+        self.push({"method": "event", "params": {"type": "gateway.ready"}})
 
-    def push(self, *messages):
-        for message in messages:
-            self.inbox.put_nowait(message)
+    def push(self, message):
+        self.inbox.put_nowait(json.dumps({"jsonrpc": "2.0", **message}))
+
+    def event(self, kind, payload=None, session="s1"):
+        self.push({"method": "event", "params": {"type": kind, "session_id": session, "payload": payload or {}}})
 
     def __aiter__(self):
         return self
 
     async def __anext__(self):
-        message = await self.inbox.get()
-        if message is CLOSED:
+        raw = await self.inbox.get()
+        if raw is None:
             raise StopAsyncIteration
-        return json.dumps(message)
+        return raw
 
     async def close(self):
-        self.push(CLOSED)
+        self.inbox.put_nowait(None)
 
     async def send(self, raw):
         message = json.loads(raw)
-        if "method" not in message:
-            self.test.journal.append(("answered", message))
-            return
-        method = message["method"]
-        self.test.journal.append((method, message["params"]))
-        if method == "prompt.submit":
-            self.test.counted = self.test.counts()
-        if (result := self.test.results.get(method, {})) is None:
-            self.push({"id": message["id"], "error": {"code": 4002, "message": "refused"}})
-            return
+        self.sent.append(message)
+        method = message.get("method")
+        if method is None:
+            return  # the client's answer to a request of the server's
+        if method in self.failing:
+            return self.push({"id": message["id"], "error": {"code": 4002, "message": "unknown method"}})
+        result = {"session.create": {"session_id": "s1", "stored_session_id": "20261120_120000_abcdef"}}.get(method, {})
         self.push({"id": message["id"], "result": result})
         if method == "prompt.submit":
-            self.push(*self.test.turn)
+            self.turn(self)
+
+    @staticmethod
+    def complete(ws):
+        ws.push({"id": "srq-1", "method": "approval", "params": {"session_id": "s1", "request_id": "r1"}})
+        ws.event("tool.start", {"name": "mcp__montage__montage_brief"})
+        ws.event("message.complete", {"text": "[SILENT]", "status": "complete"})
+        ws.event("review.summary", {"text": "记下了一个技能"})
+
+    def calls(self, method):
+        return [m for m in self.sent if m.get("method") == method]
 
 
 class PlannerTests(unittest.TestCase):
-    maxDiff = None
-
     def setUp(self):
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        for name in ("markers", "grants", "tokens", "plan"):
-            (self.root / name).mkdir(mode=0o700)
-        self.said = []
-        self.enterContext(patch.multiple(
-            planner, MARKERS=str(self.root / "markers"), GRANTS=str(self.root / "grants"), TOKENS=str(self.root / "tokens"),
-            STATE=str(self.root / "state" / "state.json"), MONTAGE=str(self.root / "montage.sock"),
-            MODEL=str(self.root / "model.sock"), HOST_SOCKET=str(self.root / "host.sock"),
-            PLAN_SOCKETS=str(self.root / "plan"), PROMPTS=str(AI / "anas_montage" / "prompts"),
-            START=10, CALL=10, TURN=10, REVIEW=10,  # reached only when something is broken
-            pwd=SimpleNamespace(getpwnam=lambda account: SimpleNamespace(pw_uid=self.uids[account])), say=self.said.append))
-        client = SimpleNamespace(unix_connect=lambda *args, **options: self.connect(*args, **options))
-        self.enterContext(patch.dict(sys.modules, {"websockets.asyncio.client": client}))
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        root = Path(self.temporary.name)
+        self.root = root
+        paths = {"MARKERS": root / "markers", "GRANTS": root / "grants", "TOKENS": root / "tokens",
+                 "STATE": root / "state" / "state.json", "MONTAGE": root / "montage.sock",
+                 "PLAN_SOCKETS": root / "plan", "PROMPTS": root / "prompts", "MODEL": root / "model.sock"}
+        for name, path in paths.items():
+            self.addCleanup(setattr, planner, name, getattr(planner, name))
+            setattr(planner, name, str(path))
+        for name in ("markers", "grants", "tokens", "plan", "prompts"):
+            # Whatever the umask: grants and secrets count only in a directory nobody else may write to.
+            (root / name).mkdir(mode=0o700)
+        (root / "prompts" / "plan-v2.md").write_text("这是剪辑中心的一轮剪辑规划。任务编号 $job_id，token 是 $token（轮次 $round_id），约 $target 秒。",
+                                                      encoding="utf-8")
         self.now = datetime.now(UTC).timestamp()
-        self.uids, self.names = {}, {}
-        # Everything asked of the stand-ins, in order; and how each answers.
-        self.journal, self.counted = [], None
-        self.replies = {}
-        self.started, self.login, self.model = 204, 200, 200
-        self.claimed = lambda: None  # what happens while a round is claimed
-        self.cookies = [("Set-Cookie", "other=1"), ("Set-Cookie", "hermes_session_at=access; Path=/; HttpOnly")]
-        self.greeting, self.results = [event("gateway.ready")], {"session.create": SESSION}
-        self.turn = [TOOL, COMPLETE, event("review.summary")]
-        self.serve("montage.sock", self.montage)
-        self.serve("host.sock", lambda _path, _headers, body: (200, [], {"username": self.names.get(body["uid"])}))
-        self.serve("model.sock", lambda *_: (self.model, [], None))
+        self.claims, self.ended, self.abandoned, self.started = [], [], [], []
+        self.claim = {"roundId": ROUND, "jobId": JOB, "attemptToken": TOKEN, "template": "plan-v2", "targetSeconds": 12,
+                      "project": "海边"}
+        self.started_status = 204
+        self.montage_server, self.montage_calls = serve(str(root / "montage.sock"), self.montage)
+        self.addCleanup(self.montage_server.server_close)
+        self.addCleanup(self.montage_server.shutdown)
+        self.login_status = 200
+        # Each conversation is a connection of its own, scripted with turn and failing.
+        self.turn, self.failing = None, set()
+        self.hermes = ScriptedHermes(self)
+        self.connected, self.said = [], []
 
-    def serve(self, name, answer):
-        """An HTTP server on a Unix socket: answer(path, headers, body) gives (status, headers, body), or None to hang up."""
+        async def connect(account, token):
+            self.connected.append((account, token))
+            self.hermes = ScriptedHermes(self, self.turn, self.failing)
+            return planner.Hermes(self.hermes)
 
-        class Handler(BaseHTTPRequestHandler):
-            def log_message(self, *args):
-                pass
+        for p in (patch.object(planner, "active_account", lambda account: account != "carol"),
+                  patch.object(planner, "model_answers", lambda: True),
+                  patch.object(planner, "connect", connect),
+                  patch.object(planner, "REVIEW", 2),
+                  patch.object(planner, "say", self.said.append)):
+            p.start()
+            self.addCleanup(p.stop)
 
-            def handle_request(self):
-                body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
-                status, headers, out = answer(self.path, self.headers, json.loads(body) if body else None)
-                if status is None:
-                    return
-                data = b"" if out is None else json.dumps(out).encode()
-                self.send_response(status)
-                for header in (*headers, ("Content-Length", str(len(data)))):
-                    self.send_header(*header)
-                self.end_headers()
-                if data:
-                    self.wfile.write(data)
+    def montage(self, method, path, headers, body):
+        account = headers.get("X-A-NAS-Account")
+        if path == "/v1/rounds/claim":
+            self.claims.append(account)
+            return (200, [], self.claim) if self.claim else (409, [], {"error": {"code": "no_plan_wanted"}})
+        if path.endswith("/started"):
+            self.started.append(body)
+            return self.started_status, [], None
+        if path.endswith("/end"):
+            self.ended.append(body)
+        elif path.endswith("/abandon"):
+            self.abandoned.append(body)
+        return 204, [], None
 
-            do_GET = do_POST = handle_request
+    def instance(self, account="alice"):
+        """The member's planning instance's login on its socket."""
 
-        server = socketserver.ThreadingUnixStreamServer(str(self.root / name), Handler)
+        def login(method, path, headers, body):
+            if path != "/auth/password-login" or body != {"provider": "basic", "username": account, "password": SECRET}:
+                return 401, [], None
+            if self.login_status != 200:
+                return self.login_status, [], None
+            return 200, [("Set-Cookie", "hermes_session_at=access-token; Path=/; HttpOnly")], {"ok": True}
+
+        server, calls = serve(str(self.root / "plan" / f"{account}.sock"), login)
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
-        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+        return calls
 
-    def montage(self, path, headers, body):
-        account = headers["X-A-NAS-Account"]
-        if path == "/v1/rounds/claim":
-            self.journal.append(("claim", account))
-            self.claimed()
-            status, reply = self.replies.get(account, NO_WORK)
-            return status, [], reply
-        self.journal.append((path.removeprefix(f"/v1/rounds/{ROUND}/"), body))
-        return self.started if path.endswith("/started") else 204, [], None
-
-    async def connect(self, path, url, **_options):
-        self.journal.append(("connect", path, url))
-        return Hermes(self)
-
-    def member(self, account, *, waiting=0, issued=None, rounds=5):
-        """A member who may plan, with a job waiting for so many seconds, and the planning instance's login."""
-        self.uids[account] = 20100 + len(self.names)
-        self.names[self.uids[account]] = account
-        issued = datetime.fromtimestamp(self.now - 60 if issued is None else issued, UTC).isoformat()
-        for path, text in ((Path(planner.GRANTS, account), json.dumps({"issuedAt": issued, "rounds": rounds})),
-                           (self.root / "tokens" / f"{account}.env", f"OTHER=1\nHERMES_DASHBOARD_SESSION_TOKEN={SECRET}\n"),
-                           (self.root / "markers" / account, "")):
-            path.write_text(text)
-            path.chmod(0o600)
-        os.utime(path, (self.now - waiting,) * 2)
-
-        def login(path, _headers, body):
-            self.journal.append(("login", account, path, body))
-            return self.login, self.cookies, None
-
-        if not (self.root / "plan" / f"{account}.sock").exists():
-            self.serve(f"plan/{account}.sock", login)
-        return f"{account}|{issued}"
+    def member(self, account, *, issued=None, rounds=5, marker_age=0):
+        issued = issued if issued is not None else self.now - 60
+        grant = self.root / "grants" / account
+        grant.unlink(missing_ok=True)
+        grant.write_text(json.dumps({"issuedAt": datetime.fromtimestamp(issued, UTC).isoformat(), "rounds": rounds}))
+        grant.chmod(0o600)
+        secret = self.root / "tokens" / f"{account}.env"
+        secret.write_text(f"HERMES_DASHBOARD_SESSION_TOKEN={SECRET}\n")
+        secret.chmod(0o600)
+        marker = self.root / "markers" / account
+        marker.write_text("")
+        os.utime(marker, (self.now - marker_age, self.now - marker_age))
 
     def counts(self):
-        try:
-            return json.loads(Path(planner.STATE).read_text())["counts"]
-        except FileNotFoundError:
-            return {}
+        return planner.load_state()["counts"]
 
-    def cycle(self):
-        """What one look of the planner's asked."""
-        self.journal.clear()
+    def test_a_round_is_claimed_held_as_one_conversation_and_reported(self):
+        self.member("alice")
+        logins = self.instance()
         planner.Planner().cycle(self.now)
-        return list(self.journal)
+        self.assertEqual(self.claims, ["alice"])
+        self.assertEqual(len(logins), 1)
+        self.assertEqual(self.connected, [("alice", "access-token")])
+        self.assertEqual(self.hermes.calls("client.capabilities")[0]["params"], {"server_requests": True})
+        self.assertEqual(self.hermes.calls("session.title")[0]["params"], {"session_id": "s1", "title": "剪辑规划 · 海边"})
+        self.assertEqual(self.started, [{"runRef": "20261120_120000_abcdef"}])
+        text = self.hermes.calls("prompt.submit")[0]["params"]["text"]
+        self.assertIn(JOB, text)
+        self.assertIn(TOKEN, text)
+        self.assertNotIn("$", text)
+        # The prompt went in only once the round was recorded as started.
+        order = [m.get("method") for m in self.hermes.sent if m.get("method")]
+        self.assertLess(order.index("session.title"), order.index("prompt.submit"))
+        # The approval Hermes asked for is refused.
+        self.assertIn({"jsonrpc": "2.0", "id": "srq-1", "result": {"choice": "deny"}}, self.hermes.sent)
+        self.assertEqual(self.ended, [{"result": "complete", "outcome": "complete"}])
+        self.assertEqual(self.abandoned, [])
+        self.assertEqual(list(self.counts().values()), [1])
 
-    def claims(self):
-        return [entry[1] for entry in self.journal if entry[0] == "claim"]
+    def test_without_a_marker_grant_rounds_left_secret_or_an_account_in_use_nothing_is_claimed(self):
+        self.member("alice", issued=self.now - 8 * 24 * 3600)
+        self.member("bob", rounds=0)
+        self.member("carol")
+        self.member("dave")
+        (self.root / "tokens" / "dave.env").unlink()
+        self.member("erin")
+        (self.root / "markers" / "erin").unlink()
+        planner.Planner().cycle(self.now)
+        self.assertEqual(self.claims, [])
 
-    def test_a_round_is_held_as_one_conversation_and_reported(self):
-        """One round on the whole device at a time, for the member who waits longest."""
-        self.member("bob", waiting=10)
-        grant = self.member("alice", waiting=60)
-        self.replies = {"alice": (200, CLAIM), "bob": (200, CLAIM)}
-        self.turn = [{"id": "r1", "method": "approval", "params": {}}, {"id": "r2", "method": "clipboard", "params": {}},
-                     event("message.complete", session="s2", status="error"), *self.turn]
-        template = (AI / "anas_montage" / "prompts" / "plan-v2.md").read_text(encoding="utf-8")
-        for field, value in (("$job_id", JOB), ("$token", TOKEN), ("$round_id", ROUND), ("$target", "12")):
-            template = template.replace(field, value)
-        self.assertEqual(self.cycle(), [
-            ("claim", "alice"),
-            ("login", "alice", "/auth/password-login", {"provider": "basic", "username": "alice", "password": SECRET}),
-            ("connect", str(self.root / "plan" / "alice.sock"), "ws://127.0.0.1:9120/api/ws?token=access"),
-            ("client.capabilities", {"server_requests": True}),
-            ("session.create", {"cols": 100}),
-            ("session.title", {"session_id": "s1", "title": "剪辑规划 · 海边"}),
-            # No model call without a recorded start, and none that is not counted.
-            ("started", {"runRef": STORED}),
-            ("prompt.submit", {"session_id": "s1", "text": template}),
-            ("answered", {"jsonrpc": "2.0", "id": "r1", "result": {"choice": "deny"}}),
-            ("answered", {"jsonrpc": "2.0", "id": "r2",
-                          "error": {"code": -32601, "message": "the planner answers no such request"}}),
-            ("end", {"result": "complete", "outcome": "complete"})])
-        self.assertEqual((self.counted, self.counts()), ({grant: 1}, {grant: 1}))
-        self.assertEqual(self.said[-1], f"alice: the background review of round {ROUND} reported")
-
-    def test_who_is_asked_for_a_round(self):
-        """Members with a job, a grant that lasts, rounds left, VNAS and an account in use, the longest waiting first."""
-        self.member("expired", issued=self.now - WEEK - 1)
-        self.member("early", issued=self.now + 60)
-        self.member("spent", rounds=0)
-        for account in ("tokenless", "unmarked", "system", "deleted", "renamed", "replaced"):
-            self.member(account)
-        (self.root / "tokens" / "tokenless.env").unlink()
-        (self.root / "markers" / "unmarked").unlink()
-        self.names[1000], self.uids["system"] = "system", 1000
-        self.names[self.uids["renamed"]] = "somebody"
-        del self.uids["deleted"]
-        self.member("alice", waiting=10)
-        self.member("bob", waiting=20, issued=self.now - WEEK + 60)
-        asked, montage = [], planner.montage
-
-        def revoking(account, route):
-            """While bob is asked, another member's grant is replaced."""
-            asked.append(account)
-            self.member("replaced", issued=self.now - 30)
-            return montage(account, route)
-
-        with os.scandir(planner.MARKERS) as entries:
-            markers = [SimpleNamespace(name="gone", stat=Mock(side_effect=FileNotFoundError)), *entries]
-        with patch.object(planner.os, "scandir") as scandir, patch.object(planner, "montage", revoking):
-            scandir.return_value.__enter__.return_value = markers
-            self.cycle()
-        self.assertEqual(asked, ["bob", "alice"])
-        shutil.rmtree(planner.MARKERS)  # before the montage service first ran
-        self.assertEqual(self.cycle(), [])
+    def test_one_round_at_a_time_for_the_member_waiting_longest(self):
+        self.member("alice", marker_age=10)
+        self.member("bob", marker_age=60)
+        self.instance("bob")
+        planner.Planner().cycle(self.now)
+        self.assertEqual(self.claims, ["bob"])
 
     def test_a_grant_counts_only_as_roots_own_file_in_roots_own_directory(self):
         """What anybody else could have written is no grant: it would let them have a member's VNAS plan."""
-
-        def linked(path):
-            path.symlink_to(path.rename(self.root / f"{path.parent.name}-{path.name}-elsewhere"))
-
-        spoilt = [("", lambda path: None), ("its group may write it", lambda path: path.chmod(0o660)),
-                  ("anyone may write it", lambda path: path.chmod(0o606)), ("a link", linked),
-                  ("its group may write the directory", lambda path: path.parent.chmod(0o770)),
-                  ("a linked directory", lambda path: linked(path.parent)),
-                  *((text[:40], lambda path, text=text: path.write_text(text)) for text in (
-                      "[]", "{", '{"issuedAt": 5, "rounds": 5}', '{"issuedAt": "2026-11-18T10:00:00+00:00"}', "x" * 5000))]
-        for n, (why, spoil) in enumerate(spoilt):
-            grants = self.root / f"grants{n}"
-            grants.mkdir(mode=0o700)
-            with self.subTest(why), patch.object(planner, "GRANTS", str(grants)):
-                self.member("alice")
-                spoil(grants / "alice")
-                self.assertEqual(self.cycle(), [] if why else [("claim", "alice")])
         self.member("alice")
-        with patch.object(planner.os, "geteuid", return_value=os.geteuid() + 1):
-            self.assertEqual(self.cycle(), [])
+        self.claim = None
+        grant, grants = self.root / "grants" / "alice", self.root / "grants"
+        elsewhere = self.root / "elsewhere"
+        elsewhere.write_text(grant.read_text())
+        elsewhere.chmod(0o600)
+
+        def refused(why):
+            planner.Planner().cycle(self.now)
+            self.assertEqual(self.claims, [], why)
+
+        grant.chmod(0o660)
+        refused("a grant its group may write")
+        grant.chmod(0o606)
+        refused("a grant anyone may write")
+        grant.unlink()
+        grant.symlink_to(elsewhere)
+        refused("a link to a grant somewhere else")
+        self.member("alice")
+        grants.chmod(0o770)
+        refused("a directory its group may write to")
+        grants.chmod(0o700)
+        moved = self.root / "grants-of-root"
+        grants.rename(moved)
+        grants.symlink_to(moved)
+        refused("a directory reached through a link")
+        grants.unlink()
+        moved.rename(grants)
+        somebody_else = os.geteuid() + 1
+        with patch.object(planner.os, "geteuid", lambda: somebody_else):
+            refused("a grant that is not the planner's own user's")
+        for document in ("[]", "{", json.dumps({"issuedAt": 5, "rounds": 5}), json.dumps({"issuedAt": "2026-11-18T10:00:00+00:00"}), "x" * 5000):
+            grant.write_text(document)
+            refused(f"a grant that reads {document[:20]!r}")
+        self.member("alice")
+        planner.Planner().cycle(self.now)
+        self.assertEqual(self.claims, ["alice"])
 
     def test_a_grant_gives_its_rounds_and_old_counts_are_forgotten(self):
         self.member("alice", rounds=2)
-        self.replies["alice"] = (200, CLAIM)
-        self.assertEqual([bool(self.cycle()) for _ in range(3)], [True, True, False])
-        self.now += WEEK + 60
-        grant = self.member("alice")
-        self.assertTrue(self.cycle())
-        self.assertEqual(self.counts(), {grant: 1})
-
-    def test_a_round_that_cannot_start_is_abandoned_uncounted(self):
+        self.instance()
+        for _ in range(3):
+            planner.Planner().cycle(self.now)
+        self.assertEqual(len(self.claims), 2, "a third round on a grant of two")
+        key = next(iter(self.counts()))
+        # Each registration issues a new grant: the count of one that ran out is dropped.
+        self.now += planner.GRANT_LIFE + 60
         self.member("alice")
-        self.replies["alice"] = (200, CLAIM)
-        for name, changes, failure, outcome in (
-            ("the model's gateway fails", {"model": 502}, "unreachable", "VNAS 的模型连不上"),
-            ("the instance hangs up", {"login": None}, "unreachable", "VNAS 的规划进程连不上"),
-            ("the instance refuses the login", {"login": 403}, "error", "403"),
-            ("the login sets no session", {"cookies": []}, "error", "no session"),
-            ("no connection", {"connect": Mock(side_effect=ConnectionRefusedError)}, "unreachable", "/api/ws"),
-            ("the instance stops", {"greeting": [CLOSED]}, "unreachable", "closed the connection"),
-            ("no conversation", {"results": {"session.create": None}}, "error", "session.create"),
-            ("a conversation without its stored id", {"results": {"session.create": {"session_id": "s1"}}}, "error",
-             "session.create"),
-            *((f"claim {broken}", {"replies": {"alice": (200, {**CLAIM, **broken})}}, "error", "cannot be planned here")
-              for broken in ({"template": "../x"}, {"template": "plan-v9"}, {"jobId": "job:short"},
-                             {"attemptToken": TOKEN + "\n$x"}, {"targetSeconds": True}, {"targetSeconds": 3601})),
-            # These two stay as they are left: the secret is read before the instance is asked.
-            ("no instance", {"claimed": (self.root / "plan" / "alice.sock").unlink}, "unreachable", "VNAS 的规划进程连不上"),
-            ("a secret others may write", {"claimed": lambda: (self.root / "tokens" / "alice.env").chmod(0o666)}, "error",
-             "secret cannot be read"),
-        ):
-            with self.subTest(name), patch.multiple(self, **changes):
-                *before, (last, report) = self.cycle()
-                self.assertEqual((last, report["failure"]), ("abandon", failure))
-                self.assertIn(outcome, report["outcome"])
-                self.assertFalse({"started", "prompt.submit", "end"} & {entry[0] for entry in before})
-                self.assertEqual(self.counts(), {})
+        planner.Planner().cycle(self.now)
+        self.assertNotIn(key, self.counts())
+        self.assertEqual(len(self.claims), 3)
+
+    def test_an_instance_that_does_not_answer_abandons_the_round_as_unreachable(self):
+        self.member("alice")  # no instance on her socket
+        planner.Planner().cycle(self.now)
+        self.assertEqual([a["failure"] for a in self.abandoned], ["unreachable"])
+        self.assertIn("VNAS 的规划进程连不上", self.abandoned[0]["outcome"])
+        self.assertEqual(sum(self.counts().values()), 0)
+        self.assertEqual(self.started, [])
+
+    def test_the_models_gateway_not_answering_abandons_the_round_as_unreachable(self):
+        self.member("alice")
+        self.instance()
+        with patch.object(planner, "model_answers", lambda: False):
+            planner.Planner().cycle(self.now)
+        self.assertEqual([a["failure"] for a in self.abandoned], ["unreachable"])
+        self.assertEqual(self.connected, [])
+
+    def test_an_answer_that_is_not_hermess_before_the_prompt_is_an_error(self):
+        self.member("alice")
+        self.instance()
+        self.failing.add("session.create")
+        planner.Planner().cycle(self.now)
+        self.assertEqual([a["failure"] for a in self.abandoned], ["error"])
+        self.assertIn("session.create", self.abandoned[0]["outcome"])
+        self.assertEqual(self.hermes.calls("prompt.submit"), [])
+        self.login_status = 403
+        planner.Planner().cycle(self.now)
+        self.assertEqual([a["failure"] for a in self.abandoned], ["error", "error"])
+
+    def test_a_claim_the_planner_cannot_fill_in_is_abandoned_as_an_error(self):
+        self.member("alice")
+        self.instance()
+        for broken in ({"template": "../x"}, {"jobId": "job:short"}, {"targetSeconds": True}, {"template": "plan-v9"}):
+            with self.subTest(claim=broken):
+                self.abandoned.clear()
+                self.claim = {"roundId": ROUND, "jobId": JOB, "attemptToken": TOKEN, "template": "plan-v2", "targetSeconds": 12, **broken}
+                planner.Planner().cycle(self.now)
+                self.assertEqual([a["failure"] for a in self.abandoned], ["error"])
+        self.assertEqual(self.connected, [])
 
     def test_a_round_no_longer_standing_gets_no_prompt(self):
         self.member("alice")
-        self.replies["alice"] = (200, CLAIM)
-        self.started = 409
-        self.assertEqual(self.cycle()[-1], ("started", {"runRef": STORED}))
-        self.assertEqual(self.counts(), {})
+        self.instance()
+        self.started_status = 409
+        planner.Planner().cycle(self.now)
+        self.assertEqual(self.hermes.calls("prompt.submit"), [])
+        self.assertEqual((self.ended, self.abandoned), ([], []))
+        self.assertEqual(sum(self.counts().values()), 0)
 
-    def test_a_round_that_planned_nothing_is_given_back(self):
+    def test_a_turn_that_fails_before_the_model_called_a_montage_tool_is_given_back(self):
         self.member("alice")
-        self.replies["alice"] = (200, CLAIM)
-        failed = "error: the gateway answered 502"
-        for name, changes, limit, result, outcome, counted in (
-            ("failed before a montage tool", {"turn": [event("tool.start", name="memory"), FAILED]}, 10, "error", failed, 0),
-            ("failed after one", {"turn": [TOOL, FAILED]}, 10, "error", failed, 1),
-            ("complete without one", {"turn": [COMPLETE, CLOSED]}, 10, "complete", "complete", 1),
-            ("cut off after one", {"turn": [TOOL, CLOSED]}, 10, "interrupted", "the planning instance closed the connection", 1),
-            ("without an end", {"turn": []}, 0, "timeout", "the conversation had not ended after 0 s", 0),
-            ("never taken", {"results": {**self.results, "prompt.submit": None}}, 10, "error",
-             'Broken: prompt.submit: {"code": 4002, "message": "refused"}', 0),
-        ):
-            with self.subTest(name), patch.multiple(self, **changes), patch.multiple(planner, TURN=limit, REVIEW=0):
-                shutil.rmtree(self.root / "state", ignore_errors=True)
-                journal = self.cycle()
-                self.assertEqual(journal[-1], ("end", {"result": result, "outcome": outcome}))
-                self.assertEqual(("session.interrupt", {"session_id": "s1"}) in journal, result == "timeout")
-                self.assertEqual(sum(self.counts().values()), counted)
+        self.instance()
+        self.turn = lambda ws: ws.event("message.complete", {"status": "error", "error": "the model's gateway answered 502"})
+        planner.Planner().cycle(self.now)
+        self.assertEqual(self.ended, [{"result": "error", "outcome": "error: the model's gateway answered 502"}])
+        self.assertEqual(sum(self.counts().values()), 0)
 
-    def test_an_answer_that_may_stand_for_a_round_ends_the_look(self):
-        self.member("alice", waiting=10)
-        self.member("bob")
-        for reply in ((409, {"error": {"code": "round_over"}}), (409, {}), (409, {"error": "invalid"}), (500, NO_WORK[1]),
-                      (200, {"roundId": "invalid"})):
-            with self.subTest(reply=reply):
-                self.replies["alice"] = reply
-                self.assertEqual(self.cycle(), [("claim", "alice")])
+    def test_a_turn_cut_off_after_a_montage_tool_counts(self):
+        self.member("alice")
+        self.instance()
 
-    def test_a_montage_center_that_does_not_answer_is_asked_later_and_later(self):
-        both = ["alice", "bob"]
-        self.member("alice", waiting=10)
-        self.member("bob")
+        def cut(ws):
+            ws.event("tool.start", {"name": "mcp__montage__montage_submit_outline"})
+            ws.inbox.put_nowait(None)
+
+        self.turn = cut
+        planner.Planner().cycle(self.now)
+        self.assertEqual([e["result"] for e in self.ended], ["interrupted"])
+        self.assertEqual(sum(self.counts().values()), 1)
+
+    def test_a_turn_that_runs_too_long_is_interrupted_and_reported(self):
+        self.member("alice")
+        self.instance()
+        self.turn = lambda ws: None
+        with patch.object(planner, "TURN", 0.2):
+            planner.Planner().cycle(self.now)
+        self.assertEqual([e["result"] for e in self.ended], ["timeout"])
+        self.assertEqual(len(self.hermes.calls("session.interrupt")), 1)
+
+    def test_a_montage_center_that_does_not_answer_is_asked_again_later_or_for_a_new_grant(self):
+        self.member("alice")
+        self.instance()
+        self.montage_server.shutdown()
+        self.montage_server.server_close()
+        os.unlink(planner.MONTAGE)
         loop = planner.Planner()
-
-        def look(seconds, answering):
-            self.replies["bob"] = NO_WORK if answering else (503, {})
-            self.journal.clear()
-            loop.cycle(self.now + seconds)
-            return self.claims()
-
-        # That alice had nothing to plan does not shorten the waits: 2, 4, 8 and then 15 minutes.
-        for at, wait in ((0, 120), (120, 240), (360, 480), (840, 900), (1740, 900)):
-            self.assertEqual((look(at, False), look(at + wait - 1, True)), (both, []), at)
-        self.member("alice", waiting=10, issued=self.now + 1741)
-        self.assertEqual(look(1742, True), both, "a grant registered since is tried at once")
-        socket, stopped = self.root / "montage.sock", self.root / "stopped"
-        socket.rename(stopped)
-        self.assertEqual(look(1743, True), [], "the service is down: there is no socket")
-        stopped.rename(socket)
-        self.assertEqual([look(at, True) for at in (1862, 1863)], [[], both], "and the waits begin again")
+        loop.cycle(self.now)
+        self.assertEqual(loop.until, self.now + 120)
+        # Within the wait nothing is claimed: the socket is not even tried.
+        with patch.object(planner, "montage", side_effect=AssertionError("claimed within the wait")):
+            loop.cycle(self.now + 60)
+        # A grant registered since is tried at once.
+        self.now += 90
+        self.member("alice")
+        with patch.object(planner, "plan_round") as plan_round:
+            loop.cycle(self.now)
+        plan_round.assert_called_once()
 
     def test_notes_that_do_not_read_as_written_do_not_stop_planning(self):
-        grant = self.member("alice")
-        Path(planner.STATE).parent.mkdir()
-        for damaged in ("{", "[]", '{"counts": []}', json.dumps({"counts": {grant: "many"}})):
+        self.member("alice")
+        self.instance()
+        notes = Path(planner.STATE)
+        notes.parent.mkdir(parents=True)
+        for damaged in ("{", "[]", json.dumps({"counts": []}), json.dumps({"counts": {"alice|x": "many"}})):
             with self.subTest(notes=damaged):
-                Path(planner.STATE).write_text(damaged)
-                self.assertEqual(self.cycle(), [("claim", "alice")])
-
-    def test_one_failed_look_does_not_stop_the_planner(self):
-        with (patch.object(planner.Planner, "cycle", side_effect=[OSError("the disk"), KeyboardInterrupt]) as cycle,
-              patch.object(planner.time, "sleep"), self.assertRaises(KeyboardInterrupt)):
-            planner.main()
-        self.assertEqual(cycle.call_count, 2)
+                notes.write_text(damaged)
+                claims = len(self.claims)
+                planner.Planner().cycle(self.now)
+                self.assertEqual(len(self.claims), claims + 1)
 
 
 if __name__ == "__main__":

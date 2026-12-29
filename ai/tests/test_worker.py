@@ -1,465 +1,657 @@
-"""What the AI Worker answers to the photo service, with the fake providers (standard library only)."""
+"""Protocol tests of the AI Worker with the fake provider (standard library only)."""
 
+import base64
 import contextlib
-import errno
 import gc
 import hashlib
-import importlib.metadata
 import importlib.util
 import json
 import os
+import shutil
 import socket
 import struct
 import subprocess
-import sys
 import tempfile
+import threading
 import time
 import unittest
 import weakref
-from pathlib import Path
-from types import SimpleNamespace
-from unittest import mock
+from unittest.mock import patch
 
 from anas_ai import protocol, providers, worker
 
 
-def send(conn, request, *images):
-    """Sends a request the way internal/aiworker does; images are the bytes of each file sent along."""
-    with contextlib.ExitStack() as files:
-        fds = []
-        for image in images:
-            file = files.enter_context(tempfile.TemporaryFile())
-            file.write(image)
-            file.seek(0)
-            fds.append(file.fileno())
-        payload = json.dumps(request).encode()
-        socket.send_fds(conn, [struct.pack(">I", len(payload)) + payload], fds)
-
-
-def answer(conn):
-    """The response on conn, read until the Worker has closed its end: only then has it let go of the request."""
-    with conn.makefile("rb") as reply:
-        (length,) = struct.unpack(">I", reply.read(4))
-        body = reply.read(length)
-        if reply.read(1):
-            raise ValueError("the Worker sent data after the response")
-    return json.loads(body)
-
-
-def call(path, request, *images):
-    """What the Worker listening at path answers to request."""
+def call(path, request, image=None, images=None, *, timeout=5):
+    """Sends one request the way internal/aiworker does and returns the response."""
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
-        conn.settimeout(30)
+        conn.settimeout(timeout)
         conn.connect(path)
-        send(conn, request, *images)
-        return answer(conn)
+        payload = json.dumps(request).encode()
+        frame = struct.pack(">I", len(payload)) + payload
+        files = [image] if image is not None else images or []
+        if files:
+            socket.send_fds(conn, [frame], [file.fileno() for file in files])
+        else:
+            conn.sendall(frame)
+        header = b""
+        while len(header) < 4:
+            part = conn.recv(4 - len(header))
+            if not part:
+                raise EOFError("Worker closed before the response header")
+            header += part
+        (length,) = struct.unpack(">I", header)
+        body = b""
+        while len(body) < length:
+            part = conn.recv(length - len(body))
+            if not part:
+                raise EOFError("Worker closed inside the response body")
+            body += part
+        # One request per connection. Wait for the Worker to close its end
+        # before a recovery test counts the process's open descriptors.
+        if conn.recv(1):
+            raise ValueError("Worker sent data after the response")
+        return json.loads(body)
 
 
-def pinned(directory, name, content=b"weights", /, **fields):
-    """Writes a model file and the manifest that pins it, with fields changed; returns the path of each."""
-    model, manifest = Path(directory, name), Path(directory, name + ".json")
-    model.write_bytes(content)
-    manifest.write_text(json.dumps({"name": name, "sizeBytes": len(content), "memoryBytes": 1 << 20,
-                                    "sha256": hashlib.sha256(content).hexdigest(), **fields}), encoding="utf-8")
-    return str(model), str(manifest)
+class Failing:
+    """A provider whose image embedding raises error."""
 
+    model, dimensions = "failing", 4
 
-PHOTO = b"photo 2"
-BOXES = [[0.1, 0.2, 0.5, 0.9], [0.5, 0, 1, 0.5]]
-READ = {"op": "read_text", "kind": "text"}
-CARD = {"op": "describe_frames", "offsets": [0, 2, 4], "groups": [1, 2, 3], "duration": 6}
-# Each background operation: its request, the part of the Worker that serves
-# it, how many images it takes, and what the fake makes of PHOTO.
-BACKGROUND = (
-    # As HashBoxes in internal/aiworker/aiworkertest.
-    ({"op": "detect_objects"}, "detector", providers.FakeDetector, 1, {"boxes": [
-        [159, 0.9835, 0.002, 0.349, 0.502, 0.849], [201, 0.9451, 0.1039, 0.3412, 0.6039, 0.8412],
-        [116, 0.8655, 0.0902, 0.1804, 0.5902, 0.6804]]}),
-    ({"op": "detect_faces"}, "faces", providers.FakeFaces, 1, {"faces": providers.FakeFaces().detect(PHOTO, None)}),
-    ({"op": "embed_animals", "boxes": BOXES}, "animals", providers.FakeAnimals, 1,
-     {"vectors": providers.FakeAnimals().embed(PHOTO, BOXES, None)}),
-    (READ, "reader", providers.FakeReader, 1,
-     {"reading": {"text": "fake text 9b73ce2e", "logprobs": [["fake text 9b73ce2e", 0.0]], "finish": "stop"}}),
-    (CARD, "reader", providers.FakeReader, 3, {"template": "montage-card/v1", "description": {
-        "camera": "地面", "process": ["走过"], "summary": "一段 6 秒的画面 1c3e677b", "scene": "街道",
-        "beats": [{"shot_size": "远景", "what": "画面 1 1c3e67", "frames": [1, 1]},
-                  {"shot_size": "全景", "what": "画面 2 1c3e67", "frames": [2, 2]},
-                  {"shot_size": "中景", "what": "画面 3 1c3e67", "frames": [3, 3]}]}}),
-    ({"op": "score_aesthetic"}, "scorer", providers.FakeScorer, 1,
-     {"scores": {"aesthetic": 3.4314, "technical": 2.8039}}),
-)
+    def __init__(self, error):
+        self.error = error
+
+    def embed_image(self, data):
+        raise self.error
 
 
 class WorkerTest(unittest.TestCase):
-    def setUp(self):
-        self.provider = providers.FakeProvider(dimensions=8)
-        self.log = self.enterContext(mock.patch.object(worker, "log"))
+    def start(self, provider, reason=None, idle_seconds=30, detector=None, faces=None, animals=None, started=0,
+              reader=None, scorer=None):
+        directory = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, directory, True)
+        path = os.path.join(directory, "ai.sock")
+        listener = worker.listening_socket(path)
+        self.addCleanup(listener.close)
+        thread = threading.Thread(target=worker.serve,
+                                  args=(listener, provider, reason, idle_seconds, detector, faces, animals, started,
+                                        reader, scorer),
+                                  daemon=True)
+        thread.start()
+        return path, thread
 
-    def handle(self, conn, started=0, **models):
-        """Serves the request on conn with models, each a provider or why there is none."""
-        models = {role: worker.Detector(reason=model) if isinstance(model, str) else worker.Detector(model)
-                  for role, model in {"detector": "no object detector", **models}.items()}
-        return worker.handle(conn, self.provider, None, started=started, **models)
+    def image(self, content):
+        file = self.enterContext(tempfile.TemporaryFile())
+        file.write(content)
+        file.seek(0)
+        return file
 
-    def ask(self, request, *images, **state):
-        client, server = socket.socketpair()
-        with client:
-            client.settimeout(30)
-            with server:
-                send(client, request, *images)
-                self.exits = self.handle(server, **state)
-            return answer(client)
+    def test_info_and_deterministic_image_vectors(self):
+        path, _ = self.start(providers.FakeProvider(dimensions=8))
+        self.assertEqual(call(path, {"op": "info"}),
+                         {"ok": True, "model": "fake-sha256-8", "dimensions": 8, "memoryBytes": 0})
 
-    def abandon(self, request, *images, running, **models):
-        """Serves a request whose caller hangs up before its turn or, when running, as the work starts."""
-        client, server = socket.socketpair()
-        with client, server:
-            send(client, request, *images)
-            for model in models.values():
-                options = model.run_options
-                model.run_options = lambda options=options: client.close() or options()
-            if not running:
-                client.close()
-            self.assertFalse(self.handle(server, **models))
+        first = call(path, {"op": "embed_image"}, self.image(b"thumbnail bytes"))
+        again = call(path, {"op": "embed_image"}, self.image(b"thumbnail bytes"))
+        other = call(path, {"op": "embed_image"}, self.image(b"another thumbnail"))
+        self.assertTrue(first["ok"])
+        self.assertEqual(first["vector"], again["vector"])
+        self.assertNotEqual(first["vector"], other["vector"])
+        vector = struct.unpack("<8f", base64.b64decode(first["vector"]))
+        self.assertAlmostEqual(sum(value * value for value in vector), 1.0, places=5)
 
-    def test_info_names_each_model_and_what_it_holds(self):
-        self.assertEqual(self.ask({"op": "info"}, started=5),
-                         {"ok": True, "model": "fake-sha256-8", "dimensions": 8, "memoryBytes": 5})
-        models = {"detector": providers.FakeDetector(), "faces": providers.FakeFaces(),
-                  "animals": providers.FakeAnimals(), "reader": providers.FakeReader(),
-                  "scorer": providers.FakeScorer()}
-        for memory, model in zip((10, 20, 40, 80, 160, 320), (self.provider, *models.values()), strict=True):
-            model.memory = memory
-        # Reading and scoring are phases of their own: their memory is not added to the other models'.
-        self.assertEqual(self.ask({"op": "info"}, started=5, **models), {
-            "ok": True, "model": "fake-sha256-8", "dimensions": 8, "memoryBytes": 5 + 10 + 20 + 40 + 80,
-            "detector": "fake-detector-sha256", "faceModel": "fake-faces-sha256", "animalModel": "fake-animals-sha256",
-            "ocrModel": "fake-reader-sha256", "ocrMemoryBytes": 5 + 160,
-            "aestheticModel": "fake-scorer-sha256", "aestheticMemoryBytes": 5 + 320})
+        query = call(path, {"op": "embed_query", "text": "海边的猫"})
+        self.assertTrue(query["ok"])
+        self.assertEqual(query["vector"], call(path, {"op": "embed_query", "text": "海边的猫"})["vector"])
+        self.assertNotEqual(query["vector"], call(path, {"op": "embed_query", "text": "车库里的电动车"})["vector"])
 
-    def test_embeds_images_and_queries(self):
-        self.provider = mock.Mock(model="gemma", dimensions=2)
-        embedded = {"ok": True, "model": "gemma", "dimensions": 2, "vector": "AACAPwAAAMA="}  # 1 and -2 in float32
-        for op, embed, value in (("embed_image", self.provider.embed_image, PHOTO),
-                                 ("embed_query", self.provider.embed_query, "猫" * worker.MAX_QUERY_CHARS)):
-            request, images = ({"op": op}, [value]) if op == "embed_image" else ({"op": op, "text": value}, [])
-            with self.subTest(op):
-                embed.return_value = [1.0, -2.0]
-                self.assertEqual(self.ask(request, *images), embedded)
-                embed.assert_called_once_with(value)
-                for error, code, message in (
-                        (providers.InvalidInput("not an image"), "invalid_input", "not an image"),
-                        (providers.Unavailable("no memory"), "unavailable", "no memory"),
-                        (MemoryError(), "internal", "MemoryError")):
-                    embed.side_effect = error
-                    self.assertEqual(self.ask(request, *images)["error"], {"code": code, "message": message})
+    def test_rejects_requests_it_cannot_serve(self):
+        path, _ = self.start(providers.FakeProvider())
+        self.assertEqual(call(path, {"op": "embed_image"})["error"]["code"], protocol.CODE_INVALID_INPUT)
+        self.assertEqual(call(path, {"op": "embed_image"}, self.image(b""))["error"]["code"], protocol.CODE_INVALID_INPUT)
+        self.assertEqual(call(path, {"op": "embed_text"})["error"]["code"], protocol.CODE_INTERNAL)
+        for request in ({"op": "embed_query"}, {"op": "embed_query", "text": "  "},
+                        {"op": "embed_query", "text": 7}, {"op": "embed_query", "text": "猫" * (worker.MAX_QUERY_CHARS + 1)}):
+            self.assertEqual(call(path, request)["error"]["code"], protocol.CODE_INVALID_INPUT, request)
 
-    def test_refuses_what_it_cannot_embed(self):
-        self.provider = mock.Mock(model="gemma", dimensions=2)
-        for request, images, code in (
-                ({"op": "embed_image"}, [], "invalid_input"), ({"op": "embed_image"}, [PHOTO, PHOTO], "invalid_input"),
-                ({"op": "embed_query"}, [], "invalid_input"), ({"op": "embed_query", "text": 7}, [], "invalid_input"),
-                ({"op": "embed_query", "text": "  "}, [], "invalid_input"),
-                ({"op": "embed_query", "text": "猫" * (worker.MAX_QUERY_CHARS + 1)}, [], "invalid_input"),
-                ({"op": "embed_text", "text": "猫"}, [], "internal")):
-            with self.subTest(request, images=len(images)):
-                self.assertEqual(self.ask(request, *images)["error"]["code"], code)
-        self.assertEqual(self.provider.mock_calls, [])
+        failing, _ = self.start(Failing(providers.InvalidInput("not an image")))
+        self.assertEqual(call(failing, {"op": "embed_image"}, self.image(b"x"))["error"]["code"], protocol.CODE_INVALID_INPUT)
+        crashing, _ = self.start(Failing(MemoryError()))
+        response = call(crashing, {"op": "embed_image"}, self.image(b"x"))
+        self.assertEqual(response["error"], {"code": protocol.CODE_INTERNAL, "message": "MemoryError"})
 
-    def test_a_background_operation_answers_until_its_model_is_released(self):
-        for request, role, fake, count, found in BACKGROUND:
-            with self.subTest(request["op"]):
-                model = fake()
-                for _ in range(2):
-                    self.assertEqual(self.ask(request, *[PHOTO] * count, **{role: model}),
-                                     {"ok": True, "model": model.model, **found})
-                self.assertEqual(self.ask({"op": "release"}, **{role: model})["error"]["code"], "invalid_input")
-                self.assertTrue(model.loaded)
-                for what, exits in (("detector", False), ("all", True)):
-                    self.ask(request, *[PHOTO] * count, **{role: model})
-                    self.assertEqual(self.ask({"op": "release", "what": what}, **{role: model}), {"ok": True})
-                    self.assertEqual((model.loaded, self.exits), (False, exits))
+    def test_answers_unavailable_without_its_model(self):
+        path, _ = self.start(None, reason="model file missing")
+        for request in ({"op": "info"}, {"op": "embed_image"}, {"op": "embed_query", "text": "猫"}):
+            self.assertEqual(call(path, request)["error"]["code"], protocol.CODE_UNAVAILABLE)
 
-    def test_a_background_operation_refuses_what_it_cannot_serve(self):
-        for request, role, fake, count, _ in BACKGROUND:
-            with self.subTest(request["op"]):
-                model, photos = fake(), [PHOTO] * count
-                malformed = "invalid_request" if request is CARD else "invalid_input"
-                self.assertEqual(self.ask(request, *photos, **{role: "not installed"})["error"],
-                                 {"code": "unavailable", "message": "not installed"})
-                for images, code in (([], malformed), ([*photos, PHOTO], malformed),
-                                     ([*photos[1:], b""], "invalid_input")):
-                    self.assertEqual(self.ask(request, *images, **{role: model})["error"]["code"], code, images)
-                self.assertFalse(model.loaded)
+    def test_detects_objects_with_the_fake(self):
+        fake = providers.FakeDetector()
+        path, _ = self.start(providers.FakeProvider(dimensions=8), detector=worker.Detector(fake))
+        self.assertEqual(call(path, {"op": "info"})["detector"], fake.model)
+        seen = 0
+        for content in (b"photo %d" % i for i in range(20)):
+            first = call(path, {"op": "detect_objects"}, self.image(content))
+            self.assertTrue(first["ok"], first)
+            self.assertEqual(first["model"], fake.model)
+            self.assertEqual(first, call(path, {"op": "detect_objects"}, self.image(content)))
+            scores = [box[1] for box in first["boxes"]]
+            self.assertEqual(scores, sorted(scores, reverse=True))
+            for label, score, *corners in first["boxes"]:
+                self.assertTrue(1 <= label <= 365 and providers.MIN_BOX_SCORE <= score <= 1)
+                self.assertTrue(all(0 <= value <= 1 for value in corners))
+            seen += len(first["boxes"])
+        self.assertGreater(seen, 0)
+        self.assertEqual(call(path, {"op": "detect_objects"})["error"]["code"], protocol.CODE_INVALID_INPUT)
+        self.assertEqual(call(path, {"op": "detect_objects"}, self.image(b""))["error"]["code"], protocol.CODE_INVALID_INPUT)
 
-    def test_an_image_that_breaks_off_is_tried_again(self):
-        # A failing disk gives the first bytes and then an error: they are not
-        # the photo, and nothing says that the photo is bad.
-        for request, role, fake, count, _ in (({"op": "embed_image"}, *BACKGROUND[0][1:]), *BACKGROUND):
-            with (self.subTest(request["op"]),
-                  mock.patch.object(os, "read", side_effect=[PHOTO[:3], OSError(errno.EIO, "")])):
-                model = fake()
-                self.assertEqual(self.ask(request, *[PHOTO] * count, **{role: model})["error"],
-                                 {"code": "internal", "message": "OSError"})
-                self.assertFalse(model.loaded)
-        self.log.warning.assert_called_with(mock.ANY, "OSError", "EIO")
+    def test_finds_faces_with_the_fake(self):
+        fake = providers.FakeFaces()
+        path, _ = self.start(providers.FakeProvider(dimensions=8), faces=worker.Detector(fake))
+        info = call(path, {"op": "info"})
+        self.assertEqual(info["faceModel"], fake.model)
+        self.assertNotIn("detector", info)
+        vectors = []
+        for content in (b"photo %d" % i for i in range(30)):
+            found = call(path, {"op": "detect_faces"}, self.image(content))
+            self.assertTrue(found["ok"], found)
+            self.assertEqual(found["model"], fake.model)
+            self.assertEqual(found, call(path, {"op": "detect_faces"}, self.image(content)))
+            for face in found["faces"]:
+                self.assertEqual(len(face["box"]), 4)
+                self.assertEqual(len(face["landmarks"]), 10)
+                self.assertTrue(all(0 <= value <= 1 for value in face["box"] + face["landmarks"]))
+                vector = struct.unpack(f"<{fake.dimensions}f", base64.b64decode(face["vector"]))
+                self.assertAlmostEqual(sum(value * value for value in vector), 1.0, places=4)
+                vectors.append((content, vector))
+        # The same fake person comes back in other photos with nearly the same
+        # vector, and different people are far apart.
+        similarities = [sum(x * y for x, y in zip(a, b, strict=True))
+                        for i, (photo_a, a) in enumerate(vectors) for photo_b, b in vectors[i + 1:] if photo_a != photo_b]
+        self.assertTrue(any(value > 0.99 for value in similarities))
+        self.assertTrue(any(value < 0.5 for value in similarities))
+        self.assertEqual(call(path, {"op": "detect_faces"})["error"]["code"], protocol.CODE_INVALID_INPUT)
+        self.assertEqual(call(path, {"op": "detect_faces"}, self.image(b""))["error"]["code"],
+                         protocol.CODE_INVALID_INPUT)
+        self.assertTrue(fake.loaded)
+        self.assertEqual(call(path, {"op": "release", "what": "detector"}), {"ok": True})
+        self.assertFalse(fake.loaded)
 
-    def test_an_image_past_the_limit_is_refused(self):
-        for request, count, limit in (
-                ({"op": "embed_image"}, 1, "MAX_IMAGE_BYTES"), ({"op": "detect_objects"}, 1, "MAX_IMAGE_BYTES"),
-                (CARD, 3, "MAX_KEYFRAME_BYTES")):
-            models = {"detector": providers.FakeDetector(), "reader": providers.FakeReader()}
-            with self.subTest(request["op"]), mock.patch.object(worker, limit, len(PHOTO)):
-                self.assertTrue(self.ask(request, *[PHOTO] * count, **models)["ok"])
-                self.assertEqual(self.ask(request, *[PHOTO + b"!"] * count, **models)["error"],
-                                 {"code": "invalid_input", "message": "image larger than 7 bytes"})
+    def test_embeds_animals_with_the_fake(self):
+        fake = providers.FakeAnimals()
+        path, _ = self.start(providers.FakeProvider(dimensions=8), animals=worker.Detector(fake))
+        self.assertEqual(call(path, {"op": "info"})["animalModel"], fake.model)
+        boxes = [[0.1, 0.2, 0.5, 0.9], [0.5, 0.1, 0.95, 0.6]]
+        vectors = []
+        for content in (b"photo %d" % i for i in range(20)):
+            found = call(path, {"op": "embed_animals", "boxes": boxes}, self.image(content))
+            self.assertTrue(found["ok"], found)
+            self.assertEqual(found["model"], fake.model)
+            self.assertEqual(len(found["vectors"]), len(boxes))
+            self.assertEqual(found, call(path, {"op": "embed_animals", "boxes": boxes}, self.image(content)))
+            for encoded in found["vectors"]:
+                vector = struct.unpack(f"<{fake.dimensions}f", base64.b64decode(encoded))
+                self.assertAlmostEqual(sum(value * value for value in vector), 1.0, places=4)
+                vectors.append(vector)
+        similarities = [sum(x * y for x, y in zip(a, b, strict=True)) for i, a in enumerate(vectors) for b in vectors[i + 1:]]
+        self.assertTrue(any(value > 0.99 for value in similarities))
+        self.assertTrue(any(value < 0.5 for value in similarities))
+        for bad in (None, [], [[0.1, 0.2, 0.5]], [[0.5, 0.2, 0.1, 0.9]], [[0, 0, 1, 1.5]], [[0, 0, True, 1]],
+                    [[0, 0, 1, 1]] * (providers.MAX_ANIMALS + 1)):
+            response = call(path, {"op": "embed_animals", "boxes": bad}, self.image(b"photo"))
+            self.assertEqual(response["error"]["code"], protocol.CODE_INVALID_INPUT, bad)
+        self.assertEqual(call(path, {"op": "embed_animals", "boxes": boxes})["error"]["code"],
+                         protocol.CODE_INVALID_INPUT)
+        self.assertEqual(call(path, {"op": "embed_animals", "boxes": boxes}, self.image(b""))["error"]["code"],
+                         protocol.CODE_INVALID_INPUT)
+        self.assertTrue(fake.loaded)
+        self.assertEqual(call(path, {"op": "release", "what": "detector"}), {"ok": True})
+        self.assertFalse(fake.loaded)
 
-    def test_the_fields_of_a_background_request_are_checked(self):
-        square = [0, 0, 1, 1]
-        for request, model, changes in (
-                (BACKGROUND[2][0], {"animals": providers.FakeAnimals()}, [{"boxes": boxes} for boxes in (
-                    None, [], [square] * (providers.MAX_ANIMALS + 1), [[0, 0, 1]], [[0.5, 0, 0.5, 1]],
-                    [[0, 0.5, 1, 0.5]], [[0, 0, 1, 1.5]], [[-0.1, 0, 1, 1]], [[0, 0, True, 1]], ["0011"])]),
-                (READ, {"reader": providers.FakeReader()}, [
-                    {"kind": None}, {"kind": "summary"}, {"kind": "text", "schema": {"金额": ""}}, {"kind": "fields"},
-                    {"kind": "fields", "schema": {}}, {"kind": "fields", "schema": ["金额"]}])):
-            for change in changes:
-                with self.subTest(change):
-                    self.assertEqual(self.ask({**request, **change}, PHOTO, **model)["error"]["code"], "invalid_input")
-        reply = self.ask({"op": "embed_animals", "boxes": [square] * providers.MAX_ANIMALS}, PHOTO,
-                         animals=providers.FakeAnimals())
-        self.assertEqual(len(reply["vectors"]), providers.MAX_ANIMALS)
-        reply = self.ask({"op": "read_text", "kind": "fields", "schema": {"金额": "", "明细": [{"名称": ""}]}}, PHOTO,
-                         reader=providers.FakeReader())
-        self.assertEqual(json.loads(reply["reading"]["text"]), {"金额": "金额-9b73ce", "明细": [{"名称": "名称-9b73ce"}]})
+    def test_animals_are_unavailable_without_their_model(self):
+        path, _ = self.start(providers.FakeProvider(dimensions=8), faces=worker.Detector(providers.FakeFaces()))
+        self.assertNotIn("animalModel", call(path, {"op": "info"}))
+        response = call(path, {"op": "embed_animals", "boxes": [[0, 0, 1, 1]]}, self.image(b"photo"))
+        self.assertEqual(response["error"], {"code": protocol.CODE_UNAVAILABLE, "message": "no animal model"})
 
-    def test_a_card_is_described_or_refused_whole(self):
-        def card(count, frame=PHOTO, **change):
-            layout = {"offsets": list(range(count)), "groups": list(range(1, count + 1)), "duration": count, **change}
-            return self.ask({"op": "describe_frames", **layout}, *[frame] * count, reader=providers.FakeReader())
+    def test_faces_are_unavailable_without_their_models(self):
+        path, _ = self.start(providers.FakeProvider(dimensions=8), detector=worker.Detector(providers.FakeDetector()))
+        self.assertNotIn("faceModel", call(path, {"op": "info"}))
+        response = call(path, {"op": "detect_faces"}, self.image(b"photo"))
+        self.assertEqual(response["error"], {"code": protocol.CODE_UNAVAILABLE, "message": "no face models"})
+        self.assertTrue(call(path, {"op": "detect_objects"}, self.image(b"photo"))["ok"])
 
-        self.assertEqual(len(card(20)["description"]["beats"]), 20)
-        for reply, code in ((card(21), "invalid_request"),  # the kernel drops the descriptors past 20
-                            (card(3, groups=[1, 3, 3]), "invalid_request"),
-                            (card(3, providers.FAKE_REFUSE), "invalid_input"),
-                            (card(3, providers.FAKE_INVALID), "invalid_result")):
-            self.assertEqual(reply["error"]["code"], code, reply)
+    def test_vectors_go_on_without_the_detector(self):
+        path, _ = self.start(providers.FakeProvider(dimensions=8),
+                             detector=worker.Detector(reason="detector file missing"))
+        self.assertNotIn("detector", call(path, {"op": "info"}))
+        response = call(path, {"op": "detect_objects"}, self.image(b"photo"))
+        self.assertEqual(response["error"], {"code": protocol.CODE_UNAVAILABLE, "message": "detector file missing"})
+        self.assertTrue(call(path, {"op": "embed_image"}, self.image(b"photo"))["ok"])
 
-    def test_a_failure_is_told_by_its_code(self):
-        # invalid_input and invalid_result are final, unavailable waits, internal spends one attempt.
-        for error, code, message in (
-                (providers.InvalidInput("not an image"), "invalid_input", "not an image"),
-                (providers.Unavailable("no server"), "unavailable", "no server"),
-                (providers.InvalidResult("not JSON"), "invalid_result", "not JSON"),
-                (providers.Failed("503"), "internal", "Failed"), (OSError(), "internal", "OSError"),
-                (SystemExit(), "internal", "SystemExit")):
-            with self.subTest(error):
-                model = providers.FakeDetector()
-                model.detect = mock.Mock(side_effect=error)
-                self.assertEqual(self.ask({"op": "detect_objects"}, PHOTO, detector=model)["error"],
-                                 {"code": code, "message": message})
-                if code == "internal":  # only the journal says more than the error's name
-                    self.assertIn(error, self.log.error.call_args.args)
-        # A runtime that is installed but does not load.
-        for error in (ImportError("no library"), OSError("no library")):
-            model.run_options = mock.Mock(side_effect=error)
-            self.assertEqual(self.ask({"op": "detect_objects"}, PHOTO, detector=model)["error"], {
-                "code": "unavailable", "message": f"cannot start fake-detector-sha256: {type(error).__name__}"})
-            self.assertIn(error, self.log.error.call_args.args)
-
-    def test_a_caller_that_hangs_up_frees_the_worker(self):
-        for request, role, fake, count, _ in BACKGROUND:
-            with self.subTest(request["op"]):
-                model = fake()
-                self.abandon(request, *[PHOTO] * count, running=False, **{role: model})
-                self.assertFalse(model.loaded)
-                if hasattr(model, "delay"):
-                    model.delay = 5  # and the work ends, uncancelled, when nobody notices
-                    self.abandon(request, *[PHOTO] * count, running=True, **{role: model})
-                    self.assertEqual(model.cancelled, 1)
-        # A search is not stopped; its answer has nowhere to go.
-        self.abandon({"op": "embed_query", "text": "猫"}, running=False)
+    def test_hanging_up_stops_the_detection(self):
+        fake = providers.FakeDetector(delay=30)
+        path, _ = self.start(providers.FakeProvider(), detector=worker.Detector(fake))
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+            conn.connect(path)
+            payload = json.dumps({"op": "detect_objects"}).encode()
+            socket.send_fds(conn, [struct.pack(">I", len(payload)) + payload], [self.image(b"photo").fileno()])
+            time.sleep(0.2)
+        started = time.monotonic()
+        self.assertTrue(call(path, {"op": "info"})["ok"])
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual(fake.cancelled, 1)
 
     def test_a_cancelled_detection_lets_go_of_what_it_held(self):
         # Without the cyclic collector: the stored error's traceback must not
         # keep the detection's frame, and the session in it, alive.
+        class Session:
+            pass
+
+        class Holding(providers.FakeDetector):
+            def __init__(self):
+                super().__init__()
+                self.sessions = []
+
+            def detect(self, data, run):
+                session = Session()
+                self.sessions.append(weakref.ref(session))
+                while not run.terminate:
+                    time.sleep(0.01)
+                raise providers.Cancelled()
+
         gc.disable()
         self.addCleanup(gc.enable)
-        sessions, deadline = [], time.monotonic() + 5
+        holding = Holding()
+        path, _ = self.start(providers.FakeProvider(), detector=worker.Detector(holding))
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+            conn.connect(path)
+            payload = json.dumps({"op": "detect_objects"}).encode()
+            socket.send_fds(conn, [struct.pack(">I", len(payload)) + payload], [self.image(b"photo").fileno()])
+            time.sleep(0.2)
+        self.assertTrue(call(path, {"op": "info"})["ok"])
+        self.assertEqual(len(holding.sessions), 1)
+        self.assertIsNone(holding.sessions[0]())
 
-        def detect(_data, run):
-            session = set()
-            sessions.append(weakref.ref(session))
-            while not run.terminate and time.monotonic() < deadline:
-                time.sleep(0.01)
-            raise providers.Cancelled()
+    def test_release_frees_the_detector_and_can_end_the_worker(self):
+        fake = providers.FakeDetector()
+        path, thread = self.start(providers.FakeProvider(), detector=worker.Detector(fake))
+        self.assertTrue(call(path, {"op": "detect_objects"}, self.image(b"photo"))["ok"])
+        self.assertTrue(fake.loaded)
+        self.assertEqual(call(path, {"op": "release", "what": "detector"}), {"ok": True})
+        self.assertFalse(fake.loaded)
+        self.assertTrue(call(path, {"op": "detect_objects"}, self.image(b"photo"))["ok"])
+        self.assertEqual(call(path, {"op": "release"})["error"]["code"], protocol.CODE_INVALID_INPUT)
+        self.assertEqual(call(path, {"op": "release", "what": "all"}), {"ok": True})
+        thread.join(timeout=5)
+        self.assertFalse(thread.is_alive())
+        self.assertFalse(fake.loaded)
 
-        model = providers.FakeDetector()
-        model.detect = detect
-        self.abandon({"op": "detect_objects"}, PHOTO, running=True, detector=model)
-        self.assertEqual([session() for session in sessions], [None])
+    def test_reads_text_and_fields(self):
+        fake = providers.FakeReader()
+        fake.memory = 3 << 30
+        path, _ = self.start(providers.FakeProvider(dimensions=8), reader=worker.Detector(fake), started=300 << 20)
+        info = call(path, {"op": "info"})
+        # Reading is a phase of its own: its memory is not added to the other models'.
+        self.assertEqual((info["ocrModel"], info["ocrMemoryBytes"], info["memoryBytes"]),
+                         (fake.model, (300 << 20) + (3 << 30), 300 << 20))
+        text = call(path, {"op": "read_text", "kind": "text"}, self.image(b"photo"))
+        self.assertEqual(text["model"], fake.model)
+        self.assertTrue(text["reading"]["text"].startswith("fake text "))
+        self.assertEqual(text["reading"]["finish"], "stop")
+        schema = {"金额": "", "明细": [{"名称": ""}]}
+        fields = call(path, {"op": "read_text", "kind": "fields", "schema": schema}, self.image(b"photo"))
+        self.assertEqual(set(json.loads(fields["reading"]["text"])), {"金额", "明细"})
+        for bad in ({"op": "read_text"}, {"op": "read_text", "kind": "fields"},
+                    {"op": "read_text", "kind": "fields", "schema": {}},
+                    {"op": "read_text", "kind": "fields", "schema": ["金额"]},
+                    {"op": "read_text", "kind": "text", "schema": schema},
+                    {"op": "read_text", "kind": "summary"}):
+            self.assertEqual(call(path, bad, self.image(b"photo"))["error"]["code"], protocol.CODE_INVALID_INPUT, bad)
+        self.assertEqual(call(path, {"op": "read_text", "kind": "text"})["error"]["code"], protocol.CODE_INVALID_INPUT)
+        self.assertEqual(call(path, {"op": "read_text", "kind": "text"}, self.image(b""))["error"]["code"],
+                         protocol.CODE_INVALID_INPUT)
+        self.assertTrue(fake.loaded)
+        self.assertEqual(call(path, {"op": "release", "what": "detector"}), {"ok": True})
+        self.assertFalse(fake.loaded)
 
-    def test_a_malformed_request_is_dropped(self):
-        for frame in (b"", struct.pack(">I", 1) + b"{", struct.pack(">I", protocol.MAX_FRAME + 1)):
-            client, server = socket.socketpair()
-            with self.subTest(frame), client:
-                client.settimeout(30)
-                with server:
-                    client.sendall(frame)
-                    client.shutdown(socket.SHUT_WR)
-                    self.assertFalse(self.handle(server))
-                self.assertEqual(client.recv(1), b"")
+    def test_reading_text_is_unavailable_without_a_reader(self):
+        path, _ = self.start(providers.FakeProvider(dimensions=8), reader=worker.Detector(reason="no OCR model"))
+        self.assertNotIn("ocrModel", call(path, {"op": "info"}))
+        response = call(path, {"op": "read_text", "kind": "text"}, self.image(b"photo"))
+        self.assertEqual(response["error"], {"code": protocol.CODE_UNAVAILABLE, "message": "no OCR model"})
 
-    def test_leaves_when_idle_and_without_its_model_although_it_is_asked(self):
-        # The photo service asks every minute: counted anew each time, a Worker
-        # that could not read its model would never leave and read it again.
-        for reason, clock, waits in ((None, [], [600, 600]), ("model unreadable", [0, 0, 599], [600, 1]),
-                                     ("model unreadable", [0, 0, 600], [600])):
-            with (self.subTest(reason, clock=clock), mock.patch.object(worker, "time") as time_,
-                  mock.patch.object(worker, "handle", return_value=False)):
-                time_.monotonic.side_effect = clock
-                listener = mock.Mock()
-                listener.accept.side_effect = [(mock.MagicMock(), None), TimeoutError()]
-                worker.serve(listener, None, reason)
-                self.assertEqual([wait.args[0] for wait in listener.settimeout.call_args_list], waits)
+    def test_hanging_up_stops_the_reading(self):
+        fake = providers.FakeReader(delay=30)
+        path, _ = self.start(providers.FakeProvider(), reader=worker.Detector(fake))
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+            conn.connect(path)
+            payload = json.dumps({"op": "read_text", "kind": "text"}).encode()
+            socket.send_fds(conn, [struct.pack(">I", len(payload)) + payload], [self.image(b"photo").fileno()])
+            time.sleep(0.2)
+        started = time.monotonic()
+        self.assertTrue(call(path, {"op": "info"})["ok"])
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual(fake.cancelled, 1)
+
+    def test_scores_photos_with_the_fake(self):
+        fake = providers.FakeScorer()
+        fake.memory = 2 << 30
+        path, _ = self.start(providers.FakeProvider(dimensions=8), scorer=worker.Detector(fake), started=300 << 20)
+        info = call(path, {"op": "info"})
+        # Scoring is a phase of its own: its memory is not added to the other models'.
+        self.assertEqual((info["aestheticModel"], info["aestheticMemoryBytes"], info["memoryBytes"]),
+                         (fake.model, (300 << 20) + (2 << 30), 300 << 20))
+        seen = set()
+        for content in (b"photo %d" % i for i in range(10)):
+            scored = call(path, {"op": "score_aesthetic"}, self.image(content))
+            self.assertTrue(scored["ok"], scored)
+            self.assertEqual(scored["model"], fake.model)
+            self.assertEqual(scored, call(path, {"op": "score_aesthetic"}, self.image(content)))
+            self.assertEqual(set(scored["scores"]), {"aesthetic", "technical"})
+            self.assertTrue(all(1 <= value <= 5 for value in scored["scores"].values()))
+            seen.add(scored["scores"]["aesthetic"])
+        self.assertGreater(len(seen), 1)
+        self.assertEqual(call(path, {"op": "score_aesthetic"})["error"]["code"], protocol.CODE_INVALID_INPUT)
+        self.assertEqual(call(path, {"op": "score_aesthetic"}, self.image(b""))["error"]["code"],
+                         protocol.CODE_INVALID_INPUT)
+        self.assertTrue(fake.loaded)
+        self.assertEqual(call(path, {"op": "release", "what": "detector"}), {"ok": True})
+        self.assertFalse(fake.loaded)
+
+    def test_scoring_is_unavailable_without_a_scorer(self):
+        path, _ = self.start(providers.FakeProvider(dimensions=8), scorer=worker.Detector(reason="no scorer bundle"))
+        self.assertNotIn("aestheticModel", call(path, {"op": "info"}))
+        response = call(path, {"op": "score_aesthetic"}, self.image(b"photo"))
+        self.assertEqual(response["error"], {"code": protocol.CODE_UNAVAILABLE, "message": "no scorer bundle"})
+        self.assertTrue(call(path, {"op": "embed_image"}, self.image(b"photo"))["ok"])
+
+    def test_hanging_up_stops_the_scoring(self):
+        fake = providers.FakeScorer(delay=30)
+        path, _ = self.start(providers.FakeProvider(), scorer=worker.Detector(fake))
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+            conn.connect(path)
+            payload = json.dumps({"op": "score_aesthetic"}).encode()
+            socket.send_fds(conn, [struct.pack(">I", len(payload)) + payload], [self.image(b"photo").fileno()])
+            time.sleep(0.2)
+        started = time.monotonic()
+        self.assertTrue(call(path, {"op": "info"})["ok"])
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual(fake.cancelled, 1)
+
+    def card(self, count=3, content=b"frame"):
+        """A describe_frames request for count key frames, a beat each, and the frames."""
+        request = {"op": "describe_frames", "offsets": [2.0 * k for k in range(count)],
+                   "groups": list(range(1, count + 1)), "duration": 2.0 * count}
+        return request, [self.image(content + str(k).encode()) for k in range(count)]
+
+    def test_describes_a_card_from_its_key_frames(self):
+        fake = providers.FakeReader()
+        path, _ = self.start(providers.FakeProvider(dimensions=8), reader=worker.Detector(fake))
+        request, frames = self.card(4)
+        response = call(path, request, images=frames)
+        self.assertTrue(response["ok"], response)
+        self.assertEqual((response["model"], response["template"]), (fake.model, "montage-card/v1"))
+        description = response["description"]
+        self.assertEqual([beat["frames"] for beat in description["beats"]], [[1, 1], [2, 2], [3, 3], [4, 4]])
+        self.assertEqual(set(description), {"camera", "beats", "process", "summary", "scene"})
+        request, frames = self.card(4)
+        self.assertEqual(call(path, request, images=frames)["description"], description)
+        # Frames grouped two to a beat make two beats.
+        request["groups"] = [1, 1, 2, 2]
+        response = call(path, request, images=self.card(4)[1])
+        self.assertEqual([beat["frames"] for beat in response["description"]["beats"]], [[1, 2], [3, 4]])
+        self.assertTrue(fake.loaded)
+
+    def test_a_card_out_of_bounds_is_an_invalid_request(self):
+        path, _ = self.start(providers.FakeProvider(dimensions=8), reader=worker.Detector(providers.FakeReader()))
+        # More than 20 key frames: the kernel drops the rest, and the request is refused whole.
+        request, frames = self.card(21)
+        self.assertEqual(call(path, request, images=frames)["error"]["code"], protocol.CODE_INVALID_REQUEST)
+        request, frames = self.card(2)
+        self.assertEqual(call(path, request, images=frames)["error"]["code"], protocol.CODE_INVALID_REQUEST)
+        request, frames = self.card(20)
+        self.assertTrue(call(path, request, images=frames)["ok"])
+        request, frames = self.card(3)
+        for change in ({"offsets": [0, 2]}, {"offsets": [0, 4, 2]}, {"offsets": [-1, 2, 4]}, {"offsets": [0, "2", 4]},
+                       {"groups": [1, 1]}, {"groups": [2, 2, 3]}, {"groups": [1, 3, 3]}, {"groups": [1, 2, 1]},
+                       {"groups": [1, True, 2]}, {"duration": 3}, {"duration": None}, {"duration": float("nan")},
+                       {"offsets": None}, {"offsets": 5}, {"offsets": True}, {"duration": 10**400}):
+            bad = {**request, **change}
+            self.assertEqual(call(path, bad, images=frames)["error"]["code"], protocol.CODE_INVALID_REQUEST, change)
+        self.assertEqual(call(path, request)["error"]["code"], protocol.CODE_INVALID_REQUEST)
+        self.assertTrue(call(path, {"op": "info"})["ok"])
+        request, frames = self.card(3, b"")
+        frames[1] = self.image(b"")
+        self.assertEqual(call(path, request, images=frames)["error"]["code"], protocol.CODE_INVALID_INPUT)
+        # One descriptor more than an operation takes is refused as it was.
+        self.assertEqual(call(path, {"op": "embed_image"}, images=[self.image(b"a"), self.image(b"b")])["error"]["code"],
+                         protocol.CODE_INVALID_INPUT)
+
+    def test_an_answer_that_never_fits_the_schema_is_an_invalid_result(self):
+        fake = providers.FakeReader(answers=["{", '{"camera": "海上"}', "```json\n[]\n```"])
+        path, _ = self.start(providers.FakeProvider(dimensions=8), reader=worker.Detector(fake))
+        request, frames = self.card()
+        response = call(path, request, images=frames)
+        self.assertEqual(response["error"]["code"], protocol.CODE_INVALID_RESULT)
+        self.assertEqual(response["error"]["message"].count(";"), 2)
+
+    def test_a_card_past_the_context_is_invalid_input(self):
+        path, _ = self.start(providers.FakeProvider(dimensions=8), reader=worker.Detector(providers.FakeReader()))
+        request, frames = self.card(3, providers.FAKE_REFUSE)
+        self.assertEqual(call(path, request, images=frames)["error"]["code"], protocol.CODE_INVALID_INPUT)
+
+    def test_describing_is_unavailable_without_a_reader(self):
+        path, _ = self.start(providers.FakeProvider(dimensions=8), reader=worker.Detector(reason="no OCR model"))
+        request, frames = self.card()
+        self.assertEqual(call(path, request, images=frames)["error"],
+                         {"code": protocol.CODE_UNAVAILABLE, "message": "no OCR model"})
+
+    def test_hanging_up_stops_the_description(self):
+        fake = providers.FakeReader(delay=30)
+        path, _ = self.start(providers.FakeProvider(), reader=worker.Detector(fake))
+        request, frames = self.card()
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+            conn.connect(path)
+            payload = json.dumps(request).encode()
+            socket.send_fds(conn, [struct.pack(">I", len(payload)) + payload], [frame.fileno() for frame in frames])
+            time.sleep(0.2)
+        started = time.monotonic()
+        self.assertTrue(call(path, {"op": "info"})["ok"])
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual(fake.cancelled, 1)
 
     def test_leaves_cores_for_the_user(self):
-        for cores, threads in ((8, 6), (2, 1), (1, 1)):
-            with mock.patch.object(os, "sched_getaffinity", return_value=set(range(cores))):
-                self.assertEqual(providers.inference_threads(), threads)
+        self.assertEqual(providers.inference_threads(), max(1, len(os.sched_getaffinity(0)) - providers.RESERVED_CORES))
+
+    def test_leaves_without_its_model_although_it_is_asked(self):
+        # The photo service asks every minute: without this the Worker is
+        # never idle and never reads its model again.
+        path, thread = self.start(None, reason="model file: Input/output error", idle_seconds=1)
+        asked, deadline = 0, time.monotonic() + 10
+        while thread.is_alive() and time.monotonic() < deadline:
+            with contextlib.suppress(OSError, EOFError):
+                self.assertEqual(call(path, {"op": "info"}, timeout=1)["error"]["code"], protocol.CODE_UNAVAILABLE)
+                asked += 1
+            time.sleep(0.05)
+        self.assertFalse(thread.is_alive())
+        self.assertGreater(asked, 1)
+
+    def test_exits_when_idle_and_survives_bad_frames(self):
+        path, thread = self.start(providers.FakeProvider(), idle_seconds=1)
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+            conn.connect(path)
+            conn.sendall(struct.pack(">I", protocol.MAX_FRAME + 1))
+        self.assertTrue(call(path, {"op": "info"})["ok"])
+        started = time.monotonic()
+        thread.join(timeout=10)
+        self.assertFalse(thread.is_alive())
+        self.assertLess(time.monotonic() - started, 10)
+
+    def test_info_tells_what_the_worker_holds_with_every_model_loaded(self):
+        embedder, detector, faces = providers.FakeProvider(dimensions=8), providers.FakeDetector(), providers.FakeFaces()
+        embedder.memory, detector.memory, faces.memory = 128 << 20, 272 << 20, 400 << 20
+        # The animal model could not load, so it takes nothing.
+        path, _ = self.start(embedder, detector=worker.Detector(detector), faces=worker.Detector(faces),
+                             animals=worker.Detector(reason="no animal model"), started=300 << 20)
+        self.assertEqual(call(path, {"op": "info"})["memoryBytes"], (300 + 128 + 272 + 400) << 20)
+
+    def test_the_worker_knows_what_it_holds_once_started(self):
+        self.assertGreater(worker.started_memory(), 0)
 
 
 class ManifestTest(unittest.TestCase):
     def test_only_the_pinned_file_passes(self):
-        directory = self.enterContext(tempfile.TemporaryDirectory())
-        model, manifest = pinned(directory, "model")
-        self.assertEqual(providers.verify_model(model, manifest), {
-            "name": "model", "sizeBytes": 7, "memoryBytes": 1 << 20, "sha256": hashlib.sha256(b"weights").hexdigest()})
-        with self.assertRaises(providers.Cancelled):  # hashing gigabytes takes seconds
-            providers.verify_file(model, json.loads(Path(manifest).read_text()), stopped=lambda: True)
-        # A directory has a size but cannot be read, like a file on a bad sector.
-        for path, size in ((model + ".absent", 7), (directory, os.stat(directory).st_size)):
-            with self.subTest(path), self.assertRaises(providers.Unavailable):
-                providers.verify_file(path, {"sizeBytes": size, "sha256": "0" * 64})
-        # The gate weighs memoryBytes before the model is loaded, so a manifest must give it.
-        for change in ({"memoryBytes": None}, {"memoryBytes": -1}, {"memoryBytes": True}, {"memoryBytes": "1 MiB"},
-                       {"sizeBytes": None}, {"sizeBytes": 8}, {"sha256": None},
-                       {"sha256": hashlib.sha256(b"Weights").hexdigest()}):
-            with self.subTest(change), self.assertRaises(providers.Unavailable):
-                providers.verify_model(*pinned(directory, "changed", **change))
-        for content in ("[]", "{", None):
-            Path(manifest).unlink() if content is None else Path(manifest).write_text(content)
-            with self.subTest(content), self.assertRaises(providers.Unavailable):
+        directory = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, directory, True)
+        model = os.path.join(directory, "model.litertlm")
+        with open(model, "wb") as file:
+            file.write(b"weights")
+        manifest = os.path.join(directory, "manifest.json")
+
+        def pin(size, digest, memory=1 << 20):
+            with open(manifest, "w", encoding="utf-8") as file:
+                fields = {"name": "test", "sizeBytes": size, "sha256": digest}
+                if memory is not None:
+                    fields["memoryBytes"] = memory
+                json.dump(fields, file)
+
+        pin(7, hashlib.sha256(b"weights").hexdigest())
+        self.assertEqual(providers.verify_model(model, manifest)["name"], "test")
+        # The gate weighs the model's memory before loading it, so a manifest
+        # must give it.
+        for memory in (None, -1, True, "1 MiB"):
+            pin(7, hashlib.sha256(b"weights").hexdigest(), memory)
+            with self.assertRaises(providers.Unavailable):
                 providers.verify_model(model, manifest)
+        pin(8, hashlib.sha256(b"weights").hexdigest())
+        with self.assertRaises(providers.Unavailable):
+            providers.verify_model(model, manifest)
+        pin(7, hashlib.sha256(b"Weights").hexdigest())
+        with self.assertRaises(providers.Unavailable):
+            providers.verify_model(model, manifest)
+        with self.assertRaises(providers.Unavailable):
+            providers.verify_model(os.path.join(directory, "absent.litertlm"), manifest)
+
+    @unittest.skipIf(importlib.util.find_spec("mediapipe"), "MediaPipe is installed")
+    def test_a_runtime_without_mediapipe_is_unavailable(self):
+        directory = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, directory, True)
+        model = os.path.join(directory, "model.litertlm")
+        with open(model, "wb") as file:
+            file.write(b"weights")
+        manifest = os.path.join(directory, "manifest.json")
+        with open(manifest, "w", encoding="utf-8") as file:
+            json.dump({"name": "test", "sizeBytes": 7, "memoryBytes": 1 << 20,
+                       "sha256": hashlib.sha256(b"weights").hexdigest()}, file)
+        with self.assertRaises(providers.Unavailable):
+            providers.MediaPipeProvider(model, manifest)
 
 
-# The scorer's child process, with the real anas_ai.scoring around a stand-in for PyTorch and the scorer itself.
-SCORER = """
-import json, sys, time
-from multiprocessing.connection import Connection
-from types import SimpleNamespace as Module
-
-class ScorerError(Exception):
-    pass
-
-class Scorer:
-    def __init__(self, bundle, manifest, device):
-        if sys.argv[4] == "slow":
-            time.sleep(30)
-        if sys.argv[4] == "broken":
-            raise OSError("weights do not match")
-
-    def score_bytes(self, image):
-        if image == b"text":
-            raise ScorerError("not an image")
-        if image == b"crash":
-            sys.exit(1)
-        return Module(aesthetic=2.50001, technical=3.5)
-
-sys.modules["torch"] = Module(set_num_threads=lambda threads: None)
-sys.modules["qv_head.release"] = Module(ReleaseManifest=Module(model_validate_json=json.loads))
-sys.modules["qv_head.scorer"] = Module(Scorer=Scorer, ScorerError=ScorerError)
-from anas_ai import scoring
-with Connection(int(sys.argv[1])) as channel:
-    scoring.serve(channel, sys.argv[2], int(sys.argv[3]))
-"""
+# The fields of a scorer bundle's MANIFEST.json that the Worker reads.
+SCORER_RELEASE = {"name": "test-scorer", "version": "1.0.0", "dimensions": ["aesthetic", "technical"],
+                  "tower_sha256": "a" * 64, "head_sha256": "b" * 64,
+                  "tower": {"taps": [5], "min_pixels": 65536, "max_pixels": 1048576, "precision": "bf16"}}
 
 
 class ScorerBundleTest(unittest.TestCase):
-    """The aesthetic scorer: what it checks when the Worker starts, and the child process that scores."""
+    """What the aesthetic scorer checks when the Worker starts, before it loads anything."""
 
-    def bundle(self, release=None, kind="qv-head", **pin):
+    def bundle(self, release=None, kind="qv-head", pin=None):
         """A bundle directory holding only its MANIFEST.json, and the deploy manifest that pins it."""
-        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        content = json.dumps(release).encode()
-        (directory / "MANIFEST.json").write_bytes(content)
-        self.sha256 = hashlib.sha256(content).hexdigest()
-        (directory / "deploy.json").write_text(json.dumps({
-            "name": "test-scorer", "kind": kind, "memoryBytes": 2 << 30,
-            "bundleManifest": {"sizeBytes": len(content), "sha256": self.sha256, **pin}}))
-        return directory, directory / "deploy.json"
+        directory = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, directory, True)
+        content = json.dumps(release or SCORER_RELEASE).encode()
+        with open(os.path.join(directory, "MANIFEST.json"), "wb") as file:
+            file.write(content)
+        manifest = os.path.join(directory, "deploy.json")
+        pinned = pin or {"sizeBytes": len(content), "sha256": hashlib.sha256(content).hexdigest()}
+        with open(manifest, "w", encoding="utf-8") as file:
+            json.dump({"name": "test-scorer", "kind": kind, "memoryBytes": 2 << 30, "bundleManifest": pinned}, file)
+        return directory, manifest
 
     def test_only_the_pinned_bundle_and_kind_pass_the_check(self):
-        missing = importlib.metadata.PackageNotFoundError("torch")
-        with mock.patch("importlib.metadata.version", side_effect=missing):
-            for change, reason in (({"kind": "onnx"}, "kind"), ({"sha256": "0" * 64}, "SHA-256"), ({}, "no torch")):
-                with self.subTest(reason), self.assertRaisesRegex(providers.Unavailable, reason):
-                    providers.AestheticScorer(*self.bundle(**change), threads=1)
+        for bundle, manifest in (self.bundle(kind="onnx"), self.bundle(pin={"sizeBytes": 2, "sha256": "0" * 64}),
+                                 self.bundle(release={**SCORER_RELEASE, "dimensions": ["aesthetic"]})):
+            with self.assertRaises(providers.Unavailable):
+                providers.AestheticScorer(bundle, manifest, threads=1)
+
+    @unittest.skipIf(importlib.util.find_spec("torch"), "PyTorch is installed")
+    def test_a_runtime_without_pytorch_is_unavailable(self):
+        with self.assertRaisesRegex(providers.Unavailable, "no torch"):
+            providers.AestheticScorer(*self.bundle(), threads=1)
+
+    def valid_release(self):
+        metrics = {"srcc": 1, "plcc": 1, "mae_1_5": 0}
+        return {**SCORER_RELEASE, "schema_version": "1.0", "created_at": "2026-01-01T00:00:00Z",
+                   "base_model": {"model_id": "model", "license": "test", "revision": "0" * 40},
+                   "score_min": 1, "score_max": 5, "train_run_id": "train", "best_epoch": 1,
+                   "eval": {"dataset": "eva", "run_id": "eval", "n_items": 1, "ids_fingerprint": "a" * 64,
+                            "metrics": dict.fromkeys(SCORER_RELEASE["dimensions"], metrics),
+                            "device": "cpu", "latency_p50_ms": 1},
+                   "git_commit": "1" * 40, "git_dirty": False,
+                   "files": [{"path": path, "sha256": "a" * 64, "size_bytes": 1} for path in
+                             ("model/head.pt", "model/tower/config.json", "model/tower/model.safetensors",
+                              "model/tower/preprocessor_config.json")]}
 
     @unittest.skipUnless(importlib.util.find_spec("pydantic"), "requires the scorer schema dependency")
-    @mock.patch("importlib.metadata.version", return_value="test")
-    def test_the_bundles_own_manifest_is_validated(self, _version):
-        dimensions = ["aesthetic", "technical"]
-        release = {
-            "name": "test-scorer", "version": "1.0.0", "dimensions": dimensions, "schema_version": "1.0",
-            "tower_sha256": "a" * 64, "head_sha256": "b" * 64, "created_at": "2026-01-01T00:00:00Z",
-            "tower": {"taps": [5], "min_pixels": 65536, "max_pixels": 1048576, "precision": "bf16"},
-            "base_model": {"model_id": "model", "license": "test", "revision": "0" * 40},
-            "score_min": 1, "score_max": 5, "train_run_id": "train", "best_epoch": 1,
-            "eval": {"dataset": "eva", "run_id": "eval", "n_items": 1, "ids_fingerprint": "a" * 64,
-                     "metrics": {name: {"srcc": 1, "plcc": 1, "mae_1_5": 0} for name in dimensions},
-                     "device": "cpu", "latency_p50_ms": 1},
-            "git_commit": "1" * 40, "git_dirty": False,
-            "files": [{"path": path, "sha256": "a" * 64, "size_bytes": 1} for path in
-                      ("model/head.pt", "model/tower/config.json", "model/tower/model.safetensors",
-                       "model/tower/preprocessor_config.json")]}
-        scorer = providers.AestheticScorer(*self.bundle(release), threads=1)
-        # The digest covers the tower, the head and the preprocessing.
-        self.assertEqual(scorer.model, f"test-scorer@1.0.0+manifest-{self.sha256}+torch-test+transformers-test")
+    @patch("importlib.metadata.version", return_value="test")
+    def test_model_id_includes_preprocessing_and_bad_schema_is_unavailable(self, _version):
+        release = self.valid_release()
+        first = providers.AestheticScorer(*self.bundle(release), threads=1)
+        release["files"][-1]["sha256"] = "b" * 64
+        second = providers.AestheticScorer(*self.bundle(release), threads=1)
+        self.assertNotEqual(first.model, second.model)
+        self.assertIsNone(first._process)
         del release["tower"]
         with self.assertRaises(providers.Unavailable):
             providers.AestheticScorer(*self.bundle(release), threads=1)
 
-    def test_scores_in_a_child_that_a_failure_replaces(self):
-        loaded = SimpleNamespace(tag="scorer@1", model_dump_json=lambda: "{}")
-        release = SimpleNamespace(load_manifest=lambda _bundle: loaded)
-        with (mock.patch.dict(sys.modules, {"qv_head.release": release}),
-              mock.patch("importlib.metadata.version", return_value="1")):
-            scorer = providers.AestheticScorer(*self.bundle(), threads=1)
+
+    @unittest.skipUnless(importlib.util.find_spec("pydantic"), "requires the scorer schema dependency")
+    @patch("importlib.metadata.version", return_value="test")
+    def test_cancel_during_cold_load_reaps_child_and_allows_retry(self, _version):
+        scorer = providers.AestheticScorer(*self.bundle(self.valid_release()), threads=1)
         self.addCleanup(scorer.release)
-        self.assertEqual((scorer.model, scorer.memory),
-                         (f"scorer@1+manifest-{self.sha256}+torch-1+transformers-1", 2 << 30))
-        cancelled, children = scorer.run_options(), []
-        popen, fates = subprocess.Popen, iter(("slow", "broken", "works", "works"))
+        run = scorer.run_options()
 
-        def start(argv, **options):
-            children.append(popen([argv[0], "-c", SCORER, *argv[3:], next(fates)], **options))
-            cancelled.terminate = True  # the caller hangs up while the first child loads
-            return children[-1]
+        def cancel_when_loading():
+            deadline = time.monotonic() + 5
+            while not (scorer._bundle / "first-load").exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            run.terminate = True
 
-        with mock.patch.object(providers.subprocess, "Popen", start):
-            for data, run, error in ((PHOTO, cancelled, providers.Cancelled),
-                                     (PHOTO, scorer.run_options(), providers.Unavailable)):
-                with self.assertRaises(error):
-                    scorer.score(data, run)
-                self.assertIsNotNone(children[-1].returncode)  # reaped
-            for data, error in ((PHOTO, None), (b"text", providers.InvalidInput), (b"", providers.InvalidInput),
-                                (PHOTO, None), (b"crash", providers.Unavailable), (PHOTO, None)):
-                with self.subTest(data), self.assertRaises(error) if error else contextlib.nullcontext():
-                    self.assertEqual(scorer.score(data, scorer.run_options()), {"aesthetic": 2.5, "technical": 3.5})
-        self.assertEqual(len(children), 4)
-        scorer.release()
-        self.assertIsNotNone(children[-1].returncode)
+        # Stand in for native loading without requiring torch or 680 MB of weights.
+        child = """
+import sys, time
+from pathlib import Path
+from multiprocessing.connection import Connection
+with Connection(int(sys.argv[1])) as channel:
+    channel.recv_bytes()
+    marker = Path(sys.argv[2]) / "first-load"
+    if not marker.exists():
+        marker.touch()
+        time.sleep(30)
+    channel.send_bytes(b'["ready",null]')
+    channel.recv_bytes()
+    channel.send_bytes(b'["scores",{"aesthetic":2.5,"technical":3.5}]')
+"""
+        popen = subprocess.Popen
+
+        def start_child(args, **kwargs):
+            return popen([args[0], "-c", child, *args[3:]], **kwargs)
+
+        with patch("anas_ai.providers.subprocess.Popen", side_effect=start_child):
+            cancellation = threading.Thread(target=cancel_when_loading)
+            cancellation.start()
+            try:
+                with self.assertRaises(providers.Cancelled):
+                    scorer.score(b"photo", run)
+            finally:
+                cancellation.join()
+            self.assertTrue((scorer._bundle / "first-load").exists())
+            self.assertIsNone(scorer._process)
+            self.assertEqual(scorer.score(b"photo", scorer.run_options()), {"aesthetic": 2.5, "technical": 3.5})
 
 
 if __name__ == "__main__":

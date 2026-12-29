@@ -14,7 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from tests.test_companion_mcp import ASSISTANT, execute
+from tests.assistant_scripts import ASSISTANT, execute
 
 JOB, SECOND, THIRD = "a1b2c3d4e5f6", "1a2b3c4d5e6f", "0123456789ab"
 PAST, FUTURE = "2020-01-01T00:00:00+00:00", "2999-01-01T00:00:00+00:00"
