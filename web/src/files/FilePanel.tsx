@@ -294,6 +294,7 @@ export function FilePanel({
     reload();
   }
   if (moved || requested) {
+    setUploadMenuOpen(false);
     setQuery("");
     if (moved || !viewingID) {
       setSelectedItemID("");
@@ -307,13 +308,14 @@ export function FilePanel({
     if (intent) intentHandled(intent);
   }, [intent]);
   useEffect(() => {
-    if (!pendingDelete && !renaming && !viewMenuOpen && !uploadMenuOpen) return;
+    if (!pendingDelete && !renaming && !viewMenuOpen) return;
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || activity) return;
+      // The portaled upload menu owns its first Escape, even while the
+      // local View menu or a form is still open behind it.
+      if (event.key !== "Escape" || event.defaultPrevented || uploadMenuOpen || activity) return;
       setPendingDelete(undefined);
       setRenaming(undefined);
       setViewMenuOpen(false);
-      setUploadMenuOpen(false);
     };
     window.addEventListener("keydown", closeOnEscape);
     return () => window.removeEventListener("keydown", closeOnEscape);
@@ -398,6 +400,7 @@ export function FilePanel({
     setError(dropReadError),
   );
   const windowActive = useWindowActive();
+  if (uploadMenuOpen && (!windowShown || !windowActive || !uploadTarget)) setUploadMenuOpen(false);
   const dropReview =
     dropped.drop?.kind === "review" &&
     !contextMenu &&
@@ -1298,6 +1301,7 @@ export function FilePanel({
             pickerRef={pickerRef}
             enabled={Boolean(uploadTarget)}
             menuOpen={Boolean(uploadTarget) && uploadMenuOpen}
+            returnFocus={windowShown && windowActive}
             onMenuOpen={setUploadMenuOpen}
             onBeforePick={dropped.reset}
             onUpload={upload}
