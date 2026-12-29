@@ -76,7 +76,13 @@ export const listPlaylists = async (signal?: AbortSignal) =>
   (await receipt(client.GET("/api/v1/music/playlists", { signal }), 200, validateMusicPlaylists)).items;
 export const createPlaylist = (name: string, trackIds: string[] = [], signal?: AbortSignal) =>
   receipt(client.POST("/api/v1/music/playlists", { body: { name, trackIds }, signal }), 201, validateMusicPlaylist);
-export const updatePlaylist = (listId: string, change: { name?: string; trackIds?: string[] }, signal?: AbortSignal) =>
+// An order is the whole list: it names the updatedAt of the playlist it was
+// made from, and the NAS refuses it when the playlist has changed since.
+export const updatePlaylist = (
+  listId: string,
+  change: { name: string } | { trackIds: string[]; updatedAt: string },
+  signal?: AbortSignal,
+) =>
   receipt(
     client.PATCH("/api/v1/music/playlists/{playlistId}", { ...playlist(listId), body: change, signal }),
     200,

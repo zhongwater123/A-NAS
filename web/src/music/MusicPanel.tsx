@@ -224,12 +224,13 @@ function projectPlaylist(list: Playlist, change: PlaylistMutation): Playlist | n
   }
 }
 
-async function writePlaylist(id: string, change: PlaylistMutation, signal: AbortSignal): Promise<Playlist | null> {
+async function writePlaylist(list: Playlist, change: PlaylistMutation, signal: AbortSignal): Promise<Playlist | null> {
+  const { id } = list;
   switch (change.kind) {
     case "append":
       return addToPlaylist(id, change.trackIds, signal);
     case "replace":
-      return updatePlaylist(id, { trackIds: change.trackIds }, signal);
+      return updatePlaylist(id, { trackIds: change.trackIds, updatedAt: list.updatedAt }, signal);
     case "rename":
       return updatePlaylist(id, { name: change.name }, signal);
     case "delete":
@@ -872,7 +873,7 @@ function MemberMusicPanel({ userId, onOpenFiles }: Props) {
       const optimistic = change.kind === "replace";
       if (optimistic) replacePlaylist(id, expected);
       try {
-        const saved = await writePlaylist(id, change, signal);
+        const saved = await writePlaylist(list, change, signal);
         if (!current()) return;
         if (!confirmsPlaylistWrite(saved, list, expected, change)) throw new APIError(200, "malformed_response");
         settlePlaylist(id, edit, saved);

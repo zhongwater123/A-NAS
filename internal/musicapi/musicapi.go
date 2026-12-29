@@ -332,6 +332,8 @@ func (h *API) writeError(w http.ResponseWriter, r *http.Request, err error) {
 		httpjson.WriteError(w, http.StatusNotFound, "not_found", "music resource was not found")
 	case errors.Is(err, music.ErrInvalid):
 		httpjson.WriteError(w, http.StatusUnprocessableEntity, "validation_failed", "music request is invalid")
+	case errors.Is(err, music.ErrPlaylistChanged):
+		httpjson.WriteError(w, http.StatusConflict, "playlist_changed", "the playlist has changed since it was read")
 	case errors.Is(err, music.ErrUndecodable):
 		httpjson.WriteError(w, http.StatusUnprocessableEntity, "undecodable", "the music file cannot be decoded")
 	case errors.Is(err, music.ErrDecoderUnavailable):
