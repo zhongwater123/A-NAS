@@ -171,21 +171,27 @@ func (g *Gate) check(need uint64, running, member bool) (bool, string) {
 // a search nobody asked for yet, whose models take need, with leave bytes
 // still free afterwards: memory alone decides. Someone using the library, or
 // the device being busy, is no reason to let that search wait for the models.
-// It leaves what the gate last answered background work, and its log, alone.
+// A Worker that runs has them, as it loads the text encoder when it starts,
+// and holds far less than need, its peak: only leave is asked for then. It
+// leaves what the gate last answered background work, and its log, alone.
 func (g *Gate) HasRoom(need, leave uint64) bool {
 	if g.available == nil {
 		return true
 	}
+	if g.held() > 0 {
+		need = 0
+	}
 	free, err := g.available()
-	return err != nil || free >= leave+g.toLoad(need)
+	return err != nil || free >= leave+need
 }
 
-// toLoad is what the AI Worker does not hold yet of need.
-func (g *Gate) toLoad(need uint64) uint64 {
+// held is the memory the AI Worker holds: 0 while it is not running, or when
+// that is not known.
+func (g *Gate) held() uint64 {
 	if g.workerMemory == nil {
-		return need
+		return 0
 	}
-	return need - min(need, g.workerMemory())
+	return g.workerMemory()
 }
 
 // cannotLoad reports whether loading what the AI Worker does not hold yet of
@@ -195,7 +201,7 @@ func (g *Gate) toLoad(need uint64) uint64 {
 // (docs/architecture/photo-objects.md#资源策略), so the estimate errs towards
 // waiting.
 func (g *Gate) cannotLoad(free, need uint64) bool {
-	load := g.toLoad(need)
+	load := need - min(need, g.held())
 	waiting := free < MemoryReserve+load
 	g.mu.Lock()
 	defer g.mu.Unlock()

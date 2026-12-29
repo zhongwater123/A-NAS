@@ -51,6 +51,29 @@ func (about cardAbout) document(n int) videocutcompute.SearchDocument {
 	return doc
 }
 
+// searchableVideos are those of videos still there and still the same, by
+// asset. One recorded before object identities were kept (no ObjectID) is
+// checked for availability alone, as grantAvailable does.
+func (s *Store) searchableVideos(ctx context.Context, grantID string, videos []videoHead) (map[string]photoGrantedAsset, error) {
+	recorded := make(map[string]string, len(videos))
+	ids := make([]string, 0, len(videos))
+	for _, v := range videos {
+		recorded[v.AssetID] = v.ObjectID
+		ids = append(ids, v.AssetID)
+	}
+	assets, err := s.lookupAssets(ctx, grantID, ids)
+	if err != nil {
+		return nil, err
+	}
+	found := map[string]photoGrantedAsset{}
+	for _, a := range assets {
+		if object := recorded[a.AssetID]; searchableAsset(a) && (object == "" || object == a.ObjectID) {
+			found[a.AssetID] = a
+		}
+	}
+	return found, nil
+}
+
 // retrieve is shared by both interactive text searches. Generation and
 // shuffle have separate, batch picture queries and no query-level gate.
 func (s *Store) retrieve(ctx context.Context, grant, query string, input domain.VenusSearchInput, videos []videoHead) ([]rankedBeat, error) {
@@ -74,24 +97,25 @@ func (s *Store) retrieve(ctx context.Context, grant, query string, input domain.
 
 	// A text hit need not appear in the library's top 200 windows. Check
 	// current visibility and object identity before sending any descriptions.
-	visible, err := s.visibleAssets(ctx, grant, videos)
+	shown, err := s.searchableVideos(ctx, grant, videos)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 		return nil, localRetrievalError(err)
 	}
-	// A video recorded before object identities were kept (no ObjectID) is
-	// checked for availability alone, as grantAvailable does. A visible video
-	// without windows still has its beats searched by their words.
-	shown := map[string]bool{}
+	// A video shown without windows still has its beats searched by their
+	// words.
 	spans := windowSpans{}
 	for _, v := range videos {
-		asset, ok := visible[v.AssetID]
-		if !ok || input.DistinctFrom != "" && !sameSourceDuration(asset.Duration, v.Duration) {
+		asset, ok := shown[v.AssetID]
+		if !ok {
 			continue
 		}
-		shown[v.AssetID] = true
+		if input.DistinctFrom != "" && !sameSourceDuration(asset.Duration, v.Duration) {
+			delete(shown, v.AssetID)
+			continue
+		}
 		// Windows still being made, or failed, give no visual score.
 		if allDone(asset.Windows) {
 			spans.add(v)
@@ -105,10 +129,11 @@ func (s *Store) retrieve(ctx context.Context, grant, query string, input domain.
 		return nil, nil
 	}
 	input.In.Cards = s.describeFootage(ctx, grant, input.In, videos, func(v videoHead) bool {
-		return shown[v.AssetID] && allDone(visible[v.AssetID].Descriptions)
+		a, ok := shown[v.AssetID]
+		return ok && allDone(a.Descriptions)
 	})
 	beats := domain.SearchFootage(input, windows)
-	beats = slices.DeleteFunc(beats, func(b domain.SearchBeat) bool { return !shown[b.Video] })
+	beats = slices.DeleteFunc(beats, func(b domain.SearchBeat) bool { _, ok := shown[b.Video]; return !ok })
 	if len(beats) == 0 {
 		return nil, nil
 	}
@@ -142,29 +167,6 @@ func (s *Store) retrieve(ctx context.Context, grant, query string, input domain.
 		out = append(out, rankedBeat{beat, m.Score})
 	}
 	return out, nil
-}
-
-// visibleAssets are those of videos the grant still shows, with the content
-// they were analysed from, by asset; a video recorded before contents were
-// kept is checked for being there alone.
-func (s *Store) visibleAssets(ctx context.Context, grant string, videos []videoHead) (map[string]photoGrantedAsset, error) {
-	ids := make([]string, 0, len(videos))
-	objects := make(map[string]string, len(videos))
-	for _, v := range videos {
-		ids = append(ids, v.AssetID)
-		objects[v.AssetID] = v.ObjectID
-	}
-	assets, err := s.lookupAssets(ctx, grant, ids)
-	if err != nil {
-		return nil, err
-	}
-	visible := make(map[string]photoGrantedAsset, len(assets))
-	for _, asset := range assets {
-		if object := objects[asset.AssetID]; searchableAsset(asset) && (object == "" || object == asset.ObjectID) {
-			visible[asset.AssetID] = asset
-		}
-	}
-	return visible, nil
 }
 
 // windowSpans are the spans of videos' windows, in seconds, by video and

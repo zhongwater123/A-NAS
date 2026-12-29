@@ -57,6 +57,11 @@ def description_vectors(texts, encode):
     return rows
 
 
+def document_fields(row):
+    """What is compared of a requested document: its scene, summary and what."""
+    return row["scene"], row["summary"], row["what"]
+
+
 def document_text(fields):
     """The text a document's vector is of: its scene, summary and what."""
     return "。".join(fields)
@@ -185,7 +190,7 @@ def retrieve(request, _arrays):
     # Those described are searched among themselves: how they pass and rank is fitted, and others do not move it.
     described = [i for i, r in enumerate(rows) if not r.get("undescribed")]
     if described:
-        documents = tuple((rows[i]["scene"], rows[i]["summary"], rows[i]["what"]) for i in described)
+        documents = tuple(document_fields(rows[i]) for i in described)
         found = index(documents, *providers()).search(request["query"], peak, [rows[i].get("visual") for i in described])
         matches = [{**match, "index": described[match["index"]]} for match in found] + matches
         matches.sort(key=lambda match: -match["score"])  # stable: a tie stays the described one's
@@ -195,5 +200,5 @@ def retrieve(request, _arrays):
 def prepare(request, _arrays):
     """Loads the model and the dictionary ahead of a search, and the vectors of the documents it will be among."""
     encode, _ = providers()
-    description_vectors([document_text((r["scene"], r["summary"], r["what"])) for r in request["documents"]], encode)
+    description_vectors([document_text(document_fields(r)) for r in request["documents"]], encode)
     return {}

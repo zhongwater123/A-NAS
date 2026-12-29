@@ -215,7 +215,7 @@ func (s *Store) makeTagsOnce(ctx context.Context, owner, id string) (string, err
 // often it asked the photo library.
 func (s *Store) searchVenusTags(ctx context.Context, grant string, read *venusRead) (venusTagsKept, int, error) {
 	kept := venusTagsKept{Tags: map[string][]domain.VenusTagHit{}}
-	visible, err := s.visibleAssets(ctx, grant, read.videos)
+	visible, err := s.searchableVideos(ctx, grant, read.videos)
 	if err != nil {
 		return kept, 0, fmt.Errorf("looking the videos up: %w", err)
 	}
@@ -373,7 +373,7 @@ func (s *Store) venusFootage(ctx context.Context, kept keptTimeline) (*domain.Ve
 	if err != nil || read == nil {
 		return nil, nil, err
 	}
-	visible, err := s.visibleAssets(ctx, project.row.GrantID, read.videos)
+	visible, err := s.searchableVideos(ctx, project.row.GrantID, read.videos)
 	if err != nil {
 		if assetGone(err) || photosapi.GrantErrorCode(err) == photosapi.GrantNotFound {
 			return nil, nil, nil

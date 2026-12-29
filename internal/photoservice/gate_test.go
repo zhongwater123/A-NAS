@@ -441,7 +441,9 @@ func TestAMembersWorkIsNotHeldBackByUseOfTheLibrary(t *testing.T) {
 // A search nobody asked for yet loads its models whoever uses the library and
 // however busy the device is, but only while memory to leave stays free.
 func TestTheSearchsModelsAreLoadedAheadIntoMemoryToSpare(t *testing.T) {
-	const need, leave = 1536 << 20, 512 << 20
+	// ready is what a Worker with the text encoder loaded held on the demo
+	// machine (2026-12-29), less than half of its peak.
+	const need, leave, ready = 1536 << 20, 512 << 20, 663 << 20
 	var free, held uint64
 	gate := NewGate(time.Hour, nil)
 	gate.pressure = func(string) (float64, error) { return 100, nil }
@@ -454,8 +456,8 @@ func TestTheSearchsModelsAreLoadedAheadIntoMemoryToSpare(t *testing.T) {
 	}{
 		{"room for the models", leave + need, 0, true},
 		{"no room for all of them", leave + need - 1, 0, false},
-		{"loaded, enough left", leave, need, true},
-		{"loaded, memory short", leave - 1, need, false},
+		{"loaded, enough left", leave, ready, true},
+		{"loaded, memory short", leave - 1, ready, false},
 	} {
 		free, held = c.free, c.held
 		if got := gate.HasRoom(need, leave); got != c.want {
