@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 
@@ -49,63 +50,38 @@ func (s *Store) retrieve(ctx context.Context, grant, query string, input domain.
 
 	// A text hit need not appear in the library's top 200 windows. Check
 	// current visibility and object identity before sending any descriptions.
-	ids := make([]string, 0, len(videos))
-	for _, v := range videos {
-		ids = append(ids, v.AssetID)
-	}
-	assets, err := s.lookupAssets(ctx, grant, ids)
+	visible, err := s.visibleAssets(ctx, grant, videos)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 		return nil, localRetrievalError(err)
 	}
-	visible := map[string]int{}
-	for i, a := range assets {
-		if searchableAsset(a) {
-			visible[a.AssetID] = i
-		}
-	}
 	// A video recorded before object identities were kept (no ObjectID) is
 	// checked for availability alone, as grantAvailable does. A visible video
 	// without windows still has its beats searched by their words.
 	shown := map[string]bool{}
-	spans := map[string]map[int][2]float64{}
-	input.Windows = map[string][][2]float64{}
+	spans := windowSpans{}
 	for _, v := range videos {
-		i, ok := visible[v.AssetID]
-		if !ok || (v.ObjectID != "" && assets[i].ObjectID != v.ObjectID) {
-			continue
-		}
-		if input.DistinctFrom != "" && !sameSourceDuration(assets[i].Duration, v.Duration) {
+		asset, ok := visible[v.AssetID]
+		if !ok || input.DistinctFrom != "" && !sameSourceDuration(asset.Duration, v.Duration) {
 			continue
 		}
 		shown[v.AssetID] = true
 		// Windows still being made, or failed, give no visual score.
-		if !allDone(assets[i].Windows) {
-			continue
-		}
-		spans[v.AssetID] = map[int][2]float64{}
-		for _, w := range v.Windows {
-			span := [2]float64{float64(w.StartMs) / 1000, float64(w.EndMs) / 1000}
-			spans[v.AssetID][w.Index] = span
-			input.Windows[v.AssetID] = append(input.Windows[v.AssetID], span)
+		if allDone(asset.Windows) {
+			spans.add(v)
 		}
 	}
-	var windows []domain.VenusWindowHit
-	request := videocutcompute.RetrievalRequest{Query: query, Peak: math.Inf(-1)}
-	for _, h := range hits[0] {
-		if span, ok := spans[h.AssetID][h.Window]; ok && !math.IsNaN(h.Score) && !math.IsInf(h.Score, 0) {
-			request.Peak = max(request.Peak, h.Score)
-			windows = append(windows, domain.VenusWindowHit{Video: h.AssetID, Start: span[0], End: span[1], Score: h.Score})
-		}
-	}
+	input.Windows = spans.all()
+	windows, peak := spans.read(hits[0])
+	request := videocutcompute.RetrievalRequest{Query: query, Peak: peak}
 	if len(windows) == 0 {
 		// No usable window remains to supply the required visual peak.
 		return nil, nil
 	}
 	input.In.Cards = s.describeFootage(ctx, grant, input.In, videos, func(v videoHead) bool {
-		return shown[v.AssetID] && allDone(assets[visible[v.AssetID]].Descriptions)
+		return shown[v.AssetID] && allDone(visible[v.AssetID].Descriptions)
 	})
 	beats := domain.SearchFootage(input, windows)
 	beats = slices.DeleteFunc(beats, func(b domain.SearchBeat) bool { return !shown[b.Video] })
@@ -155,4 +131,63 @@ func (s *Store) retrieve(ctx context.Context, grant, query string, input domain.
 		out = append(out, rankedBeat{beat, m.Score})
 	}
 	return out, nil
+}
+
+// visibleAssets are those of videos the grant still shows, with the content
+// they were analysed from, by asset; a video recorded before contents were
+// kept is checked for being there alone.
+func (s *Store) visibleAssets(ctx context.Context, grant string, videos []videoHead) (map[string]photoGrantedAsset, error) {
+	ids := make([]string, 0, len(videos))
+	objects := make(map[string]string, len(videos))
+	for _, v := range videos {
+		ids = append(ids, v.AssetID)
+		objects[v.AssetID] = v.ObjectID
+	}
+	assets, err := s.lookupAssets(ctx, grant, ids)
+	if err != nil {
+		return nil, err
+	}
+	visible := make(map[string]photoGrantedAsset, len(assets))
+	for _, asset := range assets {
+		if object := objects[asset.AssetID]; searchableAsset(asset) && (object == "" || object == asset.ObjectID) {
+			visible[asset.AssetID] = asset
+		}
+	}
+	return visible, nil
+}
+
+// windowSpans are the spans of videos' windows, in seconds, by video and
+// index: what the windows a search names are read by.
+type windowSpans map[string]map[int][2]float64
+
+func (spans windowSpans) add(video videoHead) {
+	of := make(map[int][2]float64, len(video.Windows))
+	for _, w := range video.Windows {
+		of[w.Index] = [2]float64{float64(w.StartMs) / 1000, float64(w.EndMs) / 1000}
+	}
+	spans[video.AssetID] = of
+}
+
+// all are each video's spans, in the order of its windows.
+func (spans windowSpans) all() map[string][][2]float64 {
+	out := make(map[string][][2]float64, len(spans))
+	for video, of := range spans {
+		for _, index := range slices.Sorted(maps.Keys(of)) {
+			out[video] = append(out[video], of[index])
+		}
+	}
+	return out
+}
+
+// read is what a search found among the videos' windows, and the best score
+// of it; minus infinity for nothing.
+func (spans windowSpans) read(hits []photoWindowMatch) (windows []domain.VenusWindowHit, peak float64) {
+	peak = math.Inf(-1)
+	for _, h := range hits {
+		if span, ok := spans[h.AssetID][h.Window]; ok && !math.IsNaN(h.Score) && !math.IsInf(h.Score, 0) {
+			peak = max(peak, h.Score)
+			windows = append(windows, domain.VenusWindowHit{Video: h.AssetID, Start: span[0], End: span[1], Score: h.Score})
+		}
+	}
+	return windows, peak
 }

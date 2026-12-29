@@ -185,3 +185,14 @@ func (s *Store) NextProxy(ctx context.Context) (string, string, error) {
 	}
 	return proxy.ProjectID, proxy.AssetID, err
 }
+
+// SetVenusTagsTimes makes the tags' waits last search and rest until the test
+// ends.
+func SetVenusTagsTimes(t *testing.T, search, rest time.Duration) {
+	wasSearch, wasRest := venusTagsSearchWait, venusTagsRest
+	venusTagsSearchWait, venusTagsRest = search, rest
+	t.Cleanup(func() { venusTagsSearchWait, venusTagsRest = wasSearch, wasRest })
+}
+
+// ForgetMeans forgets the vectors kept in memory, as a restart does.
+func (s *Store) ForgetMeans() { s.means.Purge() }

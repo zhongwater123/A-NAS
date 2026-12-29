@@ -36,12 +36,17 @@ type Markers interface {
 // (photosapi.Grants).
 type WindowSearch interface {
 	SearchWindows(ctx context.Context, grantID string, texts []string, k int) ([][]photos.WindowMatch, error)
+	// SearchWindowsIn is SearchWindows among the videos assetIDs alone.
+	SearchWindowsIn(ctx context.Context, grantID string, texts []string, k int, assetIDs []string) ([][]photos.WindowMatch, error)
 }
 
 // Compute is what the steps ask of the compute Worker
 // (ai/anas_videocut/worker.py); videocutcompute.Client provides it.
 type Compute interface {
 	Retrieve(context.Context, videocutcompute.RetrievalRequest) ([]videocutcompute.SearchMatch, error)
+	// PassingPeaks says which searches, each by the score of the window most
+	// like it, are found by pictures alone.
+	PassingPeaks(ctx context.Context, peaks []float64) ([]bool, error)
 	// Catalog lists the cards that may go into the film, in the order
 	// given.
 	Catalog(ctx context.Context, request videocutcompute.CatalogRequest) ([]string, error)
@@ -115,6 +120,7 @@ func searchableAsset(a photos.GrantedAsset) bool {
 // optional ports allow older services and test doubles to omit measurements.
 type (
 	photoGrantedAsset      = photos.GrantedAsset
+	photoWindowMatch       = photos.WindowMatch
 	photoAnalysisMetrics   = photos.MontageAnalysisMetrics
 	photoDescriptionWindow = photos.DescriptionWindow
 	photoFileKey           = photos.FileKey

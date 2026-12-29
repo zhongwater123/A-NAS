@@ -58,6 +58,11 @@ func (s *assistantSearch) SearchWindows(ctx context.Context, _ string, texts []s
 	return out, nil
 }
 
+// SearchWindowsIn finds nothing: the tags' search is venustags_test.go's.
+func (*assistantSearch) SearchWindowsIn(_ context.Context, _ string, texts []string, _ int, _ []string) ([][]photos.WindowMatch, error) {
+	return make([][]photos.WindowMatch, len(texts)), nil
+}
+
 // hot is every window of the library's videos (five of 2 s each, jobs_test)
 // at 0.3, those of number hot at 0.9.
 func hot(assets []string, hot int) []photos.WindowMatch {

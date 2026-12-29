@@ -118,6 +118,22 @@ func (c Client) Likeness(ctx context.Context, a, b []float32, dimensions int) (f
 	return answer.Likeness, waitedError(err)
 }
 
+// PassingPeaks says which searches pass by their pictures alone, each named
+// by the score of the window most like it: the bound Retrieve holds a query
+// to whose footage no one has described, which only the Worker knows.
+func (c Client) PassingPeaks(ctx context.Context, peaks []float64) ([]bool, error) {
+	var answer struct {
+		Passes []bool `json:"passes"`
+	}
+	if err := jobComputeError(c.Call(ctx, "picture_gate", map[string]any{"peaks": peaks}, nil, &answer)); err != nil {
+		return nil, err
+	}
+	if len(answer.Passes) != len(peaks) {
+		return nil, fmt.Errorf("%w: %d answers for %d searches", ErrWorkerRefused, len(answer.Passes), len(peaks))
+	}
+	return answer.Passes, nil
+}
+
 // maxMatches is the most documents the Worker lists: 20 a route, three
 // routes for those described and one for the others.
 const maxMatches = 80

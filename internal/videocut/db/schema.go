@@ -954,5 +954,21 @@ DELETE FROM steps WHERE name = 'shots' AND job_id IN (SELECT id FROM jobs WHERE 
 ALTER TABLE venus_projects DROP COLUMN few_good_pictures;
 ALTER TABLE venus_projects DROP COLUMN shortened;
 `},
+		// The suggested tags of a work's footage (docs/specs/
+		// venus-candidate-tags.md): which beats show what each tag is of, as
+		// the photo library's search found them, and the videos it could not
+		// search then. The key is of the catalog and the words they were
+		// made from; another makes them again. They go with the project.
+		// Going back forgets them.
+		{Up: `
+CREATE TABLE venus_tags (
+    project_id TEXT PRIMARY KEY REFERENCES venus_projects(id) ON DELETE CASCADE,
+    key TEXT NOT NULL,
+    tags_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+`, Down: `
+DROP TABLE venus_tags;
+`},
 	},
 }

@@ -23,13 +23,21 @@ type GrantSearch struct {
 // text; photosapi.Grants has it.
 type PhotoSearch interface {
 	SearchWindows(ctx context.Context, grantID string, texts []string, k int) ([][]photos.WindowMatch, error)
+	SearchWindowsIn(ctx context.Context, grantID string, texts []string, k int, assetIDs []string) ([][]photos.WindowMatch, error)
 }
 
 // SearchWindows asks the photo library and says its refusals as the
 // VideoCut's errors.
-
 func (g GrantSearch) SearchWindows(ctx context.Context, grantID string, texts []string, k int) ([][]photos.WindowMatch, error) {
-	matches, err := g.Grants.SearchWindows(ctx, grantID, texts, k)
+	return searched(g.Grants.SearchWindows(ctx, grantID, texts, k))
+}
+
+// SearchWindowsIn is SearchWindows among the videos assetIDs alone.
+func (g GrantSearch) SearchWindowsIn(ctx context.Context, grantID string, texts []string, k int, assetIDs []string) ([][]photos.WindowMatch, error) {
+	return searched(g.Grants.SearchWindowsIn(ctx, grantID, texts, k, assetIDs))
+}
+
+func searched(matches [][]photos.WindowMatch, err error) ([][]photos.WindowMatch, error) {
 	if err == nil {
 		return matches, nil
 	}

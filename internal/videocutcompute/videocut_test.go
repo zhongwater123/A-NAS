@@ -253,6 +253,30 @@ retrieval.providers = lambda: (lambda texts: np.array([[1, 0] if "鲸鱼" in t e
 	}
 }
 
+// The bound of a search by pictures is the Worker's;
+// ai/tests/test_videocut_retrieval.py reads the same sample.
+func TestPassingPeaksAcrossWorker(t *testing.T) {
+	raw, err := os.ReadFile("../../ai/tests/picture-gate.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sample struct {
+		Peaks  []float64
+		Passes []bool
+	}
+	if err := json.Unmarshal(raw, &sample); err != nil {
+		t.Fatal(err)
+	}
+	client := startWorker(t, "")
+	passes, err := client.PassingPeaks(t.Context(), sample.Peaks)
+	if err != nil || !slices.Equal(passes, sample.Passes) {
+		t.Fatalf("PassingPeaks() = %v, %v; want %v", passes, err, sample.Passes)
+	}
+	if passes, err := client.PassingPeaks(t.Context(), []float64{}); err != nil || len(passes) != 0 {
+		t.Fatalf("no searches: %v, %v", passes, err)
+	}
+}
+
 // Word scores for a document without words, or none for one with, are not an
 // answer.
 func TestRetrieveRejectsWordScoresThatDoNotFitTheDocument(t *testing.T) {

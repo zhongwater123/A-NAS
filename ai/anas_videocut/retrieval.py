@@ -168,6 +168,12 @@ def by_picture(peak, rows):
     return [{**match, "text": None} for match in fuse(seen)]
 
 
+def picture_gate(request, _arrays):
+    """Which queries pass by their pictures alone, one peak each: by_picture's bound without its documents, for a caller
+    that ranks every beat itself."""
+    return {"passes": [float(peak) >= PEAK for peak in request["peaks"]]}
+
+
 def retrieve(request, _arrays):
     rows, peak = request["documents"], request["peak"]
     matches = by_picture(peak, rows)

@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"maps"
 
 	"github.com/zhongwater123/A-NAS/internal/videocut/domain"
 )
@@ -16,24 +17,18 @@ import (
 // mean. A video gone from the library, or analysed again since the job
 // read it, is left out; the library not answering leaves the rest out.
 func (s *Store) venusMeans(ctx context.Context, run *jobRun, in domain.VenusFillInput, into map[string][]float32) error {
-	byVideo := map[string][]domain.VenusBeat{}
-	for _, beat := range domain.VenusBeats(in) {
-		byVideo[beat.Video] = append(byVideo[beat.Video], beat)
+	videos := make([]videoHead, len(run.analysis.Videos))
+	for i, video := range run.analysis.Videos {
+		videos[i] = video.videoHead
 	}
-	for _, video := range run.analysis.Videos {
-		beats := byVideo[video.AssetID]
-		if len(beats) == 0 {
-			continue
-		}
-		err := s.venusVideoMeans(ctx, run.grantID, video.videoHead, beats, into)
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if err != nil && !assetGone(err) {
-			s.logger.WarnContext(ctx, "a Venus film's candidates go without window vectors", "job", run.id, "project", run.venusProjectID, "error", err)
-			return nil
-		}
+	means, err := s.venusBeatMeans(ctx, run.id, run.grantID, in, videos)
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
+	if err != nil {
+		s.logger.WarnContext(ctx, "a Venus film's candidates go without window vectors", "job", run.id, "project", run.venusProjectID, "error", err)
+	}
+	maps.Copy(into, means)
 	return nil
 }
 

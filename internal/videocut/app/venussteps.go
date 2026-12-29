@@ -31,7 +31,9 @@ func (s *Store) venusSteps() []step {
 			finished: s.recordVenusAnalysisSummary},
 		{name: "catalog", key: func(_ context.Context, run *jobRun) (string, error) {
 			return digest(run.keys["analysis"], catalogVersion, venusCatalogVersion), nil
-		}, do: s.venusCatalog, load: func(run *jobRun, b []byte) error { return json.Unmarshal(b, &run.catalog) }},
+		}, do: s.venusCatalog, load: func(run *jobRun, b []byte) error { return json.Unmarshal(b, &run.catalog) },
+			// The windows are there: the tags, while the pictures are scored.
+			then: s.tagVenusJob},
 		{name: StepVenusSong, key: s.venusSongKey, do: s.venusSongStep,
 			load: func(run *jobRun, b []byte) error { return json.Unmarshal(b, &run.venusSong) }},
 		s.venusPicturesStep(),
@@ -43,6 +45,15 @@ func (s *Store) venusSteps() []step {
 			return json.Unmarshal(b, &run.venusFilm)
 		}},
 		{name: StepArrange, plan: 1, key: s.arrangeKey, do: s.arrange, load: func(*jobRun, []byte) error { return nil }},
+	}
+}
+
+// tagVenusJob makes the tags of the run's project beside the job, unless they
+// are made. A job waiting runs again every few seconds: those that failed are
+// then left to rest, and the film page asks again anyway.
+func (s *Store) tagVenusJob(run *jobRun, reused bool) {
+	if _, made, err := s.keptTags(s.base, run.venusProjectID); err == nil && !made {
+		s.tagVenus(run.owner, run.venusProjectID, !reused)
 	}
 }
 

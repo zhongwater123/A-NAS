@@ -491,6 +491,12 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 	owner.do(http.MethodPost, path+"/assistant", `{"text":"湖景","slot":2,"distinctAssets":true}`, nil, http.StatusOK)
 	bob.do(http.MethodPost, path+"/assistant", `{"text":"湖景","slot":2,"distinctAssets":true}`, nil, http.StatusNotFound)
 	owner.do(http.MethodGet, path+"/slots/9/candidates", "", nil, http.StatusNotFound)
+	// The suggested tags, and a tag's pictures; the sample has none.
+	owner.do(http.MethodGet, path+"/slots/2/candidates?tag=%E7%BE%8E%E9%A3%9F", "", nil, http.StatusOK)
+	owner.do(http.MethodGet, path+"/slots/2/candidates?tag=food", "", nil, http.StatusBadRequest)
+	owner.do(http.MethodGet, path+"/tags", "", nil, http.StatusOK)
+	bob.do(http.MethodGet, path+"/tags", "", nil, http.StatusNotFound)
+	bob.do(http.MethodGet, "/api/v1/videocut/projects/sample/tags", "", nil, http.StatusOK)
 	bob.do(http.MethodGet, path+"/slots/2/candidates", "", nil, http.StatusNotFound)
 	var stepped struct {
 		Revision     int   `json:"revision"`
@@ -914,6 +920,10 @@ func (mergeModel) Ask(ctx context.Context, prompt app.AssistantPrompt, call app.
 
 // idleCompute lets jobs be queued, and fails any that runs in this test.
 type idleCompute struct{}
+
+func (idleCompute) PassingPeaks(context.Context, []float64) ([]bool, error) {
+	return nil, errors.New("no compute worker")
+}
 
 func (idleCompute) Catalog(context.Context, videocutcompute.CatalogRequest) ([]string, error) {
 	return nil, errors.New("no job runs here")

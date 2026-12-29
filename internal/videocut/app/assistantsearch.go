@@ -132,6 +132,15 @@ func (s *Store) searchVenus(ctx context.Context, round db.AssistantRoundRow, que
 			input.Slot = *slot
 			input.Refinement = timeline.Refinement[*slot]
 		}
+		if tag, ok := domain.VenusTagOf(query); ok && distinctAssets {
+			// The cut page's search for a word that names a tag is the tag.
+			if items := s.searchTag(ctx, kept, *slot, tag); len(items) > 0 {
+				return domain.VenusSearch{Items: items}, "", nil
+			}
+			if ctx.Err() != nil {
+				return domain.VenusSearch{}, "", ctx.Err()
+			}
+		}
 		if *slot <= len(timeline.Blocked) {
 			input.Blocked = timeline.Blocked[*slot-1]
 		}

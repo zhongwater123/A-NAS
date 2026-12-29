@@ -175,15 +175,23 @@ func (s *Store) venusPicturesWanted(ctx context.Context, run *jobRun) ([]domain.
 // from, and what filling reads of the run.
 func venusPicturesOf(run *jobRun) (domain.VenusFillInput, []domain.VenusPicture) {
 	in := venusMaterial(run)
-	objects := make(map[string]string, len(run.analysis.Videos))
-	for _, video := range run.analysis.Videos {
+	videos := make([]videoHead, len(run.analysis.Videos))
+	for i, video := range run.analysis.Videos {
+		videos[i] = video.videoHead
+	}
+	return in, picturesOf(in, videos)
+}
+
+func picturesOf(in domain.VenusFillInput, videos []videoHead) []domain.VenusPicture {
+	objects := make(map[string]string, len(videos))
+	for _, video := range videos {
 		objects[video.AssetID] = video.ObjectID
 	}
 	pictures := domain.VenusPicturesOf(in)
 	for i := range pictures {
 		pictures[i].ObjectID = objects[pictures[i].Video]
 	}
-	return in, pictures
+	return pictures
 }
 
 // --- what comes next ---
@@ -356,6 +364,9 @@ func answeredFor(jobID, prompt string, pictures []domain.VenusPicture) answeredO
 type pictureMemory struct {
 	s                              *Store
 	owner, projectID, jobID, model string
+	// anyPrompt takes the answers to earlier prompts too: what a film already
+	// made was made from, rather than what one being made may be.
+	anyPrompt bool
 }
 
 // scores are the scores of pictures, by their numbers now; nil when one of
@@ -371,7 +382,7 @@ func (m pictureMemory) scores(ctx context.Context, pictures []domain.VenusPictur
 		if err := json.Unmarshal([]byte(answer), &kept); err != nil {
 			return nil, err
 		}
-		if kept.Job != m.jobID || kept.Prompt != venusScorePrompt {
+		if kept.Job != m.jobID || kept.Prompt != venusScorePrompt && !m.anyPrompt {
 			continue
 		}
 		for id, moment := range kept.Moments {
@@ -408,7 +419,7 @@ func (m pictureMemory) groups(ctx context.Context, stayed []domain.VenusPicture)
 		if err := json.Unmarshal([]byte(answer), &kept); err != nil {
 			return nil, false, err
 		}
-		if kept.Job != m.jobID || kept.Prompt != venusDedupPrompt {
+		if kept.Job != m.jobID || kept.Prompt != venusDedupPrompt && !m.anyPrompt {
 			continue
 		}
 		compared := 0
