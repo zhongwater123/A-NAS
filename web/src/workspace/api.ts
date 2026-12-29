@@ -26,6 +26,11 @@ export const readPageList = (signal?: AbortSignal) =>
 export const getPage = (pageId: string, signal?: AbortSignal) =>
   call(client.GET("/api/v1/workspace/pages/{pageId}", { ...page(pageId), signal }));
 
+// A conflict confirmation may authorize re-sending a version only after
+// reading the current detail, not a partial successful HTTP response.
+export const getPageForVersionConflict = (pageId: string) =>
+  call(client.GET("/api/v1/workspace/pages/{pageId}", { ...page(pageId), middleware: [expectedStatus(200)] }));
+
 // A visible tab already has its history in the query cache. Ask only for
 // current metadata when that history is unchanged, while still accepting a
 // full response from an older service that ignores the opt-in parameter.

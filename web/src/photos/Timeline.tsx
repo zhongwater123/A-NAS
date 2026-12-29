@@ -7,7 +7,7 @@ import { errorCodeText } from "../api/errorMessages";
 import { listTimelineMonths, type PhotoAsset, type PhotoMonth } from "./api";
 import { Empty, EmptyPlace, Loading } from "./Collections";
 import { DayHeader, type GridProps, gridInset, scrubberInset, useTileRenderer, useVideoThumbnails } from "./grid";
-import { type Entry, type MonthProgress, type MonthState, type PendingPhoto, timelineEntries } from "./layout";
+import { createTimelineProjector, type Entry, type MonthProgress, type MonthState, type PendingPhoto } from "./layout";
 import { countLabel, fullMonthLabel, messageOf, momentOf } from "./model";
 import { applyThumbnailStates, type ThumbnailStates } from "./nearbyThumbnails";
 import { PhotoScroller, useContentWidth } from "./PhotoScroller";
@@ -301,9 +301,10 @@ function TimelineLibrary(props: Props) {
       );
     return filtered;
   }, [loaded, hidden]);
+  const projectTimeline = useMemo(() => createTimelineProjector(), []);
   const entries = useMemo(
-    () => timelineEntries(months ?? [], visible, pending, width, rowHeight),
-    [months, visible, pending, width, rowHeight],
+    () => projectTimeline(months ?? [], visible, pending, width, rowHeight),
+    [projectTimeline, months, visible, pending, width, rowHeight],
   );
   // Map the virtual range to its months without changing the shared scroller
   // or relying on its keys' encoding. Rows and their containing month stay

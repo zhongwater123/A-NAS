@@ -325,6 +325,8 @@ export function PhotoScroller({
       const bottom = Math.max(y1, y2);
       const left = Math.min(x1, x2);
       const right = Math.max(x1, x2);
+      const last = entries.length - 1;
+      if (last < 0 || top >= index.starts[last] + entries[last].size) return ids;
       let position = Math.max(0, entryAt(top));
       for (; position < entries.length && index.starts[position] <= bottom; position++) {
         const entry = entries[position];
@@ -571,7 +573,7 @@ function Scrubber({
   onScroll,
 }: ScrubberProps) {
   const rail = useRef<HTMLDivElement>(null);
-  const grab = useRef<number>(undefined);
+  const grab = useRef<{ pointerId: number; offset: number }>(undefined);
   const [pointer, setPointer] = useState<number>();
   const [dragging, setDragging] = useState(false);
   const [scrolling, setScrolling] = useState(false);
@@ -622,6 +624,11 @@ function Scrubber({
   const bubbleTop = pointer !== undefined && !dragging ? pointer : thumbTop + thumb / 2;
   const bubbleMonth = pointer !== undefined && !dragging ? monthAt(toOffset(pointer - thumb / 2)) : monthAt(offset);
   const step = (delta: number) => onScroll(Math.min(range, Math.max(0, offset + delta)));
+  const endDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (grab.current?.pointerId !== event.pointerId) return;
+    grab.current = undefined;
+    setDragging(false);
+  };
   return (
     <div
       ref={rail}
@@ -652,28 +659,25 @@ function Scrubber({
       }}
       onPointerMove={(event) => {
         const y = railY(event.clientY);
-        if (dragging && grab.current !== undefined) onScroll(toOffset(y - grab.current));
-        else setPointer(y);
+        if (grab.current) {
+          if (grab.current.pointerId === event.pointerId) onScroll(toOffset(y - grab.current.offset));
+        } else setPointer(y);
       }}
       onPointerLeave={() => setPointer(undefined)}
       onPointerDown={(event) => {
-        if (event.button !== 0) return;
+        if (event.button !== 0 || grab.current) return;
         event.preventDefault();
         event.currentTarget.setPointerCapture?.(event.pointerId);
         const y = railY(event.clientY);
         // Grabbing the thumb keeps its hold; pressing the rail brings it there.
-        grab.current = y >= thumbTop && y <= thumbTop + thumb ? y - thumbTop : thumb / 2;
-        if (grab.current === thumb / 2) onScroll(toOffset(y - thumb / 2));
+        const grabOffset = y >= thumbTop && y <= thumbTop + thumb ? y - thumbTop : thumb / 2;
+        grab.current = { pointerId: event.pointerId, offset: grabOffset };
+        if (grabOffset === thumb / 2) onScroll(toOffset(y - thumb / 2));
         setDragging(true);
       }}
-      onPointerUp={() => {
-        grab.current = undefined;
-        setDragging(false);
-      }}
-      onPointerCancel={() => {
-        grab.current = undefined;
-        setDragging(false);
-      }}
+      onPointerUp={endDrag}
+      onPointerCancel={endDrag}
+      onLostPointerCapture={endDrag}
     >
       {years.map((mark) => (
         <span key={mark.year} className={styles.phScrubberYear} style={{ top: mark.y }}>

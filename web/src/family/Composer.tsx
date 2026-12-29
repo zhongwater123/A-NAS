@@ -1,5 +1,5 @@
 import { ImagePlus, Images, Mic, Square, TriangleAlert, X } from "lucide-react";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { errorText } from "../api/errorMessages";
 import { listPhotoLibraries, type PhotoAsset, uploadPhoto } from "../photos/api";
@@ -14,6 +14,7 @@ import {
   type FamilyRecordInput,
   familyError,
   getGrowth,
+  getRecord,
   requestKey,
   updateRecord,
 } from "./api";
@@ -47,7 +48,6 @@ export interface Draft {
 interface Pending {
   key: string;
   file: File;
-  preview?: string;
   progress: number;
   photo?: PhotoAsset;
   failed?: string;
@@ -55,6 +55,35 @@ interface Pending {
 
 const photoTypes = "image/*,video/*,.heic,.heif,.mov";
 const audioTypes = "audio/*,.m4a,.amr,.3gp,.aac,.mp3,.wav,.ogg,.flac";
+
+type JournalText = { text: string; occurredOn: string };
+
+type JournalRecovery =
+  | { state: "confirm"; base: FamilyRecord }
+  | { state: "readback"; base: FamilyRecord; submitted: JournalText }
+  | { state: "blocked" };
+
+// Composer already trims text with JavaScript; Store also trims Go Unicode
+// whitespace (including U+0085). Compare the text actually stored.
+function journalText(text: string, occurredOn: string): JournalText {
+  return { text: text.trim().replace(/^\p{White_Space}+|\p{White_Space}+$/gu, ""), occurredOn };
+}
+
+function sameJournalText(record: JournalText, expected: JournalText): boolean {
+  return record.text === expected.text && record.occurredOn === expected.occurredOn;
+}
+
+function textJournalReceipt(record: FamilyRecord, babyId: string, id?: string): boolean {
+  return (
+    Boolean(record.id) &&
+    (id === undefined || record.id === id) &&
+    record.babyId === babyId &&
+    record.kind === "journal" &&
+    record.photos.length === 0 &&
+    Number.isSafeInteger(record.version) &&
+    record.version >= 1
+  );
+}
 
 // Composer adds or edits one record. Photos and videos are uploaded to the
 // shared library first, as the person adding them, and the record names
@@ -116,6 +145,11 @@ export function Composer({
   const [progress, setProgress] = useState<number>();
   const [problem, setProblem] = useState("");
   const [warning, setWarning] = useState("");
+  // A create key identifies one logical record, not an immutable response.
+  // null remembers that an earlier create used a non-text payload.
+  const firstJournalCreate = useRef<JournalText | null | undefined>(undefined);
+  const [journalRecovery, setJournalRecovery] = useState<JournalRecovery>();
+  const plainJournal = kind === "journal" && !editing && kept.length === 0 && files.length === 0 && picked.length === 0;
   const [previous, setPrevious] = useState<{ height?: number; weight?: number }>();
 
   // A measurement is compared with the one before, to catch a typo.
@@ -139,14 +173,6 @@ export function Composer({
       live = false;
     };
   }, [kind, baby.id, editing?.id, occurredOn]);
-
-  // Previews are let go when the composer closes; a file removed before that
-  // keeps its few bytes until then.
-  const previews = useRef<Pending[]>([]);
-  useEffect(() => {
-    previews.current = files;
-  }, [files]);
-  useEffect(() => () => previews.current.forEach((item) => item.preview && URL.revokeObjectURL(item.preview)), []);
 
   const others = family.overview.babies.filter((item) => item.id !== baby.id);
   const heading = editing
@@ -220,8 +246,82 @@ export function Composer({
     return false;
   };
 
+  const photoCount = kept.length + files.length + picked.length;
+  // The library picker already budgets selection entries. Apply that same
+  // limit to local files before looking up the shared library or uploading.
+  // An unchanged edit still omits the existing references as before.
+  const unchangedPhotoEdit =
+    editing &&
+    files.length === 0 &&
+    picked.length === 0 &&
+    kept.length === editing.photos.length &&
+    kept.every((photo, index) => photo.assetId === editing.photos[index].assetId);
+  const photoLimitExceeded = photoCount > maxPhotos && !unchangedPhotoEdit;
+
+  // Only read back the pinned record. Never turn a successful read of a newer
+  // version into permission to overwrite it.
+  const readJournalRecovery = async (
+    base: FamilyRecord,
+    submitted: JournalText,
+    currentDraft: JournalText,
+    writeProblem?: string,
+  ) => {
+    try {
+      const current = await getRecord(base.id);
+      const sameIdentity = textJournalReceipt(current, baby.id, base.id);
+      if (sameIdentity && sameJournalText(current, submitted) && sameJournalText(current, currentDraft)) {
+        onSaved(current);
+        return;
+      }
+      if (sameIdentity && current.version === base.version && sameJournalText(current, base)) {
+        setJournalRecovery({ state: "confirm", base });
+        setProblem(
+          `核对后发现原日记还没有更新，草稿仍在。修改后可以再次确认更新。${writeProblem ? `（${writeProblem}）` : ""}`,
+        );
+      } else {
+        setJournalRecovery({ state: "blocked" });
+        setProblem("原日记已变化，无法确认这次修改已保存。请先复制文字、记下日期，再到时间线核对原日记。");
+      }
+    } catch (caught) {
+      setJournalRecovery({ state: "readback", base, submitted });
+      setProblem(`无法核对保存结果，草稿仍在。请再核对一次：${familyError(caught)}`);
+    }
+    setBusy(false);
+  };
+
+  const recoverJournal = async () => {
+    if (busy || !plainJournal || !journalRecovery || journalRecovery.state === "blocked") return;
+    const currentDraft = journalText(text, occurredOn);
+    const base = journalRecovery.base;
+    setBusy(true);
+    setProblem("");
+    if (journalRecovery.state === "readback") {
+      await readJournalRecovery(base, journalRecovery.submitted, currentDraft);
+      return;
+    }
+    // A different response at version one, equal to the first submitted draft,
+    // may be our earlier committed create. The member sees that draft and
+    // explicitly confirms this update. Do not advance the pinned version.
+    if (sameJournalText(base, currentDraft)) {
+      await readJournalRecovery(base, currentDraft, currentDraft);
+      return;
+    }
+    let writeProblem: string | undefined;
+    try {
+      const updated = await updateRecord(base.id, { ...currentDraft, version: base.version });
+      if (textJournalReceipt(updated, baby.id, base.id) && sameJournalText(updated, currentDraft)) {
+        onSaved(updated);
+        return;
+      }
+    } catch (caught) {
+      // The update might have committed before the reply failed.
+      writeProblem = familyError(caught);
+    }
+    await readJournalRecovery(base, currentDraft, currentDraft, writeProblem);
+  };
+
   const save = async () => {
-    if (busy || !check()) return;
+    if (busy || photoLimitExceeded || journalRecovery || !check()) return;
     setBusy(true);
     setProblem("");
     try {
@@ -286,13 +386,34 @@ export function Composer({
         }
         onSaved(await updateRecord(editing.id, { ...input, version: editing.version }));
       } else {
-        onSaved(
-          await addRecord(baby.id, {
-            ...input,
-            kind,
-            ...(kind === "photos" && also.length ? { alsoBabies: also } : {}),
-          }),
-        );
+        const submitted = journalText(text, occurredOn);
+        if (kind === "journal") {
+          if (!plainJournal || photos.length !== 0) firstJournalCreate.current = null;
+          else if (firstJournalCreate.current === undefined) firstJournalCreate.current = submitted;
+        }
+        const saved = await addRecord(baby.id, {
+          ...input,
+          kind,
+          ...(kind === "photos" && also.length ? { alsoBabies: also } : {}),
+        });
+        // Only plain-text journals enter this recovery path.
+        if (plainJournal && photos.length === 0 && firstJournalCreate.current) {
+          const sameIdentity = textJournalReceipt(saved, baby.id);
+          if (!sameIdentity || !sameJournalText(saved, submitted)) {
+            if (sameIdentity && saved.version === 1 && sameJournalText(saved, firstJournalCreate.current)) {
+              setJournalRecovery({ state: "confirm", base: saved });
+              setProblem("上次提交的日记已存在，这次修改尚未确认保存。请核对内容后确认更新。");
+            } else {
+              setJournalRecovery({ state: "blocked" });
+              setProblem(
+                "返回的日记和草稿不同，无法确认这次修改已保存。请先复制文字、记下日期，再到时间线核对原日记。",
+              );
+            }
+            setBusy(false);
+            return;
+          }
+        }
+        onSaved(saved);
       }
     } catch (caught) {
       setProblem(caught instanceof Problem ? caught.message : familyError(caught));
@@ -300,7 +421,6 @@ export function Composer({
     }
   };
 
-  const photoCount = kept.length + files.length + picked.length;
   const ready = (() => {
     switch (kind) {
       case "photos":
@@ -330,7 +450,7 @@ export function Composer({
       picked={picked}
       onRemovePicked={(assetId) => setPicked((current) => current.filter((asset) => asset.id !== assetId))}
       onChoose={() => setChoosing(true)}
-      disabled={busy}
+      disabled={busy || Boolean(journalRecovery)}
     />
   );
 
@@ -339,17 +459,44 @@ export function Composer({
       title={heading}
       container={family.container}
       busy={busy}
-      dirty={dirty}
+      dirty={dirty || Boolean(journalRecovery)}
       wide={kind === "photos" || kind === "journal"}
       onClose={onClose}
       footer={
         <>
-          <span className={styles.fcGrow} />
+          {photoLimitExceeded ? (
+            <p className={`${styles.fcProblem} ${styles.fcGrow}`} role="alert">
+              每次最多选择 {maxPhotos} 张，当前已选 {photoCount} 张，请移除超出的文件后保存。
+            </p>
+          ) : (
+            <span className={styles.fcGrow} />
+          )}
           <ModalClose className={styles.fcSecondary} disabled={busy}>
             取消
           </ModalClose>
-          <button type="button" className={styles.fcPrimary} onClick={() => void save()} disabled={!ready || busy}>
-            {busy ? "正在保存…" : warning ? "仍然保存" : "保存"}
+          <button
+            type="button"
+            className={styles.fcPrimary}
+            onClick={() => void (journalRecovery ? recoverJournal() : save())}
+            disabled={
+              busy ||
+              photoLimitExceeded ||
+              journalRecovery?.state === "blocked" ||
+              (Boolean(journalRecovery) && !plainJournal) ||
+              (!ready && journalRecovery?.state !== "readback")
+            }
+          >
+            {busy
+              ? journalRecovery
+                ? "处理中…"
+                : "正在保存…"
+              : journalRecovery?.state === "confirm"
+                ? "确认更新这条日记"
+                : journalRecovery?.state === "readback"
+                  ? "核对保存结果"
+                  : warning
+                    ? "仍然保存"
+                    : "保存"}
           </button>
         </>
       }
@@ -457,6 +604,7 @@ export function Composer({
             className={styles.fcInput}
             type="date"
             value={occurredOn}
+            disabled={plainJournal && busy}
             min={kind === "measurement" || kind === "vaccine" || kind === "milestone" ? baby.birthDate : undefined}
             max={today()}
             onChange={(event) => {
@@ -476,6 +624,7 @@ export function Composer({
               rows={kind === "journal" ? 6 : 3}
               maxLength={5000}
               value={text}
+              disabled={plainJournal && busy}
               onChange={(event) => setText(event.target.value)}
               autoFocus={kind === "journal"}
             />
@@ -519,7 +668,7 @@ export function Composer({
           <LibraryPicker
             babyId={kind === "photos" ? baby.id : undefined}
             imagesOnly={kind === "vaccine"}
-            room={maxPhotos - photoCount}
+            room={Math.max(0, maxPhotos - photoCount)}
             onPick={(assets) => {
               setPicked((current) => [
                 ...current,
@@ -547,20 +696,56 @@ export function Composer({
           <TriangleAlert size={14} /> {warning}
         </p>
       )}
-      {problem && <p className={styles.fcProblem}>{problem}</p>}
+      {journalRecovery?.state === "confirm" && (
+        <div className={styles.fcWarning} role="status">
+          <p>即将更新的原日记（{journalRecovery.base.occurredOn}）：</p>
+          <p>{journalRecovery.base.text}</p>
+        </div>
+      )}
+      {problem && (
+        <p className={styles.fcProblem} role={journalRecovery ? "alert" : undefined}>
+          {problem}
+        </p>
+      )}
     </Modal>
   );
 }
 
-// pendingOf lists chosen files to upload, with a preview for the images a
-// browser shows.
+// pendingOf lists chosen files to upload. A mounted preview owns its own URL.
 function pendingOf(list: FileList | File[]): Pending[] {
   return [...list].map((file) => ({
     key: `${file.name}-${file.size}-${file.lastModified}-${Math.random()}`,
     file,
-    preview: file.type.startsWith("image/") && !/hei[cf]$/i.test(file.name) ? URL.createObjectURL(file) : undefined,
     progress: 0,
   }));
+}
+
+// A preview URL belongs to the mounted media element, not the draft list.
+// Removing one tile must release only its URL, and effect replay must give
+// the still-mounted element a fresh URL instead of leaving a revoked src.
+function useLocalPreview<T extends HTMLImageElement | HTMLAudioElement>(blob: Blob) {
+  const element = useRef<T>(null);
+  useLayoutEffect(() => {
+    const target = element.current;
+    if (!target) return;
+    const url = URL.createObjectURL(blob);
+    target.src = url;
+    return () => {
+      if (target.getAttribute("src") === url) target.removeAttribute("src");
+      URL.revokeObjectURL(url);
+    };
+  }, [blob]);
+  return element;
+}
+
+function LocalImagePreview({ file }: { file: File }) {
+  const image = useLocalPreview<HTMLImageElement>(file);
+  return <img ref={image} alt="" />;
+}
+
+function LocalAudioPreview({ blob }: { blob: Blob }) {
+  const audio = useLocalPreview<HTMLAudioElement>(blob);
+  return <audio controls ref={audio} className={styles.fcAudio} />;
 }
 
 // Problem is a reason the composer explains itself.
@@ -720,8 +905,8 @@ function PhotoPicker({
             className={`${styles.fcPick} ${item.failed ? styles.failed : ""}`}
             title={item.failed ?? item.file.name}
           >
-            {item.preview ? (
-              <img src={item.preview} alt="" />
+            {item.file.type.startsWith("image/") && !/hei[cf]$/i.test(item.file.name) ? (
+              <LocalImagePreview file={item.file} />
             ) : (
               <span className={styles.fcPickName}>{item.file.name}</span>
             )}
@@ -807,13 +992,6 @@ function AudioPicker({
     window.isSecureContext &&
     Boolean(navigator.mediaDevices?.getUserMedia) &&
     typeof MediaRecorder !== "undefined";
-  const url = useMemo(() => (audio ? URL.createObjectURL(audio.blob) : undefined), [audio]);
-  useEffect(
-    () => () => {
-      if (url) URL.revokeObjectURL(url);
-    },
-    [url],
-  );
   useEffect(() => {
     if (!recording) return;
     const timer = window.setInterval(() => setSeconds((value) => value + 1), 1000);
@@ -869,9 +1047,9 @@ function AudioPicker({
     <div className={styles.fcField}>
       <span className={styles.fcFieldLabel}>录音</span>
       <div className={styles.fcAudioPick}>
-        {audio && url ? (
+        {audio ? (
           <>
-            <audio controls src={url} className={styles.fcAudio} />
+            <LocalAudioPreview blob={audio.blob} />
             <button type="button" className={styles.fcLink} onClick={() => onAudio(undefined)} disabled={disabled}>
               重新选择
             </button>

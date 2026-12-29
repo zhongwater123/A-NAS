@@ -49,10 +49,42 @@ export async function listTodosForEdit(signal: AbortSignal) {
 export const addTodo = (fields: TodoFields) => call(client.POST("/api/v1/todos", { body: fields }));
 export const updateTodo = (todoId: string, edit: TodoEdit, signal?: AbortSignal) =>
   call(client.PATCH("/api/v1/todos/{todoId}", { ...todo(todoId), body: edit, signal }));
-export const setTodoStatus = (todoId: string, status: TodoStatus) =>
-  call(client.PUT("/api/v1/todos/{todoId}/status", { ...todo(todoId), body: { status } }));
-export const snoozeTodo = (todoId: string, days: number) =>
-  call(client.PUT("/api/v1/todos/{todoId}/snooze", { ...todo(todoId), body: { days } }));
+async function actionReceipt(source: Todo, next: Todo, expected: (item: Todo) => boolean) {
+  const { validateListTodos } = await import("../todos.validators.generated");
+  if (
+    !validateListTodos({ items: [next] }) ||
+    next.id !== source.id ||
+    next.scope !== source.scope ||
+    next.createdAt !== source.createdAt ||
+    !expected(next)
+  )
+    throw new APIError(0, "malformed_response");
+  return next;
+}
+export const setTodoStatus = async (source: Todo, status: TodoStatus) =>
+  actionReceipt(
+    source,
+    await call(
+      client.PUT("/api/v1/todos/{todoId}/status", {
+        ...todo(source.id),
+        body: { status },
+        middleware: [expectedStatus(200)],
+      }),
+    ),
+    (next) => next.status === status,
+  );
+export const snoozeTodo = async (source: Todo, days: number) =>
+  actionReceipt(
+    source,
+    await call(
+      client.PUT("/api/v1/todos/{todoId}/snooze", {
+        ...todo(source.id),
+        body: { days },
+        middleware: [expectedStatus(200)],
+      }),
+    ),
+    (next) => next.status === "open" && Boolean(next.snoozedUntil),
+  );
 export const listTodoOwners = async (signal?: AbortSignal) =>
   (await call(client.GET("/api/v1/todos/owners", { signal }))).items;
 export const listTodoReminders = async (signal?: AbortSignal) =>

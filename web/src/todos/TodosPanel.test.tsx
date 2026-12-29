@@ -313,6 +313,92 @@ describe("TodosPanel", () => {
     await waitFor(() => expect(row?.getAttribute("aria-current")).toBe("true"));
   });
 
+  it.each([true, false])("marks a cached list stale after a failed background read (rows=%s)", async (withRows) => {
+    const served = todosHandlers({ todos: withRows ? [rent] : [] });
+    server.use(...served.handlers);
+    render(<TodosPanel userId="user:mom" />);
+    expect(await screen.findByText(withRows ? "交物业费" : "都处理完了")).toBeTruthy();
+
+    let reads = 0;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    server.use(
+      http.get("/api/v1/todos", async ({ response }) => {
+        reads++;
+        if (reads <= 2) return response(503).json(apiError("family_unavailable"));
+        await held;
+        return response(200).json({ items: [passport] });
+      }),
+    );
+    await todoClient.invalidateQueries({ queryKey: ["todos", "user:mom", "list"] });
+    expect(reads).toBe(2);
+    expect(await screen.findByText("刷新失败，以下为上次读取的待办")).toBeTruthy();
+    expect(screen.getByText(withRows ? "交物业费" : "都处理完了")).toBeTruthy();
+    const retry = screen.getByRole("button", { name: "重试刷新" });
+    try {
+      fireEvent.click(retry);
+      await waitFor(() => expect(reads).toBe(3));
+      expect(retry).toBeDisabled();
+      fireEvent.click(retry);
+      expect(reads).toBe(3);
+    } finally {
+      release();
+    }
+    expect(await screen.findByText("换护照")).toBeTruthy();
+    expect(screen.queryByText("刷新失败，以下为上次读取的待办")).toBeNull();
+    expect(served.sent.added).toEqual([]);
+    expect(served.sent.status).toEqual([]);
+    expect(served.sent.snoozed).toEqual([]);
+  });
+
+  it.each([true, false])("retains keyboard focus across stale retry (move focus=%s)", async (moveFocus) => {
+    const user = userEvent.setup();
+    const withRows = true;
+    const served = todosHandlers({ todos: withRows ? [rent] : [] });
+    server.use(...served.handlers);
+    render(<TodosPanel userId="user:mom" />);
+    expect(await screen.findByText(withRows ? "交物业费" : "都处理完了")).toBeTruthy();
+
+    let reads = 0;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    server.use(
+      http.get("/api/v1/todos", async ({ response }) => {
+        reads++;
+        if (reads <= 2) return response(503).json(apiError("family_unavailable"));
+        await held;
+        return response(200).json({ items: [passport] });
+      }),
+    );
+    await todoClient.invalidateQueries({ queryKey: ["todos", "user:mom", "list"] });
+    expect(reads).toBe(2);
+    expect(await screen.findByText("刷新失败，以下为上次读取的待办")).toBeTruthy();
+    expect(screen.getByText(withRows ? "交物业费" : "都处理完了")).toBeTruthy();
+    const retry = screen.getByRole("button", { name: "重试刷新" });
+    try {
+      retry.focus();
+      expect(retry).toHaveFocus();
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(reads).toBe(3));
+      expect(retry).toBeDisabled();
+      if (moveFocus) screen.getByRole("button", { name: "新建" }).focus();
+      expect(reads).toBe(3);
+    } finally {
+      release();
+    }
+    expect(await screen.findByText("换护照")).toBeTruthy();
+    expect(screen.queryByText("刷新失败，以下为上次读取的待办")).toBeNull();
+    if (moveFocus) expect(screen.getByRole("button", { name: "新建" })).toHaveFocus();
+    else expect(screen.getByRole("heading", { name: "待办" })).toHaveFocus();
+    expect(served.sent.added).toEqual([]);
+    expect(served.sent.status).toEqual([]);
+    expect(served.sent.snoozed).toEqual([]);
+  });
+
   it("explains a disk that is not ready in its own words", async () => {
     server.use(
       http.get("/api/v1/todos", ({ response }) => response(503).json(apiError("family_unavailable"))),

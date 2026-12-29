@@ -1,6 +1,6 @@
 import { Flag, RotateCcw, Syringe } from "lucide-react";
 import { motion } from "motion/react";
-import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type RefObject, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { watchSession } from "../api/client";
 import { relativeTime } from "../lib/time";
@@ -66,7 +66,6 @@ export function Timeline({
     if (read.denied || readable) reportAccess(!read.denied);
   }, [read.denied, readable]);
   const [trashOpen, setTrashOpen] = useState(false);
-  const [active, setActive] = useState<number>();
   const body = useRef<HTMLDivElement>(null);
   // wanted is a month a jump is still reading older pages for.
   const wanted = useRef<{ month: number; smooth: boolean } | undefined>(undefined);
@@ -112,32 +111,6 @@ export function Timeline({
     return groups;
   }, [records]);
   const filled = useMemo(() => new Set(months.map((group) => group.month)), [months]);
-
-  // The ruler follows the month at the top of the view.
-  useEffect(() => {
-    const container = scrollerOf(body.current);
-    if (!container) return;
-    let frame = 0;
-    const update = () => {
-      frame = 0;
-      const top = container.getBoundingClientRect().top + 48;
-      for (const section of body.current?.querySelectorAll<HTMLElement>("[data-month]") ?? []) {
-        if (section.getBoundingClientRect().bottom > top) {
-          setActive(Number(section.dataset.month));
-          return;
-        }
-      }
-    };
-    const onScroll = () => {
-      if (!frame) frame = requestAnimationFrame(update);
-    };
-    update();
-    container.addEventListener("scroll", onScroll, { passive: true });
-    return () => {
-      container.removeEventListener("scroll", onScroll);
-      cancelAnimationFrame(frame);
-    };
-  }, [months]);
 
   // jump scrolls to a month, or the nearest older one with records,
   // reading older pages until it has arrived.
@@ -251,10 +224,52 @@ export function Timeline({
           </footer>
         )}
       </div>
-      {records.length > 0 && now >= 2 && <Scrubber now={now} filled={filled} active={active} onJump={jump} />}
+      {records.length > 0 && now >= 2 && <TimelineRuler now={now} filled={filled} body={body} onJump={jump} />}
       {trashOpen && <TrashDialog baby={baby} onClose={() => setTrashOpen(false)} onRestored={onChanged} />}
     </div>
   );
+}
+
+// Viewport updates belong to the ruler, not the mounted journal entries.
+function TimelineRuler({
+  now,
+  filled,
+  body,
+  onJump,
+}: {
+  now: number;
+  filled: Set<number>;
+  body: RefObject<HTMLDivElement | null>;
+  onJump: (month: number, smooth: boolean) => void;
+}) {
+  const [active, setActive] = useState<number>();
+  // The ruler follows the month at the top of the view.
+  useEffect(() => {
+    const container = scrollerOf(body.current);
+    if (!container) return;
+    let frame = 0;
+    const update = () => {
+      frame = 0;
+      const top = container.getBoundingClientRect().top + 48;
+      for (const section of body.current?.querySelectorAll<HTMLElement>("[data-month]") ?? []) {
+        if (section.getBoundingClientRect().bottom > top) {
+          setActive(Number(section.dataset.month));
+          return;
+        }
+      }
+    };
+    const onScroll = () => {
+      if (!frame) frame = requestAnimationFrame(update);
+    };
+    update();
+    container.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      container.removeEventListener("scroll", onScroll);
+      cancelAnimationFrame(frame);
+    };
+  }, [body, filled]);
+
+  return <Scrubber now={now} filled={filled} active={active} onJump={onJump} />;
 }
 
 function ReadProblem({

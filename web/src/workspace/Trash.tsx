@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { FileCode2, Trash2 } from "lucide-react";
-import type { RefObject } from "react";
+import { type RefObject, useRef } from "react";
 
 import { errorText } from "../api/errorMessages";
 import { relativeTime } from "../lib/time";
@@ -33,6 +33,7 @@ export function Trash({
   onClose: () => void;
 }) {
   const queries = useQueryClient();
+  const list = useRef<HTMLUListElement>(null);
   // Others delete, restore and purge pages, and upkeep removes expired ones,
   // while the trash is open: it reads again as often as the list, and stops
   // with it while the window is out of sight.
@@ -53,12 +54,16 @@ export function Trash({
     onSettled: () => queries.invalidateQueries({ queryKey: ["workspace"] }),
   });
   const purge = async (page: WorkspaceTrashedPage) => {
-    const ok = await kit.confirm({
-      title: `彻底删除“${page.title}”？`,
-      message: `全部 ${page.versions} 个版本一起删除，不能恢复。`,
-      confirm: "彻底删除",
-      danger: true,
-    });
+    const owner = list.current;
+    const ok = await kit.confirm(
+      {
+        title: `彻底删除“${page.title}”？`,
+        message: `全部 ${page.versions} 个版本一起删除，不能恢复。`,
+        confirm: "彻底删除",
+        danger: true,
+      },
+      () => owner?.isConnected === true,
+    );
     if (ok) change.mutate({ page, purge: true });
   };
   return (
@@ -68,7 +73,7 @@ export function Trash({
       ) : !trash.data ? (
         <span className="loader" role="status" aria-label="正在读取回收站" />
       ) : trash.data.length ? (
-        <ul className={styles.wsTrash} aria-label="删除的页面">
+        <ul ref={list} className={styles.wsTrash} aria-label="删除的页面">
           {trash.data.map((page) => (
             <li key={page.id} className={styles.wsTrashRow}>
               <FileCode2 className={styles.wsTrashIcon} aria-hidden="true" />

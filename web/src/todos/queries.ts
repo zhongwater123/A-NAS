@@ -55,6 +55,14 @@ const noOwners: TodoOwner[] = [];
 function useOnlyAccount(account: string) {
   useEffect(() => {
     todoClient.removeQueries({ predicate: (query) => query.queryKey[0] === "todos" && query.queryKey[1] !== account });
+    const mutations = todoClient.getMutationCache();
+    for (const record of mutations.findAll({
+      predicate: ({ options }) =>
+        options.mutationKey?.[0] === "todos" &&
+        options.mutationKey[2] === "row-action" &&
+        options.mutationKey[1] !== account,
+    }))
+      mutations.remove(record);
   }, [account]);
 }
 
@@ -149,6 +157,25 @@ export function changedTodo(account: string, todo: Todo): void {
   );
   void todoClient.invalidateQueries({ queryKey: keys.list(account) });
   void todoClient.invalidateQueries({ queryKey: keys.reminders(account) });
+}
+
+/** Refresh the list and reminders after an ambiguous row action, without
+ * treating the current list as a receipt for that action. */
+export async function checkTodoAction(account: string, current: () => boolean) {
+  const items = await readTodoEditList(account, current);
+  if (!items || !current()) return false;
+  void todoClient.invalidateQueries({ queryKey: keys.reminders(account), exact: true });
+  return true;
+}
+
+/** A preceding list read cannot replace the acknowledged row. */
+export async function settleTodoAction(account: string, item: Todo, current: () => boolean) {
+  await todoClient.cancelQueries({ queryKey: keys.list(account), exact: true });
+  if (!current()) return;
+  // A successful status receipt can predate an edit already observed by the list.
+  // The edit version orders those edits, not status changes within one version.
+  const observed = todoClient.getQueryData<Todo[]>(keys.list(account))?.find((row) => row.id === item.id);
+  changedTodo(account, observed && observed.version > item.version ? observed : item);
 }
 
 /** Reads the list again, as when someone else changed a to-do first. */

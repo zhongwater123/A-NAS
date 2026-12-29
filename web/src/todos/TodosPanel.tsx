@@ -1,7 +1,6 @@
 import { Check, Plus, RotateCcw } from "lucide-react";
 import { type ReactNode, useEffect, useEffectEvent, useRef, useState } from "react";
 
-import { APIError } from "../api/client";
 import { errorCodeText, errorText } from "../api/errorMessages";
 import { formatYuan } from "../lib/money";
 import { scrollInside } from "../lib/scroll";
@@ -9,11 +8,13 @@ import { dayLabel, dueText, relativeTime } from "../lib/time";
 import { type People, usePeople } from "../people/people";
 import { useToasts } from "../ui/feedback";
 import { RowMenu } from "../ui/RowMenu";
-import { CATEGORY_ACTION, setTodoStatus, snoozeTodo, type Todo, type TodoReminder, type TodoStatus } from "./api";
+import { CATEGORY_ACTION, type Todo, type TodoReminder, type TodoStatus } from "./api";
 import { accountName, snoozed, urgent } from "./format";
 import { changedTodo, readListAgain, readTodos, useAcknowledgeReminders, useTodoReminders, useTodos } from "./queries";
+import { isFailedTodoRead } from "./readFailure";
 import { TodoDialog } from "./TodoDialog";
 import styles from "./todos.module.css";
+import { useTodoActions } from "./useTodoActions";
 
 interface Props {
   /** The signed-in account. */
@@ -43,9 +44,10 @@ function AccountTodos({ userId, intent, onIntentHandled }: Props) {
   const reminders = useTodoReminders(userId);
   const acknowledgement = useAcknowledgeReminders(userId);
   const [editing, setEditing] = useState<Todo | "new">();
-  const [marked, setMarked] = useState<string>();
+  const [marked, setMarked] = useState<{ todoId: string }>();
   const root = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
   const { toast, element: toasts } = useToasts();
   const todos = list.data;
   // What is due counts from when the list was last read or changed.
@@ -61,7 +63,7 @@ function AccountTodos({ userId, intent, onIntentHandled }: Props) {
     readTodos(userId)
       .then(
         (items) => {
-          if (current && items.some((item) => item.id === intent.todoId)) setMarked(intent.todoId);
+          if (current && items.some((item) => item.id === intent.todoId)) setMarked(intent);
         },
         () => undefined,
       )
@@ -78,33 +80,54 @@ function AccountTodos({ userId, intent, onIntentHandled }: Props) {
     if (!marked) return;
     const view = scroller.current;
     const row = [...(view?.querySelectorAll<HTMLElement>("[data-todo-id]") ?? [])].find(
-      (element) => element.dataset.todoId === marked,
+      (element) => element.dataset.todoId === marked.todoId,
     );
     if (view && row) scrollInside(view, row, true);
     const timer = window.setTimeout(() => setMarked(undefined), MARK_MS);
     return () => window.clearTimeout(timer);
   }, [marked]);
 
-  const act = async (run: () => Promise<Todo>, said: (todo: Todo) => string) => {
-    try {
-      const next = await run();
-      changedTodo(userId, next);
-      toast({ text: said(next), tone: "done" });
-    } catch (caught) {
-      toast({ text: errorText(caught, "todos"), tone: "error" });
-      if (caught instanceof APIError && (caught.code === "not_found" || caught.code === "conflict"))
-        void readListAgain(userId);
+  const actions = useTodoActions(userId, (outcome) => {
+    if (outcome.kind === "confirmed") {
+      const { item, action } = outcome;
+      toast({
+        text:
+          action.kind === "status"
+            ? `${STATUS_DONE[action.status]}“${item.title}”`
+            : `“${item.title}”推迟到${item.snoozedUntil ? dayLabel(item.snoozedUntil) : ` ${action.days} 天后`}`,
+        tone: "done",
+      });
+    } else if (outcome.kind === "rejected") {
+      toast({ text: errorText(outcome.error, "todos"), tone: "error" });
+    } else {
+      toast({
+        text: outcome.checked ? "操作结果未确认，已重新读取待办。" : "操作结果未确认，请核对待办。",
+        tone: "error",
+      });
     }
+  });
+  const isEditing = (item: Todo) => editing !== undefined && editing !== "new" && editing.id === item.id;
+  const rowLocked = (item: Todo) => Boolean(actions.state(item.id)) || isEditing(item);
+  const setStatus = (item: Todo, status: TodoStatus) => {
+    if (!isEditing(item)) actions.run(item, { kind: "status", status });
   };
-  const setStatus = (item: Todo, status: TodoStatus) =>
-    act(
-      () => setTodoStatus(item.id, status),
-      (next) => `${STATUS_DONE[status]}“${next.title}”`,
-    );
-  const snooze = (item: Todo, days: number) =>
-    act(
-      () => snoozeTodo(item.id, days),
-      (next) => `“${next.title}”推迟到${next.snoozedUntil ? dayLabel(next.snoozedUntil) : ` ${days} 天后`}`,
+  const snooze = (item: Todo, days: number) => {
+    if (!isEditing(item)) actions.run(item, { kind: "snooze", days });
+  };
+  const edit = (item: Todo) => {
+    if (!editing && !actions.blocked(item.id)) setEditing(item);
+  };
+  const check = (item: Todo) =>
+    actions.state(item.id) === "unknown" && (
+      <button
+        type="button"
+        className={styles.tdSecondary}
+        onClick={() => actions.check(item)}
+        aria-label={`核对待办：${item.title}`}
+        title="操作结果未确认，读取当前待办，不重复发送"
+      >
+        核对待办
+      </button>
     );
   const acknowledge = (reminder: TodoReminder) =>
     acknowledgement.mutate([reminder.key], {
@@ -118,6 +141,7 @@ function AccountTodos({ userId, intent, onIntentHandled }: Props) {
         className={styles.tdIconButton}
         aria-label={`已处理：${item.title}`}
         title="已处理"
+        disabled={rowLocked(item)}
         onClick={() => void setStatus(item, "done")}
       >
         <Check size={16} />
@@ -125,13 +149,15 @@ function AccountTodos({ userId, intent, onIntentHandled }: Props) {
       <RowMenu
         label={`更多操作：${item.title}`}
         triggerClassName={styles.tdIconButton}
+        disabled={rowLocked(item)}
         items={[
           { label: "已处理", run: () => void setStatus(item, "done") },
           { label: "忽略", run: () => void setStatus(item, "ignored") },
           ...SNOOZE_DAYS.map((days) => ({ label: `推迟 ${days} 天`, run: () => void snooze(item, days) })),
-          { label: "编辑", run: () => setEditing(item) },
+          { label: "编辑", run: () => edit(item) },
         ]}
       />
+      {check(item)}
     </>
   );
   const closedActions = (item: Todo) => (
@@ -140,6 +166,7 @@ function AccountTodos({ userId, intent, onIntentHandled }: Props) {
         type="button"
         className={styles.tdSecondary}
         aria-label={`重新打开：${item.title}`}
+        disabled={rowLocked(item)}
         onClick={() => void setStatus(item, "open")}
       >
         <RotateCcw size={13} /> 重新打开
@@ -147,8 +174,10 @@ function AccountTodos({ userId, intent, onIntentHandled }: Props) {
       <RowMenu
         label={`更多操作：${item.title}`}
         triggerClassName={styles.tdIconButton}
-        items={[{ label: "编辑", run: () => setEditing(item) }]}
+        disabled={rowLocked(item)}
+        items={[{ label: "编辑", run: () => edit(item) }]}
       />
+      {check(item)}
     </>
   );
 
@@ -174,10 +203,28 @@ function AccountTodos({ userId, intent, onIntentHandled }: Props) {
     const waiting = todos.filter((item) => snoozed(item, now));
     const closed = todos.filter((item) => item.status !== "open");
     const row = (item: Todo, aside: ReactNode, actions: ReactNode) => (
-      <TodoRow key={item.id} item={item} marked={marked === item.id} aside={aside} actions={actions} />
+      <TodoRow key={item.id} item={item} marked={marked?.todoId === item.id} aside={aside} actions={actions} />
     );
     return (
       <div className={styles.tdScroll} ref={scroller}>
+        {isFailedTodoRead(list.error) && (
+          <div className={styles.tdReadWarning}>
+            <span role="status">刷新失败，以下为上次读取的待办</span>
+            <button
+              type="button"
+              className={styles.tdSecondary}
+              disabled={list.isFetching}
+              onClick={(event) => {
+                // This button is disabled during the read and removed on success.
+                // Move only its own focus before that happens, never after the read.
+                if (document.activeElement === event.currentTarget) heading.current?.focus();
+                void list.refetch();
+              }}
+            >
+              重试刷新
+            </button>
+          </div>
+        )}
         {reminders.length > 0 && (
           <TodoSection id="td-reminders" title="要提醒的">
             <ul className={styles.tdReminders}>
@@ -251,7 +298,9 @@ function AccountTodos({ userId, intent, onIntentHandled }: Props) {
   return (
     <div className={styles.tdApp} ref={root}>
       <header className={styles.tdHead}>
-        <h2>待办</h2>
+        <h2 ref={heading} tabIndex={-1}>
+          待办
+        </h2>
         <button type="button" className={styles.tdPrimary} onClick={() => setEditing("new")} disabled={!todos}>
           <Plus size={15} /> 新建
         </button>
