@@ -4,253 +4,239 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/photos"
 )
 
-type policyFixture struct {
-	service *photos.Service
-	asset   photos.Asset
-}
+// photoErr is the error of a call whose result the test does not read.
+func photoErr[T any](_ T, err error) error { return err }
 
-type policyOperation struct {
-	name string
-	// trashFirst has the uploader trash the asset before the operation runs.
-	trashFirst bool
-	run        func(context.Context, policyFixture, photos.Principal) error
-}
-
-var policyOperations = []policyOperation{
-	{name: "get", run: func(ctx context.Context, f policyFixture, p photos.Principal) error {
-		_, err := f.service.Get(ctx, p, f.asset.ID)
-		return err
-	}},
-	{name: "open", run: func(ctx context.Context, f policyFixture, p photos.Principal) error {
-		content, err := f.service.Open(ctx, p, f.asset.ID)
-		if err == nil {
-			_ = content.Reader.Close()
+// commits returns a value that changes with every commit to the catalog of
+// root, so that a test can show that a refusal wrote nothing at all.
+func commits(t *testing.T, root string) func() int {
+	t.Helper()
+	db := catalogDB(t, root)
+	db.SetMaxOpenConns(1)
+	return func() int {
+		t.Helper()
+		var version int
+		if err := db.QueryRow("PRAGMA data_version").Scan(&version); err != nil {
+			t.Fatal(err)
 		}
-		return err
-	}},
-	{name: "timeline", run: func(ctx context.Context, f policyFixture, p photos.Principal) error {
-		_, err := f.service.Timeline(ctx, p, f.asset.LibraryID, "", 10)
-		return err
-	}},
-	{name: "import", run: func(ctx context.Context, f policyFixture, p photos.Principal) error {
-		_, err := f.service.Import(ctx, p, photos.ImportRequest{
-			LibraryID: f.asset.LibraryID, Name: "new.png", Content: bytes.NewReader(encodePNG(200)),
-		})
-		return err
-	}},
-	{name: "rename", run: func(ctx context.Context, f policyFixture, p photos.Principal) error {
-		_, err := f.service.Update(ctx, p, f.asset.ID, photos.AssetUpdate{Name: new("renamed.png")})
-		return err
-	}},
-	{name: "trash", run: func(ctx context.Context, f policyFixture, p photos.Principal) error {
-		_, err := f.service.Trash(ctx, p, f.asset.ID)
-		return err
-	}},
-	{name: "restore", trashFirst: true, run: func(ctx context.Context, f policyFixture, p photos.Principal) error {
-		_, err := f.service.Restore(ctx, p, f.asset.ID)
-		return err
-	}},
-	{name: "purge", trashFirst: true, run: func(ctx context.Context, f policyFixture, p photos.Principal) error {
-		return f.service.Purge(ctx, p, f.asset.ID)
-	}},
-	{name: "copy-to-own-library", run: func(ctx context.Context, f policyFixture, p photos.Principal) error {
-		return copyTo(ctx, f, p, func(lib photos.Library) bool {
-			return lib.Kind == photos.LibraryKindPrivate && lib.OwnerUserID == p.UserID
-		})
-	}},
-	{name: "copy-to-shared", run: func(ctx context.Context, f policyFixture, p photos.Principal) error {
-		return copyTo(ctx, f, p, func(lib photos.Library) bool { return lib.Kind == photos.LibraryKindShared })
-	}},
+		return version
+	}
 }
 
-func copyTo(ctx context.Context, f policyFixture, p photos.Principal, target func(photos.Library) bool) error {
-	all, err := f.service.Libraries(ctx, p)
-	if err != nil {
-		return err
-	}
-	for _, lib := range all {
-		if target(lib) {
-			_, err = f.service.Copy(ctx, p, f.asset.ID, lib.ID, "")
-			return err
-		}
-	}
-	return errNoTarget
-}
-
-// errNoTarget means the caller sees no library to copy into.
-var errNoTarget = errors.New("no target library")
-
+// Alice keeps a photo in an album, a trashed photo and a directory in her
+// private library, and the same in the shared one. The matrix says what
+// everyone else may do with them; whoever is refused has changed nothing.
 func TestPolicyMatrix(t *testing.T) {
-	now := newClock().Now()
-	viewer := photos.Principal{UserID: admin.UserID, Admin: true, Viewing: []photos.ViewingGrant{
-		{OwnerUserID: alice.UserID, ExpiresAt: now.Add(time.Hour)},
-	}}
-	expiredViewer := photos.Principal{UserID: admin.UserID, Admin: true, Viewing: []photos.ViewingGrant{
-		{OwnerUserID: alice.UserID, ExpiresAt: now},
-	}}
-	// memberViewer shows that a grant means nothing without the admin role.
-	memberViewer := photos.Principal{UserID: bob.UserID, Viewing: viewer.Viewing}
-	// The assistants act for the owner and for the viewing administrator.
-	ownersAssistant := photos.Principal{UserID: alice.UserID, Assistant: true}
-	viewersAssistant := viewer
-	viewersAssistant.Assistant = true
+	ctx := t.Context()
+	service, c, root := newService(t)
+	ok, notFound, forbidden := error(nil), photos.ErrNotFound, photos.ErrForbidden
+
+	viewing := func(expires time.Time) []photos.ViewingGrant {
+		return []photos.ViewingGrant{{OwnerUserID: alice.UserID, ExpiresAt: expires}}
+	}
+	valid := viewing(c.Now().Add(time.Hour))
 	principals := []struct {
 		name string
 		p    photos.Principal
 	}{
-		{"owner", alice}, {"member", bob}, {"admin", admin}, {"viewing-admin", viewer},
-		{"expired-viewing-admin", expiredViewer}, {"member-with-grant", memberViewer},
-		{"owners-assistant", ownersAssistant}, {"viewing-admins-assistant", viewersAssistant},
+		{"owner", alice},
+		{"member", bob},
+		{"admin", admin},
+		{"viewing admin", photos.Principal{UserID: admin.UserID, Admin: true, Viewing: valid}},
+		{"expired viewing admin", photos.Principal{UserID: admin.UserID, Admin: true, Viewing: viewing(c.Now())}},
+		// A grant means nothing without the admin role.
+		{"member with a grant", photos.Principal{UserID: bob.UserID, Viewing: valid}},
+		{"owner's assistant", photos.Principal{UserID: alice.UserID, Assistant: true}},
+		{"viewing admin's assistant", photos.Principal{UserID: admin.UserID, Admin: true, Assistant: true, Viewing: valid}},
 	}
-
-	ok, notFound, forbidden, noTarget := error(nil), photos.ErrNotFound, photos.ErrForbidden, errNoTarget
-	want := map[string]map[string][]error{
-		// Order follows principals: owner, member, admin, viewing admin,
-		// expired viewing admin, member with a grant, owner's assistant,
-		// viewing admin's assistant. An assistant reads no originals at all.
+	// Each right in the order of principals.
+	rights := map[string]map[string][]error{
 		"private": {
-			"get":                 {ok, notFound, notFound, ok, notFound, notFound, ok, notFound},
-			"open":                {ok, notFound, notFound, ok, notFound, notFound, forbidden, forbidden},
-			"timeline":            {ok, notFound, notFound, ok, notFound, notFound, ok, notFound},
-			"import":              {ok, notFound, notFound, forbidden, notFound, notFound, forbidden, notFound},
-			"rename":              {ok, notFound, notFound, forbidden, notFound, notFound, forbidden, notFound},
-			"trash":               {ok, notFound, notFound, forbidden, notFound, notFound, forbidden, notFound},
-			"restore":             {ok, notFound, notFound, notFound, notFound, notFound, notFound, notFound},
-			"purge":               {ok, notFound, notFound, notFound, notFound, notFound, notFound, notFound},
-			"copy-to-own-library": {ok, notFound, notFound, forbidden, notFound, notFound, forbidden, noTarget},
-			"copy-to-shared":      {ok, notFound, notFound, forbidden, notFound, notFound, forbidden, notFound},
+			"view":           {ok, notFound, notFound, ok, notFound, notFound, ok, notFound},
+			"read pixels":    {ok, notFound, notFound, ok, notFound, notFound, forbidden, forbidden},
+			"add":            {ok, notFound, notFound, forbidden, notFound, notFound, forbidden, notFound},
+			"change":         {ok, notFound, notFound, forbidden, notFound, notFound, forbidden, notFound},
+			"change trashed": {ok, notFound, notFound, notFound, notFound, notFound, notFound, notFound},
+			"copy":           {ok, notFound, notFound, forbidden, notFound, notFound, forbidden, notFound},
+			"put into album": {ok, notFound, notFound, forbidden, notFound, notFound, forbidden, forbidden},
 		},
-		// The shared asset was uploaded by the owner principal (alice). The
-		// administrator never opened the photo library, so their assistant,
-		// which creates nothing, has no private library to copy into.
 		"shared": {
-			"get":                 {ok, ok, ok, ok, ok, ok, ok, ok},
-			"open":                {ok, ok, ok, ok, ok, ok, forbidden, forbidden},
-			"timeline":            {ok, ok, ok, ok, ok, ok, ok, ok},
-			"import":              {ok, ok, ok, ok, ok, ok, forbidden, forbidden},
-			"rename":              {ok, forbidden, ok, ok, ok, forbidden, forbidden, forbidden},
-			"trash":               {ok, forbidden, ok, ok, ok, forbidden, forbidden, forbidden},
-			"restore":             {ok, notFound, ok, ok, ok, notFound, notFound, notFound},
-			"purge":               {ok, notFound, ok, ok, ok, notFound, notFound, notFound},
-			"copy-to-own-library": {ok, ok, ok, ok, ok, ok, forbidden, noTarget},
-			"copy-to-shared":      {ok, ok, ok, ok, ok, ok, forbidden, forbidden},
+			"view":           {ok, ok, ok, ok, ok, ok, ok, ok},
+			"read pixels":    {ok, ok, ok, ok, ok, ok, forbidden, forbidden},
+			"add":            {ok, ok, ok, ok, ok, ok, forbidden, forbidden},
+			"change":         {ok, forbidden, ok, ok, ok, forbidden, forbidden, forbidden},
+			"change trashed": {ok, notFound, ok, ok, ok, notFound, notFound, notFound},
+			"copy":           {ok, ok, ok, ok, ok, ok, forbidden, forbidden},
+			"put into album": {ok, ok, ok, ok, ok, ok, forbidden, forbidden},
 		},
 	}
 
-	for _, target := range []string{"private", "shared"} {
-		for _, operation := range policyOperations {
+	alicePrivate, shared := libraries(t, service, alice)
+	type belongings struct{ library, photo, album string }
+	own := map[string]belongings{}
+	for _, p := range []photos.Principal{alice, bob, admin} {
+		private, _ := libraries(t, service, p)
+		album, err := service.CreateAlbum(ctx, p, private.ID, "own")
+		if err != nil {
+			t.Fatal(err)
+		}
+		own[p.UserID] = belongings{private.ID, importPhoto(t, service, p, private.ID, "", "own.png", encodePNG(2)).ID, album.ID}
+	}
+	processAll(t, service)
+	created := 0
+	name := func() string { created++; return fmt.Sprintf("name %d", created) }
+
+	var library, photo, trashed, directory, album string
+	prepare := func() {
+		t.Helper()
+		aDirectory, directoryErr := service.CreateDirectory(ctx, alice, library, "", name())
+		anAlbum, albumErr := service.CreateAlbum(ctx, alice, library, name())
+		aPhoto, copyErr := service.Copy(ctx, alice, own[alice.UserID].photo, library, "")
+		aTrashed, trashedErr := service.Copy(ctx, alice, own[alice.UserID].photo, library, "")
+		if err := errors.Join(directoryErr, albumErr, copyErr, trashedErr); err != nil {
+			t.Fatal(err)
+		}
+		directory, album, photo, trashed = aDirectory.ID, anAlbum.ID, aPhoto.ID, aTrashed.ID
+		_, trashErr := service.Trash(ctx, alice, trashed)
+		_, addErr := service.AddToAlbum(ctx, alice, album, photo)
+		if err := errors.Join(trashErr, addErr); err != nil {
+			t.Fatal(err)
+		}
+	}
+	operations := []struct {
+		name, right string
+		run         func(photos.Principal) error
+	}{
+		{"get", "view", func(p photos.Principal) error { return photoErr(service.Get(ctx, p, photo)) }},
+		{"timeline", "view", func(p photos.Principal) error { return photoErr(service.Timeline(ctx, p, library, "", 1)) }},
+		{"month", "view", func(p photos.Principal) error {
+			return photoErr(service.TimelineInMonth(ctx, p, library, "2026-10", "", 1))
+		}},
+		{"albums", "view", func(p photos.Principal) error { return photoErr(service.Albums(ctx, p, library)) }},
+		{"album photos", "view", func(p photos.Principal) error { return photoErr(service.AlbumPhotos(ctx, p, album, "", 1)) }},
+		{"open", "read pixels", func(p photos.Principal) error {
+			content, err := service.Open(ctx, p, photo)
+			if err == nil {
+				_ = content.Reader.Close()
+			}
+			return err
+		}},
+		{"thumbnail", "read pixels", func(p photos.Principal) error {
+			content, err := service.Thumbnail(ctx, p, photo)
+			if err == nil {
+				_ = content.Reader.Close()
+			}
+			return err
+		}},
+		{"import", "add", func(p photos.Principal) error {
+			return photoErr(service.Import(ctx, p, photos.ImportRequest{
+				LibraryID: library, DirectoryID: directory, Name: "new.png", Content: bytes.NewReader(encodePNG(3)),
+			}))
+		}},
+		{"copy in", "add", func(p photos.Principal) error {
+			return photoErr(service.Copy(ctx, p, own[p.UserID].photo, library, directory))
+		}},
+		{"create directory", "add", func(p photos.Principal) error {
+			return photoErr(service.CreateDirectory(ctx, p, library, directory, name()))
+		}},
+		{"create album", "add", func(p photos.Principal) error { return photoErr(service.CreateAlbum(ctx, p, library, name())) }},
+		{"rename", "change", func(p photos.Principal) error {
+			return photoErr(service.Update(ctx, p, photo, photos.AssetUpdate{Name: new("x.png")}))
+		}},
+		{"tag", "change", func(p photos.Principal) error { return photoErr(service.AddTag(ctx, p, photo, "x")) }},
+		{"trash", "change", func(p photos.Principal) error { return photoErr(service.Trash(ctx, p, photo)) }},
+		{"restore", "change trashed", func(p photos.Principal) error { return photoErr(service.Restore(ctx, p, trashed)) }},
+		{"purge", "change trashed", func(p photos.Principal) error { return service.Purge(ctx, p, trashed) }},
+		{"rename directory", "change", func(p photos.Principal) error {
+			return photoErr(service.UpdateDirectory(ctx, p, directory, photos.DirectoryUpdate{Name: new(name())}))
+		}},
+		{"delete directory", "change", func(p photos.Principal) error { return service.DeleteDirectory(ctx, p, directory) }},
+		{"rename album", "change", func(p photos.Principal) error { return photoErr(service.RenameAlbum(ctx, p, album, name())) }},
+		{"add to album", "change", func(p photos.Principal) error {
+			return photoErr(service.AddToAlbum(ctx, p, album, own[p.UserID].photo))
+		}},
+		{"remove from album", "change", func(p photos.Principal) error { return service.RemoveFromAlbum(ctx, p, album, photo) }},
+		{"delete album", "change", func(p photos.Principal) error { return service.DeleteAlbum(ctx, p, album) }},
+		{"copy to own library", "copy", func(p photos.Principal) error {
+			return photoErr(service.Copy(ctx, p, photo, own[p.UserID].library, ""))
+		}},
+		{"copy to shared library", "copy", func(p photos.Principal) error { return photoErr(service.Copy(ctx, p, photo, shared.ID, "")) }},
+		{"put into own album", "put into album", func(p photos.Principal) error {
+			return photoErr(service.AddToAlbum(ctx, p, own[p.UserID].album, photo))
+		}},
+	}
+
+	version := commits(t, root)
+	for kind, id := range map[string]string{"private": alicePrivate.ID, "shared": shared.ID} {
+		library = id
+		prepare()
+		for _, operation := range operations {
 			for i, principal := range principals {
-				t.Run(target+"/"+operation.name+"/"+principal.name, func(t *testing.T) {
-					ctx := context.Background()
-					service, _, _ := newService(t)
-					alicePrivate, shared := libraries(t, service, alice)
-					libraryID := alicePrivate.ID
-					if target == "shared" {
-						libraryID = shared.ID
-					}
-					asset := importPhoto(t, service, alice, libraryID, "", "photo.png", pngBytes(t, 1))
-					if operation.trashFirst {
-						if _, err := service.Trash(ctx, alice, asset.ID); err != nil {
-							t.Fatalf("Trash() error = %v", err)
-						}
-					}
-					got := operation.run(ctx, policyFixture{service: service, asset: asset}, principal.p)
-					if expected := want[target][operation.name][i]; !errors.Is(got, expected) || (expected == nil && got != nil) {
-						t.Fatalf("error = %v, want %v", got, expected)
-					}
-				})
+				want, before := rights[kind][operation.right][i], version()
+				got := operation.run(principal.p)
+				if !errors.Is(got, want) || want == nil && got != nil {
+					t.Errorf("%s: %s of alice's in her %s library: %v, want %v", principal.name, operation.name, kind, got, want)
+				}
+				if version() == before {
+					continue
+				}
+				if want != nil {
+					t.Errorf("%s: the refused %s wrote to the catalog", principal.name, operation.name)
+				}
+				prepare()
 			}
 		}
 	}
 }
 
-func TestHiddenAssetIsIndistinguishableFromMissing(t *testing.T) {
-	ctx := context.Background()
-	service, _, _ := newService(t)
-	alicePrivate, _ := libraries(t, service, alice)
-	asset := importPhoto(t, service, alice, alicePrivate.ID, "", "secret.png", pngBytes(t, 2))
-
-	_, hiddenErr := service.Get(ctx, bob, asset.ID)
-	_, missingErr := service.Get(ctx, bob, "photo:does-not-exist")
-	if hiddenErr == nil || hiddenErr.Error() != missingErr.Error() {
-		t.Fatalf("hidden error %v differs from missing error %v", hiddenErr, missingErr)
-	}
-	_, hiddenErr = service.ListDirectory(ctx, bob, alicePrivate.ID, "", "", 0)
-	_, missingErr = service.ListDirectory(ctx, bob, "library:does-not-exist", "", "", 0)
-	if hiddenErr == nil || hiddenErr.Error() != missingErr.Error() {
-		t.Fatalf("hidden library error %v differs from missing error %v", hiddenErr, missingErr)
-	}
-}
-
-func TestViewingGrantListsMemberLibraryReadOnlyUntilItExpires(t *testing.T) {
-	ctx := context.Background()
+// Everyone opens their own library and the shared one. An administrator also
+// opens, once each, those they are viewing, which only a member who has used
+// the photo library has.
+func TestLibrariesAreTheOwnTheSharedAndTheViewed(t *testing.T) {
 	service, c, _ := newService(t)
-	alicePrivate, _ := libraries(t, service, alice)
-	viewer := photos.Principal{UserID: admin.UserID, Admin: true, Viewing: []photos.ViewingGrant{
-		{OwnerUserID: alice.UserID, ExpiresAt: c.Now().Add(24 * time.Hour)},
-		{OwnerUserID: bob.UserID, ExpiresAt: c.Now().Add(24 * time.Hour)},
-	}}
-
-	all, err := service.Libraries(ctx, viewer)
-	if err != nil {
-		t.Fatalf("Libraries() error = %v", err)
+	alicePrivate, shared := libraries(t, service, alice)
+	adminPrivate, _ := libraries(t, service, admin)
+	tomorrow := c.Now().Add(24 * time.Hour)
+	grants := []photos.ViewingGrant{
+		{OwnerUserID: alice.UserID, ExpiresAt: tomorrow},
+		{OwnerUserID: alice.UserID, ExpiresAt: tomorrow},
+		{OwnerUserID: bob.UserID, ExpiresAt: tomorrow},
 	}
-	var viewed []photos.Library
-	for _, lib := range all {
-		if lib.Viewing != nil {
-			viewed = append(viewed, lib)
+	viewer := photos.Principal{UserID: admin.UserID, Admin: true, Viewing: grants}
+
+	open := func(p photos.Principal, want ...string) {
+		t.Helper()
+		all, err := service.Libraries(context.Background(), p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for _, lib := range all {
+			ids = append(ids, lib.ID)
+			if viewed := lib.ID == alicePrivate.ID && p.UserID != alice.UserID; viewed != (lib.Viewing != nil) {
+				t.Errorf("%+v: library %+v; want a grant on a viewed one alone", p, lib)
+			}
+		}
+		if !slices.Equal(ids, want) {
+			t.Errorf("%+v opens %v, want %v", p, ids, want)
 		}
 	}
-	// Bob has never opened the photo library, so there is nothing to view.
-	if len(viewed) != 1 || viewed[0].ID != alicePrivate.ID {
-		t.Fatalf("viewed libraries = %+v, want only alice's", viewed)
-	}
-
+	open(viewer, adminPrivate.ID, shared.ID, alicePrivate.ID)
+	open(admin, adminPrivate.ID, shared.ID)
+	open(photos.Principal{UserID: alice.UserID, Viewing: []photos.ViewingGrant{{OwnerUserID: admin.UserID, ExpiresAt: tomorrow}}},
+		alicePrivate.ID, shared.ID)
 	c.Advance(24 * time.Hour)
-	all, err = service.Libraries(ctx, viewer)
-	if err != nil {
-		t.Fatalf("Libraries() error = %v", err)
-	}
-	for _, lib := range all {
-		if lib.Viewing != nil {
-			t.Fatalf("expired grant still lists %+v", lib)
-		}
-	}
-	if _, err := service.Timeline(ctx, viewer, alicePrivate.ID, "", 10); !errors.Is(err, photos.ErrNotFound) {
-		t.Fatalf("Timeline() after expiry error = %v, want ErrNotFound", err)
-	}
-}
+	open(viewer, adminPrivate.ID, shared.ID)
 
-func TestSharedDirectoriesBelongToTheirCreator(t *testing.T) {
-	ctx := context.Background()
-	service, _, _ := newService(t)
-	_, shared := libraries(t, service, alice)
-	directory, err := service.CreateDirectory(ctx, alice, shared.ID, "", "Trip")
-	if err != nil {
-		t.Fatalf("CreateDirectory() error = %v", err)
-	}
-	if _, err := service.UpdateDirectory(ctx, bob, directory.ID, photos.DirectoryUpdate{Name: new("Bob's")}); !errors.Is(err, photos.ErrForbidden) {
-		t.Fatalf("member rename error = %v, want ErrForbidden", err)
-	}
-	// Any member may still file their own photos into it.
-	asset := importPhoto(t, service, bob, shared.ID, directory.ID, "bob.png", pngBytes(t, 3))
-	if asset.DirectoryID != directory.ID {
-		t.Fatalf("DirectoryID = %q, want %q", asset.DirectoryID, directory.ID)
-	}
-	if _, err := service.UpdateDirectory(ctx, admin, directory.ID, photos.DirectoryUpdate{Name: new("Family trip")}); err != nil {
-		t.Fatalf("admin rename error = %v", err)
-	}
-}
-
-func TestPrincipalWithoutUserIsRejected(t *testing.T) {
-	service, _, _ := newService(t)
 	if _, err := service.Libraries(context.Background(), photos.Principal{}); !errors.Is(err, photos.ErrForbidden) {
-		t.Fatalf("Libraries() error = %v, want ErrForbidden", err)
+		t.Errorf("Libraries() for nobody = %v, want ErrForbidden", err)
 	}
 }

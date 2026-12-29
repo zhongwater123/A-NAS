@@ -4,31 +4,18 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/photos"
 )
 
 const liveID = "01234567-89AB-CDEF-0123-456789ABCDEF"
 
-// liveService decodes every MOV as a short video carrying identifier, or
-// none when identifier is empty.
-func liveService(t *testing.T, identifier string) (*photos.Service, string) {
-	t.Helper()
-	probe := motionProbe()
-	if identifier != "" {
-		probe.Format.Tags = map[string]string{"com.apple.quicktime.content.identifier": identifier}
-	}
-	return motionService(t, probe)
-}
-
 func importStill(t *testing.T, s *photos.Service, p photos.Principal, libraryID, name string, content []byte) photos.Asset {
 	t.Helper()
-	asset, err := s.Import(context.Background(), p, photos.ImportRequest{LibraryID: libraryID, Name: name, Content: bytes.NewReader(content)})
-	if err != nil {
-		t.Fatalf("Import(%s) error = %v", name, err)
-	}
-	return asset
+	return importPhoto(t, s, p, libraryID, "", name, content)
 }
 
 func attach(s *photos.Service, p photos.Principal, libraryID, name string) ([]photos.Asset, error) {
@@ -36,29 +23,25 @@ func attach(s *photos.Service, p photos.Principal, libraryID, name string) ([]ph
 }
 
 func TestALiveStillWithoutItsVideoIsCompletedByTheVideoLater(t *testing.T) {
-	ctx := context.Background()
-	s, _ := liveService(t, liveID)
-	private, _ := libraries(t, s, alice)
+	ctx := t.Context()
+	s, _, _ := videoService(t, liveProbe(liveID))
+	private, shared := libraries(t, s, alice)
 	still := importStill(t, s, alice, private.ID, "IMG_7.jpg", appleJPEG(t, liveID))
-	plain := importStill(t, s, alice, private.ID, "plain.jpg", jpegBytes(t))
 	if !still.LiveVideoMissing || still.Motion != nil {
 		t.Fatalf("Live Photo still imported alone = %+v; want its video missing", still)
 	}
-	if plain.LiveVideoMissing {
+	if plain := importStill(t, s, alice, private.ID, "plain.jpg", jpegBytes(t)); plain.LiveVideoMissing {
 		t.Fatalf("an ordinary photo says a Live Photo video is missing")
 	}
 	// A copy in the same library is the same Live Photo and waits too.
 	duplicate := importStill(t, s, alice, private.ID, "IMG_7 copy.jpg", appleJPEG(t, liveID))
 
 	completed, err := attach(s, alice, private.ID, "IMG_0007.MOV")
-	if err != nil {
-		t.Fatalf("AttachLiveVideo() error = %v", err)
-	}
-	if !sameIDs(completed, still.ID, duplicate.ID) {
-		t.Fatalf("completed %+v; want the still and its duplicate, matched by identifier not name", completed)
+	if err != nil || !sameIDs(completed, still.ID, duplicate.ID) {
+		t.Fatalf("completed %+v, %v; want the still and its duplicate, matched by identifier not name", completed, err)
 	}
 	for _, asset := range completed {
-		if asset.Motion == nil || asset.Motion.Kind != "live-photo" || asset.LiveVideoMissing {
+		if asset.Motion == nil || *asset.Motion != (photos.Motion{Kind: "live-photo", Duration: 3}) || asset.LiveVideoMissing {
 			t.Fatalf("completed asset = %+v", asset)
 		}
 	}
@@ -70,61 +53,61 @@ func TestALiveStillWithoutItsVideoIsCompletedByTheVideoLater(t *testing.T) {
 	if video.Name != "IMG_7.MOV" {
 		t.Fatalf("video named %q; want the still's name", video.Name)
 	}
-	// Nothing waits any more.
 	if _, err := attach(s, alice, private.ID, "IMG_0007.MOV"); !errors.Is(err, photos.ErrNoLiveStill) {
 		t.Fatalf("attaching again error = %v, want no waiting still", err)
 	}
-}
 
-func TestALiveVideoNeverCompletesAPhotoItDoesNotBelongTo(t *testing.T) {
-	s, _ := liveService(t, "another-identifier")
-	private, _ := libraries(t, s, alice)
-	importStill(t, s, alice, private.ID, "IMG_1.jpg", appleJPEG(t, liveID))
-	importStill(t, s, alice, private.ID, "IMG_2.jpg", jpegBytes(t))
-	if _, err := attach(s, alice, private.ID, "IMG_1.MOV"); !errors.Is(err, photos.ErrNoLiveStill) {
-		t.Fatalf("mismatched identifier error = %v, want no waiting still", err)
-	}
-	if _, err := attach(s, alice, private.ID, "IMG_2.MOV"); !errors.Is(err, photos.ErrNoLiveStill) {
-		t.Fatalf("a same-name photo without an identifier was completed: %v", err)
-	}
-
-	bare, _ := liveService(t, "")
-	barePrivate, _ := libraries(t, bare, alice)
-	importStill(t, bare, alice, barePrivate.ID, "IMG_1.jpg", appleJPEG(t, liveID))
-	if _, err := attach(bare, alice, barePrivate.ID, "IMG_1.MOV"); !errors.Is(err, photos.ErrInvalidMotion) {
-		t.Fatalf("a MOV without an identifier error = %v, want invalid motion", err)
-	}
-	if _, err := attach(bare, alice, barePrivate.ID, "IMG_1.mp4"); !errors.Is(err, photos.ErrInvalidMotion) {
-		t.Fatalf("a non-MOV error = %v, want invalid motion", err)
+	// Uploaded where no still waits for it, the same MOV is a video like any other.
+	result, err := s.Upload(ctx, alice, photos.ImportRequest{LibraryID: shared.ID, Name: "IMG_7.MOV", Content: bytes.NewReader(movieBytes())})
+	if err != nil || result.Asset == nil || result.Asset.Video == nil || result.Asset.Width != 320 || result.Asset.Height != 240 || len(result.Completed) != 0 {
+		t.Fatalf("Upload(MOV nobody waits for) = %+v, %v", result, err)
 	}
 }
 
-func TestALiveVideoCompletesOnlyPhotosTheCallerMayChangeInThatLibrary(t *testing.T) {
-	s, _ := liveService(t, liveID)
+func TestALiveVideoCompletesOnlyItsOwnPhotosThatTheCallerMayChange(t *testing.T) {
+	s, worker, root := videoService(t, liveProbe(liveID))
 	alicePrivate, shared := libraries(t, s, alice)
 	bobPrivate, _ := libraries(t, s, bob)
-	bobs := importStill(t, s, bob, bobPrivate.ID, "IMG_3.jpg", appleJPEG(t, liveID))
-	bobsShared := importStill(t, s, bob, shared.ID, "IMG_3.jpg", appleJPEG(t, liveID))
-
-	if _, err := attach(s, alice, alicePrivate.ID, "IMG_3.MOV"); !errors.Is(err, photos.ErrNoLiveStill) {
-		t.Fatalf("another member's photo was completed from alice's library: %v", err)
+	importStill(t, s, alice, alicePrivate.ID, "IMG_1.jpg", appleJPEG(t, "abc"))
+	importStill(t, s, alice, alicePrivate.ID, "IMG_2.jpg", jpegBytes(t))
+	bobs := map[string]string{
+		bobPrivate.ID: importStill(t, s, bob, bobPrivate.ID, "IMG_3.jpg", appleJPEG(t, liveID)).ID,
+		shared.ID:     importStill(t, s, bob, shared.ID, "IMG_3.jpg", appleJPEG(t, liveID)).ID,
 	}
-	if _, err := attach(s, alice, bobPrivate.ID, "IMG_3.MOV"); !errors.Is(err, photos.ErrNotFound) {
-		t.Fatalf("attaching into bob's private library error = %v, want not found", err)
+	viewer := admin
+	viewer.Viewing = []photos.ViewingGrant{{GrantID: "grant:1", OwnerUserID: bob.UserID, ExpiresAt: time.Now().Add(time.Hour)}}
+	stored := objectFiles(t, root)
+	for _, tc := range []struct {
+		name       string
+		who        photos.Principal
+		library    string
+		video      string
+		identifier string
+		want       error
+	}{
+		{"another photo of that name", alice, alicePrivate.ID, "IMG_1.MOV", liveID, photos.ErrNoLiveStill},
+		{"a photo of that name without an identifier", alice, alicePrivate.ID, "IMG_2.MOV", liveID, photos.ErrNoLiveStill},
+		{"a video without an identifier", alice, alicePrivate.ID, "IMG_1.MOV", "", photos.ErrInvalidMotion},
+		{"no MOV", alice, alicePrivate.ID, "IMG_1.mp4", "abc", photos.ErrInvalidMotion},
+		{"a library she does not see", alice, bobPrivate.ID, "IMG_3.MOV", liveID, photos.ErrNotFound},
+		{"a library he only views", viewer, bobPrivate.ID, "IMG_3.MOV", liveID, photos.ErrForbidden},
+		{"a shared photo of someone else", alice, shared.ID, "IMG_3.MOV", liveID, photos.ErrNoLiveStill},
+	} {
+		worker.probe = liveProbe(tc.identifier)
+		if completed, err := attach(s, tc.who, tc.library, tc.video); !errors.Is(err, tc.want) || len(completed) != 0 || !slices.Equal(objectFiles(t, root), stored) {
+			t.Errorf("%s: completed %+v, %v; want %v and nothing stored", tc.name, completed, err, tc.want)
+		}
 	}
-	if _, err := attach(s, alice, shared.ID, "IMG_3.MOV"); !errors.Is(err, photos.ErrNoLiveStill) {
-		t.Fatalf("alice completed bob's shared photo: %v", err)
-	}
-	for _, library := range []string{bobPrivate.ID, shared.ID} {
-		completed, err := attach(s, bob, library, "IMG_3.MOV")
-		if err != nil || len(completed) != 1 || (completed[0].ID != bobs.ID && completed[0].ID != bobsShared.ID) {
-			t.Fatalf("bob completing his own photo in %s = %+v, %v", library, completed, err)
+	worker.probe = liveProbe(liveID)
+	for library, still := range bobs {
+		if completed, err := attach(s, bob, library, "IMG_3.MOV"); err != nil || !sameIDs(completed, still) {
+			t.Errorf("bob completing his own photo in %s = %+v, %v", library, completed, err)
 		}
 	}
 }
 
 func TestStillsImportedBeforeIdentifiersWereKeptAreReadByName(t *testing.T) {
-	s, root := liveService(t, liveID)
+	s, _, root := videoService(t, liveProbe(liveID))
 	private, _ := libraries(t, s, alice)
 	older := importStill(t, s, alice, private.ID, "IMG_5.HEIC", appleJPEG(t, liveID))
 	renamed := importStill(t, s, alice, private.ID, "beach.jpg", appleJPEG(t, liveID))
@@ -132,31 +115,19 @@ func TestStillsImportedBeforeIdentifiersWereKeptAreReadByName(t *testing.T) {
 	if _, err := catalogDB(t, root).Exec("UPDATE objects SET live_id = NULL"); err != nil {
 		t.Fatal(err)
 	}
-	completed, err := attach(s, alice, private.ID, "img_5.mov")
-	if err != nil {
-		t.Fatalf("AttachLiveVideo() error = %v", err)
-	}
 	// Both photos share the original, so reading one names both.
-	if !sameIDs(completed, older.ID, renamed.ID) {
-		t.Fatalf("completed %+v; want both photos of that original", completed)
+	if completed, err := attach(s, alice, private.ID, "img_5.mov"); err != nil || !sameIDs(completed, older.ID, renamed.ID) {
+		t.Fatalf("completed %+v, %v; want both photos of that original", completed, err)
 	}
 }
 
 // sameIDs reports whether assets are exactly the photos with these IDs, in
 // any order.
 func sameIDs(assets []photos.Asset, ids ...string) bool {
-	if len(assets) != len(ids) {
-		return false
-	}
-	want := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		want[id] = true
-	}
+	var got []string
 	for _, asset := range assets {
-		if !want[asset.ID] {
-			return false
-		}
-		delete(want, asset.ID)
+		got = append(got, asset.ID)
 	}
-	return true
+	slices.Sort(got)
+	return slices.Equal(got, slices.Sorted(slices.Values(ids)))
 }

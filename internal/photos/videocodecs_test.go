@@ -51,20 +51,13 @@ func TestRealVideoCodecs(t *testing.T) {
 		"camera.avi":    encode("camera.avi", append(append([]string{}, source...), "-c:v", "mjpeg", "-c:a", "pcm_s16le", "-shortest")...),
 		"camcorder.mts": encode("camcorder.mts", append(append(append([]string{}, source...), h264...), "-f", "mpegts")...),
 	}
-	service, err := photos.Open(filepath.Join(dir, "store"), photos.Options{Media: ffmpegworker.Local{Tools: tools}, DisableCapacityReserve: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = service.Close() }()
+	service := openPhotos(t, filepath.Join(dir, "store"), photos.Options{Media: ffmpegworker.Local{Tools: tools}, DisableCapacityReserve: true})
 	private, _ := libraries(t, service, alice)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	for name, content := range files {
 		t.Run(name, func(t *testing.T) {
-			asset, err := service.Import(ctx, alice, photos.ImportRequest{LibraryID: private.ID, Name: name, Content: bytes.NewReader(content)})
-			if err != nil {
-				t.Fatalf("Import() error = %v", err)
-			}
+			asset := importPhoto(t, service, alice, private.ID, "", name, content)
 			if asset.Video == nil || asset.Video.Duration < 2.9 || asset.Video.Duration > 3.2 {
 				t.Fatalf("video = %+v", asset.Video)
 			}
@@ -78,15 +71,7 @@ func TestRealVideoCodecs(t *testing.T) {
 			if name == "landscape.mp4" && (asset.TakenAt == nil || !asset.TakenAt.Equal(time.Date(2024, 5, 1, 10, 20, 30, 0, time.UTC))) {
 				t.Fatalf("taken at %v", asset.TakenAt)
 			}
-			for {
-				processed, err := service.ProcessMediaJob(ctx)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if !processed {
-					break
-				}
-			}
+			processAll(t, service)
 			for _, open := range []func() (photos.Content, error){
 				func() (photos.Content, error) { return service.Thumbnail(ctx, alice, asset.ID) },
 				func() (photos.Content, error) { return service.Preview(ctx, alice, asset.ID) },

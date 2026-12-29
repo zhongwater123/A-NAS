@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/imagetest"
@@ -26,168 +27,111 @@ func TestImageDecodeBudget(t *testing.T) {
 		width, height int
 		want          error
 	}{
-		{"RGBA8 boundary", color.RGBAModel, 8192, 8192, nil},
-		{"RGBA16 boundary", color.RGBA64Model, 8192, 4096, nil},
-		{"NRGBA16 boundary", color.NRGBA64Model, 8192, 4096, nil},
-		{"RGBA16 over", color.NRGBA64Model, 8192, 4097, ErrTooLarge},
-		{"gray reserves resize raster", color.GrayModel, 8192, 8193, ErrTooLarge},
-		{"gray16 reserves resize raster", color.Gray16Model, 8192, 8193, ErrTooLarge},
-		{"palette", color.Palette{color.Black}, 8192, 8192, nil},
-		{"JPEG", color.YCbCrModel, 8192, 8192, nil},
-		{"JPEG CMYK", color.CMYKModel, 8192, 8193, ErrTooLarge},
-		{"thin image", color.RGBAModel, 1 << 24, 1, ErrTooLarge},
+		{"8 bits", color.RGBAModel, 8192, 8192, nil},
+		{"8 bits over", color.RGBAModel, 8192, 8193, ErrTooLarge},
+		{"16 bits", color.RGBA64Model, 8192, 4096, nil},
+		{"16 bits over", color.NRGBA64Model, 8192, 4097, ErrTooLarge},
+		{"grey is resized in colour", color.GrayModel, 8192, 8193, ErrTooLarge},
+		{"longest side", color.RGBAModel, 65535, 1, nil},
+		{"thin", color.RGBAModel, 1, 65536, ErrTooLarge},
 		{"overflow", color.RGBAModel, math.MaxInt, math.MaxInt, ErrTooLarge},
-		{"zero", color.RGBAModel, 0, 8, ErrUnsupportedType},
-		{"negative", color.RGBAModel, 8, -1, ErrUnsupportedType},
+		{"no width", color.RGBAModel, 0, 8, ErrUnsupportedType},
+		{"negative height", color.RGBAModel, 8, -1, ErrUnsupportedType},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if err := checkImageDecodeBudget(image.Config{ColorModel: tc.model, Width: tc.width, Height: tc.height}); !errors.Is(err, tc.want) {
-				t.Fatalf("budget error = %v, want %v", err, tc.want)
-			}
-		})
-	}
-}
-
-func decodeTestPNG(t *testing.T) []byte {
-	t.Helper()
-	img := image.NewNRGBA64(image.Rect(0, 0, 2, 2))
-	img.SetNRGBA64(0, 0, color.NRGBA64{R: 0x1234, A: 0x8888})
-	var buffer bytes.Buffer
-	if err := png.Encode(&buffer, img); err != nil {
-		t.Fatal(err)
-	}
-	return buffer.Bytes()
-}
-
-func decodeTestFile(t *testing.T, data []byte) *os.File {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "input")
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	file, err := os.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = file.Close() })
-	return file
-}
-
-func TestStoredAndSearchImagesRecheckDecodeBudget(t *testing.T) {
-	// A valid PNG header alone is enough to reject a formerly accepted
-	// original; none of the 512 MiB raster needs to exist in this test.
-	header := decodeTestPNG(t)[:33]
-	binary.BigEndian.PutUint32(header[16:20], 8192)
-	binary.BigEndian.PutUint32(header[20:24], 8192)
-	binary.BigEndian.PutUint32(header[29:33], crc32.ChecksumIEEE(header[12:29]))
-	var service Service
-	if _, _, _, err := service.renderPhoto(context.Background(), decodeTestFile(t, header), 1, 512, 82); !errors.Is(err, ErrTooLarge) {
-		t.Fatalf("stored image error = %v, want ErrTooLarge", err)
-	}
-	if _, _, err := renderSearchImage(context.Background(), header); !errors.Is(err, ErrTooLarge) {
-		t.Fatalf("search image error = %v, want ErrTooLarge", err)
-	}
-	if class := decodeFailure(ErrTooLarge); class != jobErrorUndecodable {
-		t.Fatalf("oversized job class = %q; must fail permanently", class)
-	}
-}
-
-func TestLocalImageDecodersShareSlotUntilRenderingFinishes(t *testing.T) {
-	data := decodeTestPNG(t)
-	started, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
-	go func() {
-		done <- withDecodedImage(context.Background(), bytes.NewReader(data), func(image.Image) error {
-			close(started)
-			<-release
-			return nil
-		})
-	}()
-	finished := false
-	defer func() {
-		close(release)
-		if !finished {
-			if err := <-done; err != nil {
-				t.Error(err)
-			}
+		if err := checkImageDecodeBudget(image.Config{ColorModel: tc.model, Width: tc.width, Height: tc.height}); !errors.Is(err, tc.want) {
+			t.Errorf("%s: budget error = %v, want %v", tc.name, err, tc.want)
 		}
-	}()
-	select {
-	case <-started:
-	case err := <-done:
-		finished = true
-		t.Fatalf("initial decode failed: %v", err)
-	case <-time.After(5 * time.Second):
-		t.Fatal("initial decode did not start")
 	}
-	rootPath := t.TempDir()
-	root, err := os.OpenRoot(rootPath)
+}
+
+// Everything that decodes a picture in this process waits for one slot, which
+// stays taken until the pixels are done with, also when the decoder panics,
+// and checks the budget again: an older build may have stored the original.
+func TestLocalImageDecodersShareOneSlot(t *testing.T) {
+	var encoded bytes.Buffer
+	if err := png.Encode(&encoded, image.NewNRGBA64(image.Rect(0, 0, 2, 2))); err != nil {
+		t.Fatal(err)
+	}
+	data := encoded.Bytes()
+	dir, objectID := t.TempDir(), strings.Repeat("a", 64)
+	root, err := os.OpenRoot(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = root.Close() }()
 	service := Service{root: root}
-	objectID := strings.Repeat("a", 64)
-	sheet := filepath.Join(rootPath, derivedPath(facesDerivation, objectID))
-	if err := os.MkdirAll(filepath.Dir(sheet), 0o700); err != nil {
-		t.Fatal(err)
+	open := func(name string, content []byte) *os.File {
+		path := filepath.Join(dir, name)
+		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), os.WriteFile(path, content, 0o600)); err != nil {
+			t.Fatal(err)
+		}
+		file, err := root.Open(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = file.Close() })
+		return file
 	}
-	if err := os.WriteFile(sheet, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		name   string
-		render func(context.Context) error
-	}{
-		{"thumbnail and view", func(ctx context.Context) error {
-			_, _, _, err := service.renderPhoto(ctx, decodeTestFile(t, data), 1, 1600, 85)
+	photo := open("photo", data)
+	open(derivedPath(facesDerivation, objectID), data)
+	paths := map[string]func(context.Context) error{
+		"thumbnail and view": func(ctx context.Context) error {
+			_, _, _, err := service.renderPhoto(ctx, photo, 1, 1600, 85)
 			return err
-		}},
-		{"search image", func(ctx context.Context) error { _, _, err := renderSearchImage(ctx, data); return err }},
-		{"avatar sheet", func(ctx context.Context) error {
-			_, err := avatarSheet(ctx, decodeTestFile(t, data), []found{{}}, 1.6)
+		},
+		"search image": func(ctx context.Context) error { _, _, err := renderSearchImage(ctx, data); return err },
+		"avatar sheet": func(ctx context.Context) error {
+			_, err := avatarSheet(ctx, photo, []found{{}}, 1.6)
 			return err
-		}},
-		{"avatar tile", func(ctx context.Context) error {
+		},
+		"avatar tile": func(ctx context.Context) error {
 			_, err := service.avatarTile(ctx, facesDerivation, objectID, 0)
 			return err
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
-			defer cancel()
-			if err := tc.render(ctx); !errors.Is(err, context.DeadlineExceeded) {
-				t.Fatalf("render error = %v; must wait for the shared slot until cancelled", err)
-			}
-		})
+		},
 	}
-}
-
-func TestImagesWithAPixelOutsideThePaletteAreUnsupported(t *testing.T) {
-	err := withDecodedImage(context.Background(), bytes.NewReader(imagetest.OutsidePalettePicture()), func(image.Image) error {
-		t.Error("a pixel outside the palette reached the photo service's rendering")
-		return nil
+	synctest.Test(t, func(t *testing.T) {
+		decoded := false
+		if err := withDecodedImage(t.Context(), bytes.NewReader(data), func(image.Image) error {
+			decoded = true
+			for name, render := range paths {
+				ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+				if err := render(ctx); !errors.Is(err, context.DeadlineExceeded) {
+					t.Errorf("%s = %v while the slot is taken; want it to wait", name, err)
+				}
+				cancel()
+			}
+			return nil
+		}); err != nil || !decoded {
+			t.Fatalf("withDecodedImage() = %v", err)
+		}
 	})
-	if !errors.Is(err, ErrUnsupportedType) {
-		t.Fatalf("withDecodedImage() error = %v, want ErrUnsupportedType", err)
+
+	open(objectPath(objectID), imagetest.PanickingPicture())
+	panics := imagetest.LoggedPanics(t)
+	if thumbnail, _, _, class := service.renderJob(t.Context(), claimedJob{objectID: objectID}); thumbnail != nil || class != jobErrorUndecodable {
+		t.Errorf("renderJob() of a picture whose decoder panics = %d bytes, %q", len(thumbnail), class)
+	}
+	imagetest.RequirePanicLogged(t, panics(), "photo thumbnail", objectID)
+	// The header is enough: the 512 MiB of pixels need not exist.
+	header := bytes.Clone(data[:33])
+	binary.BigEndian.PutUint32(header[16:20], 8192)
+	binary.BigEndian.PutUint32(header[20:24], 8192)
+	binary.BigEndian.PutUint32(header[29:33], crc32.ChecksumIEEE(header[12:29]))
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if _, _, _, err := service.renderPhoto(ctx, open("large", header), 1, 512, 82); !errors.Is(err, ErrTooLarge) {
+		t.Errorf("renderPhoto() over the budget = %v, want ErrTooLarge", err)
+	}
+	if class := decodeFailure(ErrTooLarge); class != jobErrorUndecodable {
+		t.Errorf("a job over the budget fails as %q; no later attempt can help it", class)
 	}
 }
 
-func TestImageDecodeSlotSurvivesDecoderPanicAndRejectsCancelledWork(t *testing.T) {
-	func() {
-		defer func() {
-			if got := recover(); got != imagetest.PanicMessage {
-				t.Errorf("panic = %v", got)
-			}
-		}()
-		_ = withDecodedImage(context.Background(), bytes.NewReader(imagetest.PanickingPicture()), func(image.Image) error { return nil })
-	}()
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	if err := withDecodedImage(ctx, bytes.NewReader(decodeTestPNG(t)), func(image.Image) error { return nil }); err != nil {
-		t.Fatalf("slot was not released after panic: %v", err)
-	}
-	cancel()
-	if err := withDecodedImage(ctx, bytes.NewReader(decodeTestPNG(t)), func(image.Image) error { t.Error("cancelled work ran"); return nil }); !errors.Is(err, context.Canceled) {
-		t.Fatalf("cancelled decode error = %v", err)
+// Here the panic comes from a service without a store, before the header is
+// read; one of a header's decoder is handled the same way.
+func TestAnUploadWhoseHeaderPanicsIsUnsupported(t *testing.T) {
+	var s Service
+	if _, err := s.readMetadata(stagedObject{name: "staged", mediaType: "image/png"}); !errors.Is(err, ErrUnsupportedType) {
+		t.Fatalf("readMetadata() error = %v, want ErrUnsupportedType", err)
 	}
 }

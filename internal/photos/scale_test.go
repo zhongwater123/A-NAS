@@ -45,20 +45,16 @@ func TestScaleBaseline(t *testing.T) {
 		{UserID: "user:carol", Username: "carol"}, {UserID: "user:dave", Username: "dave", Admin: true},
 	}
 	private := make(map[string]Library)
-	var shared Library
 	for _, member := range members {
 		libraries, err := service.Libraries(ctx, member)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, lib := range libraries {
-			if lib.Kind == LibraryKindShared {
-				shared = lib
-			} else {
-				private[member.UserID] = lib
-			}
+			private[lib.OwnerUserID] = lib // the shared one has no owner
 		}
 	}
+	shared := private[""]
 
 	// Most uploads land in the library root, as the desktop uploads there; a
 	// fifth go to one of 20 directories. One photo in 20 is a copy of another
@@ -120,25 +116,18 @@ func TestScaleBaseline(t *testing.T) {
 	viewer := dave
 	viewer.Viewing = []ViewingGrant{{GrantID: "viewing:1", OwnerUserID: alice.UserID, ExpiresAt: time.Unix(0, clock.Load()).Add(24 * time.Hour)}}
 	aliceLibrary := private[alice.UserID]
-	deepCursor := func(listing func(cursor string) (string, error), pages int) string {
-		cursor := ""
-		for range pages {
-			next, err := listing(cursor)
-			if err != nil {
-				t.Fatal(err)
-			}
-			cursor = next
+	var timelineCursor, rootCursor string
+	for range 20 {
+		page, err := service.Timeline(ctx, alice, aliceLibrary.ID, timelineCursor, 120)
+		if err != nil {
+			t.Fatal(err)
 		}
-		return cursor
+		listing, err := service.ListDirectory(ctx, alice, aliceLibrary.ID, "", rootCursor, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		timelineCursor, rootCursor = page.Next, listing.Next
 	}
-	timelineCursor := deepCursor(func(cursor string) (string, error) {
-		page, err := service.Timeline(ctx, alice, aliceLibrary.ID, cursor, 120)
-		return page.Next, err
-	}, 20)
-	rootCursor := deepCursor(func(cursor string) (string, error) {
-		listing, err := service.ListDirectory(ctx, alice, aliceLibrary.ID, "", cursor, 100)
-		return listing.Next, err
-	}, 20)
 
 	operations := []struct {
 		name string

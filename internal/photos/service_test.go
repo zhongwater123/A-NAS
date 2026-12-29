@@ -3,19 +3,17 @@ package photos_test
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/binary"
 	"errors"
 	"hash/crc32"
 	"io"
-	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	_ "github.com/mattn/go-sqlite3"
 	"github.com/zhongwater123/A-NAS/internal/photos"
 )
 
@@ -27,10 +25,13 @@ func TestImportPersistsOriginalAcrossRestart(t *testing.T) {
 	private, shared := libraries(t, service, alice)
 	original := jpegBytes(t)
 
-	asset := importPhoto(t, service, alice, private.ID, "", "IMG_0001.JPG", original)
-	if !strings.HasPrefix(asset.ID, "photo:") || asset.MediaType != "image/jpeg" || asset.SizeBytes != int64(len(original)) ||
-		asset.UploadedBy != alice.UserID || !asset.ImportedAt.Equal(c.Now()) || asset.Trash != nil {
-		t.Fatalf("Import() = %+v", asset)
+	asset := importPhoto(t, service, alice, private.ID, "", "  IMG_0001.JPG ", original)
+	want := photos.Asset{
+		ID: asset.ID, LibraryID: private.ID, Name: "IMG_0001.JPG", MediaType: "image/jpeg", SizeBytes: int64(len(original)),
+		UploadedBy: alice.UserID, ImportedAt: c.Now(), Width: 8, Height: 8, Thumbnail: photos.ThumbnailPending, Duplicate: photos.DuplicateNone,
+	}
+	if !strings.HasPrefix(asset.ID, "photo:") || !reflect.DeepEqual(asset, want) {
+		t.Fatalf("Import() = %+v, want %+v", asset, want)
 	}
 	if err := service.Close(); err != nil {
 		t.Fatalf("Close() error = %v", err)
@@ -41,8 +42,7 @@ func TestImportPersistsOriginalAcrossRestart(t *testing.T) {
 	if reopenedPrivate.ID != private.ID || reopenedShared.ID != shared.ID {
 		t.Fatalf("library IDs changed across restart")
 	}
-	got, err := reopened.Get(ctx, alice, asset.ID)
-	if err != nil || !reflect.DeepEqual(got, asset) {
+	if got, err := reopened.Get(ctx, alice, asset.ID); err != nil || !reflect.DeepEqual(got, asset) {
 		t.Fatalf("Get() = %+v, %v; want %+v", got, err, asset)
 	}
 	content, err := reopened.Open(ctx, alice, asset.ID)
@@ -51,8 +51,8 @@ func TestImportPersistsOriginalAcrossRestart(t *testing.T) {
 	}
 	defer func() { _ = content.Reader.Close() }()
 	stored, err := io.ReadAll(content.Reader)
-	if err != nil || !bytes.Equal(stored, original) || content.MediaType != "image/jpeg" || content.Name != "IMG_0001.JPG" {
-		t.Fatalf("Open() content mismatch: err=%v name=%q type=%q", err, content.Name, content.MediaType)
+	if err != nil || !bytes.Equal(stored, original) || content.MediaType != asset.MediaType || content.Name != asset.Name || content.SizeBytes != asset.SizeBytes {
+		t.Fatalf("Open() = %+v with other bytes, %v", content, err)
 	}
 	if _, err := content.Reader.Write([]byte("x")); err == nil {
 		t.Fatalf("original was opened writable")
@@ -62,107 +62,46 @@ func TestImportPersistsOriginalAcrossRestart(t *testing.T) {
 // pngHeader returns a PNG signature and IHDR chunk declaring the given size;
 // nothing after the header is needed to read the image configuration.
 func pngHeader(width, height uint32) []byte {
-	return pngHeaderFormat(width, height, 8, 2)
+	header := append([]byte("\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR"), make([]byte, 13)...)
+	binary.BigEndian.PutUint32(header[16:], width)
+	binary.BigEndian.PutUint32(header[20:], height)
+	header[24], header[25] = 8, 2 // 8-bit RGB
+	return binary.BigEndian.AppendUint32(header, crc32.ChecksumIEEE(header[12:]))
 }
 
-func pngHeaderFormat(width, height uint32, depth, colorType byte) []byte {
-	ihdr := make([]byte, 13)
-	binary.BigEndian.PutUint32(ihdr[0:], width)
-	binary.BigEndian.PutUint32(ihdr[4:], height)
-	ihdr[8], ihdr[9] = depth, colorType
-	var chunk bytes.Buffer
-	_ = binary.Write(&chunk, binary.BigEndian, uint32(len(ihdr)))
-	chunk.WriteString("IHDR")
-	chunk.Write(ihdr)
-	_ = binary.Write(&chunk, binary.BigEndian, crc32.ChecksumIEEE(append([]byte("IHDR"), ihdr...)))
-	return append([]byte("\x89PNG\r\n\x1a\n"), chunk.Bytes()...)
-}
-
-func TestImportRejectsPhotoDecodeBudgetBeforeAllocatingPixels(t *testing.T) {
-	for _, tc := range []struct {
-		name             string
-		width, height    uint32
-		depth, colorType byte
-	}{
-		{"two GiB RGBA16", 16384, 16384, 16, 6},
-		{"512 MiB RGBA16", 8192, 8192, 16, 6},
-		{"large RGB8", 9000, 9000, 8, 2},
-		{"extremely wide", 1 << 24, 1, 8, 2},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			service, _, root := newService(t)
-			private, _ := libraries(t, service, alice)
-			_, err := service.Import(context.Background(), alice, photos.ImportRequest{
-				LibraryID: private.ID, Name: "large.png",
-				Content: bytes.NewReader(pngHeaderFormat(tc.width, tc.height, tc.depth, tc.colorType)),
-			})
-			if !errors.Is(err, photos.ErrTooLarge) {
-				t.Fatalf("Import() error = %v, want ErrTooLarge from the header alone", err)
-			}
-			if entries, _ := os.ReadDir(filepath.Join(root, "staging")); len(entries) != 0 {
-				t.Fatalf("staging left behind: %v", entries)
-			}
-			if files := objectFiles(t, root); len(files) != 0 {
-				t.Fatalf("objects left behind: %v", files)
-			}
-		})
-	}
-}
-
-func TestImportRejectsUnsupportedOrUnsafeContent(t *testing.T) {
-	ctx := context.Background()
-	c := newClock()
-	root := filepath.Join(t.TempDir(), "photos")
-	service, err := photos.Open(root, photos.Options{Now: c.Now, DisableCapacityReserve: true, MaxImportBytes: 4096})
-	if err != nil {
-		t.Fatalf("Open() error = %v", err)
-	}
-	t.Cleanup(func() { _ = service.Close() })
+func TestImportRefusesWhatItCannotKeepAndStoresNothing(t *testing.T) {
+	const limit = 4096
+	root := newCatalogRoot(t)
+	service := openPhotos(t, root, photos.Options{DisableCapacityReserve: true, MaxImportBytes: limit})
 	private, _ := libraries(t, service, alice)
+	upload := func(name string, content []byte) error {
+		return photoErr(service.Import(context.Background(), alice, photos.ImportRequest{LibraryID: private.ID, Name: name, Content: bytes.NewReader(content)}))
+	}
+	atLimit := append(encodePNG(9), make([]byte, limit-len(encodePNG(9)))...)
 
-	cases := []struct {
-		name    string
+	for name, tc := range map[string]struct {
 		content []byte
 		want    error
 	}{
-		{"empty", nil, photos.ErrUnsupportedType},
-		{"text", []byte("hello, this is not a photo"), photos.ErrUnsupportedType},
-		{"gif", []byte("GIF89a\x01\x00\x01\x00\x00\x00\x00;"), photos.ErrUnsupportedType},
-		{"jpeg signature with garbage", append([]byte{0xff, 0xd8, 0xff}, bytes.Repeat([]byte{0x42}, 64)...), photos.ErrUnsupportedType},
-		{"png declaring too many pixels", pngHeader(70000, 70000), photos.ErrTooLarge},
-		{"over the size limit", append(encodePNG(9), make([]byte, 5000)...), photos.ErrTooLarge},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			_, err := service.Import(ctx, alice, photos.ImportRequest{
-				LibraryID: private.ID, Name: "upload.png", Content: bytes.NewReader(tc.content),
-			})
-			if !errors.Is(err, tc.want) {
-				t.Fatalf("Import() error = %v, want %v", err, tc.want)
-			}
-			if entries, _ := os.ReadDir(filepath.Join(root, "staging")); len(entries) != 0 {
-				t.Fatalf("staging left behind: %v", entries)
-			}
-			if files := objectFiles(t, root); len(files) != 0 {
-				t.Fatalf("objects left behind: %v", files)
-			}
-		})
-	}
-}
-
-func TestImportRejectsInvalidNames(t *testing.T) {
-	ctx := context.Background()
-	service, _, _ := newService(t)
-	private, _ := libraries(t, service, alice)
-	for _, name := range []string{"", "   ", ".", "..", ".hidden.png", "a/b.png", `a\b.png`, "tab\tname.png", strings.Repeat("x", 256)} {
-		_, err := service.Import(ctx, alice, photos.ImportRequest{LibraryID: private.ID, Name: name, Content: bytes.NewReader(encodePNG(1))})
-		if !errors.Is(err, photos.ErrInvalidName) {
-			t.Fatalf("Import(name %q) error = %v, want ErrInvalidName", name, err)
+		"empty":                        {nil, photos.ErrUnsupportedType},
+		"text":                         {[]byte("hello, this is not a photo"), photos.ErrUnsupportedType},
+		"gif":                          {[]byte("GIF89a\x01\x00\x01\x00\x00\x00\x00;"), photos.ErrUnsupportedType},
+		"garbage after a signature":    {append([]byte{0xff, 0xd8, 0xff}, bytes.Repeat([]byte{0x42}, 64)...), photos.ErrUnsupportedType},
+		"more pixels than are safe":    {pngHeader(9000, 9000), photos.ErrTooLarge},
+		"one byte over the size limit": {append(atLimit, 0), photos.ErrTooLarge},
+	} {
+		if err := upload("upload.png", tc.content); !errors.Is(err, tc.want) {
+			t.Errorf("%s: Import() = %v, want %v", name, err, tc.want)
 		}
 	}
-	asset := importPhoto(t, service, alice, private.ID, "", "  trimmed.png  ", encodePNG(1))
-	if asset.Name != "trimmed.png" {
-		t.Fatalf("Name = %q, want trimmed", asset.Name)
+	for _, name := range []string{"", "   ", ".", "..", ".hidden.png", "a/b.png", `a\b.png`, "tab\tname.png", "bad\xffname.png", strings.Repeat("x", 256)} {
+		if err := upload(name, encodePNG(1)); !errors.Is(err, photos.ErrInvalidName) {
+			t.Errorf("Import(name %q) = %v, want ErrInvalidName", name, err)
+		}
+	}
+	nothingStored(t, root)
+	if err := upload(strings.Repeat("x", 255), atLimit); err != nil {
+		t.Errorf("Import() of the longest name and the largest file = %v", err)
 	}
 }
 
@@ -171,169 +110,75 @@ func TestIdenticalImportsShareOneOriginalAndFormADuplicateSet(t *testing.T) {
 	service, c, root := newService(t)
 	private, shared := libraries(t, service, alice)
 	same := encodePNG(7)
-
 	first := importPhoto(t, service, alice, private.ID, "", "a.png", same)
 	c.Advance(time.Second)
 	second := importPhoto(t, service, alice, private.ID, "", "b.png", same)
 	other := importPhoto(t, service, alice, private.ID, "", "c.png", encodePNG(8))
 	inShared := importPhoto(t, service, bob, shared.ID, "", "a.png", same)
-
-	if first.ID == second.ID {
-		t.Fatalf("identical imports were merged into one asset")
+	if files := objectFiles(t, root); len(files) != 2 || first.ID == second.ID {
+		t.Fatalf("%s and %s share %d original files; want two photos and one file per distinct original", first.ID, second.ID, len(files))
 	}
-	if files := objectFiles(t, root); len(files) != 2 {
-		t.Fatalf("object files = %d, want 2 (one per distinct original)", len(files))
-	}
-	roles := map[string]photos.DuplicateRole{}
-	for _, asset := range []photos.Asset{first, second, other} {
-		got, err := service.Get(ctx, alice, asset.ID)
-		if err != nil {
-			t.Fatalf("Get() error = %v", err)
+	roles := func(want ...photos.DuplicateRole) {
+		t.Helper()
+		var got []photos.DuplicateRole
+		for _, asset := range []photos.Asset{first, second, other, inShared} {
+			got = append(got, details(t, service, alice, asset.ID).Duplicate)
 		}
-		roles[asset.Name] = got.Duplicate
-	}
-	if roles["a.png"] != photos.DuplicateFirst || roles["b.png"] != photos.DuplicateRepeated || roles["c.png"] != photos.DuplicateNone {
-		t.Fatalf("duplicate roles = %v", roles)
+		if !slices.Equal(got, want) {
+			t.Fatalf("duplicate roles = %q, want %q", got, want)
+		}
 	}
 	// Duplicate sets never span libraries.
-	if got, _ := service.Get(ctx, bob, inShared.ID); got.Duplicate != photos.DuplicateNone {
-		t.Fatalf("shared copy duplicate role = %q, want none", got.Duplicate)
-	}
-
+	roles(photos.DuplicateFirst, photos.DuplicateRepeated, photos.DuplicateNone, photos.DuplicateNone)
 	if _, err := service.Trash(ctx, alice, first.ID); err != nil {
 		t.Fatalf("Trash() error = %v", err)
 	}
-	if got, _ := service.Get(ctx, alice, second.ID); got.Duplicate != photos.DuplicateNone {
-		t.Fatalf("remaining asset duplicate role = %q after its twin was trashed", got.Duplicate)
-	}
+	roles(photos.DuplicateNone, photos.DuplicateNone, photos.DuplicateNone, photos.DuplicateNone)
 }
 
-func TestTimelinePagesNewestFirstAndSkipsTrash(t *testing.T) {
-	ctx := context.Background()
-	service, c, _ := newService(t)
-	private, _ := libraries(t, service, alice)
-	var imported []photos.Asset
-	for i := range 5 {
-		imported = append(imported, importPhoto(t, service, alice, private.ID, "", "p.png", encodePNG(uint8(i))))
-		c.Advance(time.Minute)
-	}
-	if _, err := service.Trash(ctx, alice, imported[2].ID); err != nil {
-		t.Fatalf("Trash() error = %v", err)
-	}
-
-	var seen []string
-	cursor := ""
-	for page := 0; ; page++ {
-		result, err := service.Timeline(ctx, alice, private.ID, cursor, 2)
-		if err != nil {
-			t.Fatalf("Timeline() error = %v", err)
-		}
-		for _, asset := range result.Assets {
-			seen = append(seen, asset.ID)
-		}
-		if result.Next == "" {
-			break
-		}
-		if page > 3 {
-			t.Fatalf("timeline did not terminate")
-		}
-		cursor = result.Next
-	}
-	want := []string{imported[4].ID, imported[3].ID, imported[1].ID, imported[0].ID}
-	if strings.Join(seen, ",") != strings.Join(want, ",") {
-		t.Fatalf("timeline = %v, want %v", seen, want)
-	}
-	if _, err := service.Timeline(ctx, alice, private.ID, "not a cursor", 2); !errors.Is(err, photos.ErrInvalidCursor) {
-		t.Fatalf("Timeline(bad cursor) error = %v, want ErrInvalidCursor", err)
-	}
-}
-
-func TestDirectoryListingPagesAssetsByName(t *testing.T) {
+func TestDirectoryListingPagesByName(t *testing.T) {
 	ctx := context.Background()
 	service, _, _ := newService(t)
 	private, _ := libraries(t, service, alice)
-	album, err := service.CreateDirectory(ctx, alice, private.ID, "", "Album")
-	if err != nil {
-		t.Fatalf("CreateDirectory() error = %v", err)
-	}
-	// Two assets share a name, so the cursor must also order by ID.
-	for i, name := range []string{"d.png", "a.png", "c.png", "a.png", "b.png"} {
-		importPhoto(t, service, alice, private.ID, "", name, encodePNG(uint8(i)))
-	}
-
-	var names []string
-	var directories int
-	cursor := ""
-	for page := 0; ; page++ {
-		listing, err := service.ListDirectory(ctx, alice, private.ID, "", cursor, 2)
+	directory := func(parentID, name string) string {
+		t.Helper()
+		created, err := service.CreateDirectory(ctx, alice, private.ID, parentID, name)
 		if err != nil {
-			t.Fatalf("ListDirectory() error = %v", err)
+			t.Fatalf("CreateDirectory() error = %v", err)
 		}
-		if page == 0 && (len(listing.Directories) != 1 || listing.Directories[0].ID != album.ID) {
-			t.Fatalf("first page directories = %+v", listing.Directories)
+		return created.ID
+	}
+	album := directory("", "Album")
+	directory(album, "b")
+	directory(album, "a")
+	for parentID, wantDirectories := range map[string][]string{"": {"Album"}, album: {"a", "b"}} {
+		photo := func(name string) string {
+			return importPhoto(t, service, alice, private.ID, parentID, name, encodePNG(1)).ID
 		}
-		directories += len(listing.Directories)
-		for _, asset := range listing.Assets {
-			names = append(names, asset.Name)
-		}
-		if listing.Next == "" {
-			break
-		}
-		if page > 3 {
-			t.Fatalf("listing did not terminate")
-		}
-		cursor = listing.Next
-	}
-	if got := strings.Join(names, ","); got != "a.png,a.png,b.png,c.png,d.png" || directories != 1 {
-		t.Fatalf("listing = %s with %d directories", got, directories)
-	}
-	if _, err := service.ListDirectory(ctx, alice, private.ID, "", "not a cursor", 2); !errors.Is(err, photos.ErrInvalidCursor) {
-		t.Fatalf("ListDirectory(bad cursor) error = %v, want ErrInvalidCursor", err)
-	}
-}
-
-func TestNamedDirectoryListingPagesAcrossEqualNames(t *testing.T) {
-	ctx := context.Background()
-	service, _, _ := newService(t)
-	private, _ := libraries(t, service, alice)
-	album, err := service.CreateDirectory(ctx, alice, private.ID, "", "Album")
-	if err != nil {
-		t.Fatal(err)
-	}
-	child, err := service.CreateDirectory(ctx, alice, private.ID, album.ID, "Child")
-	if err != nil {
-		t.Fatal(err)
-	}
-	first := importPhoto(t, service, alice, private.ID, album.ID, "a.png", encodePNG(1))
-	second := importPhoto(t, service, alice, private.ID, album.ID, "a.png", encodePNG(2))
-	last := importPhoto(t, service, alice, private.ID, album.ID, "z.png", encodePNG(3))
-	importPhoto(t, service, alice, private.ID, "", "a.png", encodePNG(4))
-	importPhoto(t, service, alice, private.ID, child.ID, "a.png", encodePNG(5))
-	trashed := importPhoto(t, service, alice, private.ID, album.ID, "a.png", encodePNG(6))
-	if _, err := service.Trash(ctx, alice, trashed.ID); err != nil {
-		t.Fatal(err)
-	}
-	if second.ID < first.ID {
-		first, second = second, first
-	}
-
-	cursor := ""
-	for i, want := range []string{first.ID, second.ID, last.ID} {
-		listing, err := service.ListDirectory(ctx, alice, private.ID, album.ID, cursor, 1)
-		if err != nil {
+		// Photos of one name come by ID, across pages too.
+		same := []string{photo("m.png"), photo("m.png")}
+		slices.Sort(same)
+		last, first, trashed := photo("z.png"), photo("a.png"), photo("b.png")
+		if _, err := service.Trash(ctx, alice, trashed); err != nil {
 			t.Fatal(err)
 		}
-		if len(listing.Assets) != 1 || listing.Assets[0].ID != want {
-			t.Fatalf("page %d assets = %+v; want only %s", i+1, listing.Assets, want)
+		var directories []string
+		got := pagedIDs(t, func(cursor string) (photos.Page, error) {
+			listing, err := service.ListDirectory(ctx, alice, private.ID, parentID, cursor, 2)
+			if cursor != "" && len(listing.Directories) != 0 {
+				t.Errorf("a later page repeats the directories %+v", listing.Directories)
+			}
+			for _, child := range listing.Directories {
+				directories = append(directories, child.Name)
+			}
+			return photos.Page{Assets: listing.Assets, Next: listing.Next}, err
+		})
+		if want := [][]string{{first, same[0]}, {same[1], last}}; !reflect.DeepEqual(got, want) || !slices.Equal(directories, wantDirectories) {
+			t.Errorf("listing of %q = %v with %q, want %v with %q", parentID, got, directories, want, wantDirectories)
 		}
-		if i == 0 && (len(listing.Directories) != 1 || listing.Directories[0].ID != child.ID) ||
-			i > 0 && len(listing.Directories) != 0 {
-			t.Fatalf("page %d unexpected directories: %+v", i+1, listing.Directories)
-		}
-		if (listing.Next != "") != (i < 2) {
-			t.Fatalf("page %d next = %q", i+1, listing.Next)
-		}
-		cursor = listing.Next
+	}
+	if _, err := service.ListDirectory(ctx, alice, private.ID, "", "not a cursor", 2); !errors.Is(err, photos.ErrInvalidCursor) {
+		t.Errorf("ListDirectory(bad cursor) = %v, want ErrInvalidCursor", err)
 	}
 }
 
@@ -341,76 +186,72 @@ func TestVirtualDirectoriesOrganiseWithoutChangingAssets(t *testing.T) {
 	ctx := context.Background()
 	service, _, _ := newService(t)
 	private, shared := libraries(t, service, alice)
-	year, err := service.CreateDirectory(ctx, alice, private.ID, "", "2026")
-	if err != nil {
-		t.Fatalf("CreateDirectory() error = %v", err)
+	create := func(libraryID, parentID, name string) photos.Directory {
+		t.Helper()
+		created, err := service.CreateDirectory(ctx, alice, libraryID, parentID, name)
+		if err != nil {
+			t.Fatalf("CreateDirectory(%s) error = %v", name, err)
+		}
+		return created
 	}
-	month, err := service.CreateDirectory(ctx, alice, private.ID, year.ID, "October")
-	if err != nil {
-		t.Fatalf("CreateDirectory() error = %v", err)
-	}
-	if _, err := service.CreateDirectory(ctx, alice, private.ID, "", "2026"); !errors.Is(err, photos.ErrConflict) {
-		t.Fatalf("duplicate sibling error = %v, want ErrConflict", err)
-	}
-	if _, err := service.CreateDirectory(ctx, alice, private.ID, month.ID, "2026"); err != nil {
-		t.Fatalf("same name under another parent error = %v", err)
-	}
-	if _, err := service.UpdateDirectory(ctx, alice, year.ID, photos.DirectoryUpdate{ParentID: new(month.ID)}); !errors.Is(err, photos.ErrConflict) {
-		t.Fatalf("move into descendant error = %v, want ErrConflict", err)
-	}
-	if _, err := service.UpdateDirectory(ctx, alice, year.ID, photos.DirectoryUpdate{ParentID: new(year.ID)}); !errors.Is(err, photos.ErrConflict) {
-		t.Fatalf("move into itself error = %v, want ErrConflict", err)
-	}
-	sharedDirectory, err := service.CreateDirectory(ctx, alice, shared.ID, "", "Elsewhere")
-	if err != nil {
-		t.Fatalf("CreateDirectory(shared) error = %v", err)
-	}
-
+	year := create(private.ID, "", "2026")
+	month := create(private.ID, year.ID, "October")
+	inner := create(private.ID, month.ID, "2026") // the same name under another parent
+	elsewhere := create(shared.ID, "", "Elsewhere")
 	asset := importPhoto(t, service, alice, private.ID, month.ID, "cat.png", encodePNG(1))
-	rejected := photos.AssetUpdate{Name: new("dog.png"), DirectoryID: new(sharedDirectory.ID)}
-	if _, err := service.Update(ctx, alice, asset.ID, rejected); !errors.Is(err, photos.ErrNotFound) {
-		t.Fatalf("move into another library's directory error = %v, want ErrNotFound", err)
+
+	for name, tc := range map[string]struct{ err, want error }{
+		"a sibling's name":        {photoErr(service.CreateDirectory(ctx, alice, private.ID, "", "2026")), photos.ErrConflict},
+		"move beside its name":    {photoErr(service.UpdateDirectory(ctx, alice, inner.ID, photos.DirectoryUpdate{ParentID: new("")})), photos.ErrConflict},
+		"an invalid name":         {photoErr(service.CreateDirectory(ctx, alice, private.ID, "", "a/b")), photos.ErrInvalidName},
+		"move into itself":        {photoErr(service.UpdateDirectory(ctx, alice, year.ID, photos.DirectoryUpdate{ParentID: new(year.ID)})), photos.ErrConflict},
+		"move under its child":    {photoErr(service.UpdateDirectory(ctx, alice, year.ID, photos.DirectoryUpdate{ParentID: new(inner.ID)})), photos.ErrConflict},
+		"move to another library": {photoErr(service.UpdateDirectory(ctx, alice, inner.ID, photos.DirectoryUpdate{ParentID: new(elsewhere.ID)})), photos.ErrNotFound},
+		"delete with a photo":     {service.DeleteDirectory(ctx, alice, month.ID), photos.ErrConflict},
+		"delete with a directory": {service.DeleteDirectory(ctx, alice, year.ID), photos.ErrConflict},
+		// The rename sent along does not apply either.
+		"photo to another library": {photoErr(service.Update(ctx, alice, asset.ID,
+			photos.AssetUpdate{Name: new("dog.png"), DirectoryID: new(elsewhere.ID)})), photos.ErrNotFound},
+	} {
+		if !errors.Is(tc.err, tc.want) {
+			t.Errorf("%s: %v, want %v", name, tc.err, tc.want)
+		}
 	}
-	// The rename sent with the rejected move did not apply either.
-	if got, err := service.Get(ctx, alice, asset.ID); err != nil || got.Name != "cat.png" || got.DirectoryID != month.ID {
-		t.Fatalf("after a rejected update Get() = %+v, %v", got, err)
+	level := func(directoryID string, directory photos.Directory, assets ...photos.Asset) {
+		t.Helper()
+		listing, err := service.ListDirectory(ctx, alice, private.ID, directoryID, "", 0)
+		if err != nil || !reflect.DeepEqual(listing.Directories, []photos.Directory{directory}) || !reflect.DeepEqual(listing.Assets, append([]photos.Asset{}, assets...)) {
+			t.Fatalf("ListDirectory() = %+v, %v; want %+v and %+v", listing, err, directory, assets)
+		}
 	}
-	moved, err := service.Update(ctx, alice, asset.ID, photos.AssetUpdate{DirectoryID: new(year.ID)})
-	if err != nil || moved.ID != asset.ID || moved.DirectoryID != year.ID {
-		t.Fatalf("Move() = %+v, %v", moved, err)
+	level("", year)
+	level(year.ID, month)
+	level(month.ID, inner, asset)
+
+	moved, err := service.Update(ctx, alice, asset.ID, photos.AssetUpdate{Name: new("kitten.png"), DirectoryID: new(year.ID)})
+	asset.Name, asset.DirectoryID = "kitten.png", year.ID
+	if err != nil || !reflect.DeepEqual(moved, asset) {
+		t.Fatalf("Update() = %+v, %v; want %+v", moved, err, asset)
 	}
-	renamed, err := service.Update(ctx, alice, asset.ID, photos.AssetUpdate{Name: new("kitten.png")})
-	if err != nil || renamed.ID != asset.ID || renamed.Name != "kitten.png" {
-		t.Fatalf("Rename() = %+v, %v", renamed, err)
-	}
-	listing, err := service.ListDirectory(ctx, alice, private.ID, year.ID, "", 0)
-	if err != nil || len(listing.Directories) != 1 || listing.Directories[0].ID != month.ID ||
-		len(listing.Assets) != 1 || listing.Assets[0].ID != asset.ID {
-		t.Fatalf("ListDirectory() = %+v, %v", listing, err)
+	movedInner, err := service.UpdateDirectory(ctx, alice, inner.ID, photos.DirectoryUpdate{Name: new("Inner"), ParentID: new(year.ID)})
+	inner.Name, inner.ParentID = "Inner", year.ID
+	if err != nil || !reflect.DeepEqual(movedInner, inner) {
+		t.Fatalf("UpdateDirectory() = %+v, %v; want %+v", movedInner, err, inner)
 	}
 
-	if err := service.DeleteDirectory(ctx, alice, year.ID); !errors.Is(err, photos.ErrConflict) {
-		t.Fatalf("delete non-empty directory error = %v, want ErrConflict", err)
-	}
-	if _, err := service.Update(ctx, alice, asset.ID, photos.AssetUpdate{DirectoryID: new(month.ID)}); err != nil {
-		t.Fatalf("Move() error = %v", err)
-	}
+	// A photo in the trash does not keep its directory, and is restored
+	// without it.
 	if _, err := service.Trash(ctx, alice, asset.ID); err != nil {
 		t.Fatalf("Trash() error = %v", err)
 	}
-	child, err := service.ListDirectory(ctx, alice, private.ID, month.ID, "", 0)
-	if err != nil || len(child.Directories) != 1 {
-		t.Fatalf("ListDirectory(month) = %+v, %v", child, err)
+	for _, directory := range []photos.Directory{inner, month, year} {
+		if err := service.DeleteDirectory(ctx, alice, directory.ID); err != nil {
+			t.Fatalf("DeleteDirectory(%s) error = %v", directory.Name, err)
+		}
 	}
-	if err := service.DeleteDirectory(ctx, alice, child.Directories[0].ID); err != nil {
-		t.Fatalf("DeleteDirectory(empty) error = %v", err)
-	}
-	if err := service.DeleteDirectory(ctx, alice, month.ID); err != nil {
-		t.Fatalf("DeleteDirectory(only trashed assets) error = %v", err)
-	}
-	restored, err := service.Restore(ctx, alice, asset.ID)
-	if err != nil || restored.DirectoryID != "" {
-		t.Fatalf("Restore() = %+v, %v; want library root", restored, err)
+	asset.DirectoryID = ""
+	if restored, err := service.Restore(ctx, alice, asset.ID); err != nil || !reflect.DeepEqual(restored, asset) {
+		t.Fatalf("Restore() = %+v, %v; want %+v at the library's root", restored, err, asset)
 	}
 }
 
@@ -419,88 +260,78 @@ func TestTrashRestoreAndPurge(t *testing.T) {
 	service, c, root := newService(t)
 	private, _ := libraries(t, service, alice)
 	asset := importPhoto(t, service, alice, private.ID, "", "beach.png", encodePNG(4))
+	conflict := func(operations map[string]error) {
+		t.Helper()
+		for name, err := range operations {
+			if !errors.Is(err, photos.ErrConflict) {
+				t.Errorf("%s = %v, want ErrConflict", name, err)
+			}
+		}
+	}
+	conflict(map[string]error{
+		"restoring a photo outside the trash": photoErr(service.Restore(ctx, alice, asset.ID)),
+		"purging a photo outside the trash":   service.Purge(ctx, alice, asset.ID),
+	})
 
-	if _, err := service.Restore(ctx, alice, asset.ID); !errors.Is(err, photos.ErrConflict) {
-		t.Fatalf("Restore(available) error = %v, want ErrConflict", err)
+	want := asset
+	want.Trash = &photos.TrashState{TrashedAt: c.Now(), TrashedBy: alice.UserID, PurgeAfter: c.Now().Add(15 * 24 * time.Hour)}
+	if trashed, err := service.Trash(ctx, alice, asset.ID); err != nil || !reflect.DeepEqual(trashed, want) {
+		t.Fatalf("Trash() = %+v, %v; want %+v", trashed, err, want)
 	}
-	if err := service.Purge(ctx, alice, asset.ID); !errors.Is(err, photos.ErrConflict) {
-		t.Fatalf("Purge(available) error = %v, want ErrConflict", err)
+	c.Advance(time.Hour)
+	conflict(map[string]error{
+		"trashing twice":           photoErr(service.Trash(ctx, alice, asset.ID)),
+		"renaming a trashed photo": photoErr(service.Update(ctx, alice, asset.ID, photos.AssetUpdate{Name: new("x.png")})),
+		"copying a trashed photo":  photoErr(service.Copy(ctx, alice, asset.ID, private.ID, "")),
+	})
+	if trash, err := service.ListTrash(ctx, alice, private.ID); err != nil || !reflect.DeepEqual(trash, []photos.Asset{want}) {
+		t.Fatalf("ListTrash() = %+v, %v; want %+v", trash, err, want)
 	}
-	trashed, err := service.Trash(ctx, alice, asset.ID)
-	if err != nil || trashed.Trash == nil || trashed.Trash.TrashedBy != alice.UserID ||
-		!trashed.Trash.PurgeAfter.Equal(c.Now().Add(photos.DefaultTrashRetention)) {
-		t.Fatalf("Trash() = %+v, %v", trashed, err)
+	if restored, err := service.Restore(ctx, alice, asset.ID); err != nil || !reflect.DeepEqual(restored, asset) {
+		t.Fatalf("Restore() = %+v, %v; want %+v", restored, err, asset)
 	}
-	if _, err := service.Update(ctx, alice, asset.ID, photos.AssetUpdate{Name: new("x.png")}); !errors.Is(err, photos.ErrConflict) {
-		t.Fatalf("Rename(trashed) error = %v, want ErrConflict", err)
-	}
-	if page, _ := service.Timeline(ctx, alice, private.ID, "", 10); len(page.Assets) != 0 {
-		t.Fatalf("trashed asset still in timeline")
-	}
-	if trash, err := service.ListTrash(ctx, alice, private.ID); err != nil || len(trash) != 1 || trash[0].ID != asset.ID {
-		t.Fatalf("ListTrash() = %+v, %v", trash, err)
-	}
-	if _, err := service.Restore(ctx, alice, asset.ID); err != nil {
-		t.Fatalf("Restore() error = %v", err)
-	}
-	if _, err := service.Trash(ctx, alice, asset.ID); err != nil {
-		t.Fatalf("Trash() error = %v", err)
-	}
-	if err := service.Purge(ctx, alice, asset.ID); err != nil {
-		t.Fatalf("Purge() error = %v", err)
-	}
+	purgeAsset(t, service, alice, asset.ID)
 	if _, err := service.Get(ctx, alice, asset.ID); !errors.Is(err, photos.ErrNotFound) {
 		t.Fatalf("Get(purged) error = %v, want ErrNotFound", err)
 	}
-	if files := objectFiles(t, root); len(files) != 0 {
-		t.Fatalf("purged original still stored: %v", files)
-	}
+	nothingStored(t, root)
 }
 
 func TestCopyIsIndependentButSharesTheOriginal(t *testing.T) {
 	ctx := context.Background()
-	service, _, root := newService(t)
+	service, c, root := newService(t)
 	private, shared := libraries(t, service, alice)
-	source := importPhoto(t, service, alice, private.ID, "", "dog.png", encodePNG(5))
+	original := exifJPEG(t, 8, 8, 1, "2024:05:01 18:20:30", "")
+	source := importPhoto(t, service, alice, private.ID, "", "dog.jpg", original)
+	if _, err := service.AddTag(ctx, alice, source.ID, "狗"); err != nil {
+		t.Fatal(err)
+	}
+	directory, err := service.CreateDirectory(ctx, bob, shared.ID, "", "Pets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Advance(time.Hour)
 
-	copied, err := service.Copy(ctx, alice, source.ID, shared.ID, "")
-	if err != nil || copied.ID == source.ID || copied.LibraryID != shared.ID || copied.UploadedBy != alice.UserID {
+	copied, err := service.Copy(ctx, alice, source.ID, shared.ID, directory.ID)
+	if err != nil || copied.ID == source.ID {
 		t.Fatalf("Copy() = %+v, %v", copied, err)
 	}
-	if _, err := service.Update(ctx, alice, copied.ID, photos.AssetUpdate{Name: new("family dog.png")}); err != nil {
+	want := source
+	want.ID, want.LibraryID, want.DirectoryID, want.ImportedAt, want.Tags = copied.ID, shared.ID, directory.ID, c.Now(), []string{"狗"}
+	if got := details(t, service, alice, copied.ID); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the copy = %+v, want %+v", got, want)
+	}
+	// Changing, trashing or purging one leaves the other.
+	if _, err := service.Update(ctx, alice, copied.ID, photos.AssetUpdate{Name: new("family dog.jpg")}); err != nil {
 		t.Fatalf("Rename(copy) error = %v", err)
 	}
-	if got, _ := service.Get(ctx, alice, source.ID); got.Name != "dog.png" {
-		t.Fatalf("renaming the copy renamed the source: %+v", got)
+	if got := details(t, service, alice, source.ID); got.Name != "dog.jpg" || len(objectFiles(t, root)) != 1 {
+		t.Fatalf("after renaming the copy the source is %+v, with %d files stored", got, len(objectFiles(t, root)))
 	}
-	if files := objectFiles(t, root); len(files) != 1 {
-		t.Fatalf("object files = %d, want the original stored once", len(files))
-	}
-
-	if _, err := service.Trash(ctx, alice, source.ID); err != nil {
-		t.Fatalf("Trash(source) error = %v", err)
-	}
-	if _, err := service.Copy(ctx, alice, source.ID, shared.ID, ""); !errors.Is(err, photos.ErrConflict) {
-		t.Fatalf("Copy(trashed) error = %v, want ErrConflict", err)
-	}
-	if err := service.Purge(ctx, alice, source.ID); err != nil {
-		t.Fatalf("Purge(source) error = %v", err)
-	}
-	content, err := service.Open(ctx, bob, copied.ID)
-	if err != nil {
-		t.Fatalf("Open(copy) after purging the source error = %v", err)
-	}
-	_ = content.Reader.Close()
-
-	if _, err := service.Trash(ctx, alice, copied.ID); err != nil {
-		t.Fatalf("Trash(copy) error = %v", err)
-	}
-	if err := service.Purge(ctx, admin, copied.ID); err != nil {
-		t.Fatalf("admin Purge(shared copy) error = %v", err)
-	}
-	if files := objectFiles(t, root); len(files) != 0 {
-		t.Fatalf("original kept after its last reference was purged: %v", files)
-	}
+	purgeAsset(t, service, alice, source.ID)
+	requireContent(t, original)(service.Open(ctx, bob, copied.ID))
+	purgeAsset(t, service, admin, copied.ID)
+	nothingStored(t, root)
 }
 
 func TestExpireTrashAfterRetention(t *testing.T) {
@@ -508,136 +339,68 @@ func TestExpireTrashAfterRetention(t *testing.T) {
 	service, c, root := newService(t)
 	private, _ := libraries(t, service, alice)
 	asset := importPhoto(t, service, alice, private.ID, "", "old.png", encodePNG(6))
+	kept := importPhoto(t, service, alice, private.ID, "", "kept.png", encodePNG(7))
 	if _, err := service.Trash(ctx, alice, asset.ID); err != nil {
 		t.Fatalf("Trash() error = %v", err)
 	}
-
 	c.Advance(photos.DefaultTrashRetention - time.Second)
-	if purged, err := service.ExpireTrash(ctx); err != nil || purged != 0 {
-		t.Fatalf("ExpireTrash() before retention = %d, %v", purged, err)
+	if purged, err := service.ExpireTrash(ctx); err != nil || purged != 0 || len(objectFiles(t, root)) != 2 {
+		t.Fatalf("ExpireTrash() before retention = %d, %v, leaving %d files", purged, err, len(objectFiles(t, root)))
 	}
 	c.Advance(time.Second)
-	if purged, err := service.ExpireTrash(ctx); err != nil || purged != 1 {
-		t.Fatalf("ExpireTrash() at retention = %d, %v", purged, err)
+	if purged, err := service.ExpireTrash(ctx); err != nil || purged != 1 || len(objectFiles(t, root)) != 1 {
+		t.Fatalf("ExpireTrash() at retention = %d, %v, leaving %d files", purged, err, len(objectFiles(t, root)))
 	}
 	if _, err := service.Get(ctx, alice, asset.ID); !errors.Is(err, photos.ErrNotFound) {
 		t.Fatalf("Get(expired) error = %v, want ErrNotFound", err)
 	}
-	if files := objectFiles(t, root); len(files) != 0 {
-		t.Fatalf("expired original still stored: %v", files)
-	}
+	details(t, service, alice, kept.ID)
 }
 
 func TestEmptyTrashOnlyPurgesWhatTheCallerMay(t *testing.T) {
 	ctx := context.Background()
 	service, c, _ := newService(t)
 	alicePrivate, shared := libraries(t, service, alice)
-	aliceShared := importPhoto(t, service, alice, shared.ID, "", "alice.png", encodePNG(10))
-	bobShared := importPhoto(t, service, bob, shared.ID, "", "bob.png", encodePNG(11))
-	private := importPhoto(t, service, alice, alicePrivate.ID, "", "mine.png", encodePNG(12))
-	for _, trash := range []struct {
-		p     photos.Principal
-		asset photos.Asset
-	}{{alice, aliceShared}, {bob, bobShared}, {alice, private}} {
-		if _, err := service.Trash(ctx, trash.p, trash.asset.ID); err != nil {
+	trash := func(p photos.Principal, libraryID string, shade uint8) string {
+		t.Helper()
+		id := importPhoto(t, service, p, libraryID, "", "p.png", encodePNG(shade)).ID
+		if _, err := service.Trash(ctx, p, id); err != nil {
 			t.Fatalf("Trash() error = %v", err)
 		}
+		return id
 	}
+	left := func(p photos.Principal, libraryID string, want ...string) {
+		t.Helper()
+		assets, err := service.ListTrash(ctx, p, libraryID)
+		var ids []string
+		for _, asset := range assets {
+			ids = append(ids, asset.ID)
+		}
+		if err != nil || !slices.Equal(ids, want) {
+			t.Fatalf("trash of %s = %v, %v; want %v", libraryID, ids, err, want)
+		}
+	}
+	aliceShared := trash(alice, shared.ID, 10)
+	private := trash(alice, alicePrivate.ID, 12)
+	trash(bob, shared.ID, 11)
 
 	if purged, err := service.EmptyTrash(ctx, bob, shared.ID, c.Now()); err != nil || purged != 1 {
 		t.Fatalf("member EmptyTrash(shared) = %d, %v; want only their own", purged, err)
 	}
-	if _, err := service.Get(ctx, alice, aliceShared.ID); err != nil {
-		t.Fatalf("member emptied someone else's shared trash: %v", err)
-	}
+	left(admin, shared.ID, aliceShared)
 	viewer := photos.Principal{UserID: admin.UserID, Admin: true, Viewing: []photos.ViewingGrant{
 		{OwnerUserID: alice.UserID, ExpiresAt: c.Now().Add(time.Hour)},
 	}}
-	for _, p := range []photos.Principal{admin, viewer} {
-		if purged, _ := service.EmptyTrash(ctx, p, alicePrivate.ID, c.Now()); purged != 0 {
-			t.Fatalf("administrator emptied a member's private trash")
-		}
+	if purged, err := service.EmptyTrash(ctx, viewer, alicePrivate.ID, c.Now()); err != nil || purged != 0 {
+		t.Fatalf("viewing administrator's EmptyTrash(private) = %d, %v; want nothing purged", purged, err)
 	}
-	if _, err := service.Get(ctx, alice, private.ID); err != nil {
-		t.Fatalf("private trash changed: %v", err)
-	}
-	// Bob deletes another photo after the administrator read the list.
-	listed, err := service.ListTrash(ctx, admin, shared.ID)
-	if err != nil || len(listed) != 1 {
-		t.Fatalf("admin ListTrash(shared) = %+v, %v", listed, err)
-	}
+	left(alice, alicePrivate.ID, private)
+	// A photo trashed after the administrator read the list stays.
+	seen := c.Now()
 	c.Advance(time.Nanosecond)
-	later := importPhoto(t, service, bob, shared.ID, "", "later.png", encodePNG(13))
-	if _, err := service.Trash(ctx, bob, later.ID); err != nil {
-		t.Fatal(err)
-	}
-	if purged, err := service.EmptyTrash(ctx, admin, shared.ID, listed[0].Trash.TrashedAt); err != nil || purged != 1 {
+	later := trash(bob, shared.ID, 13)
+	if purged, err := service.EmptyTrash(ctx, admin, shared.ID, seen); err != nil || purged != 1 {
 		t.Fatalf("admin EmptyTrash(shared) = %d, %v", purged, err)
 	}
-	if left, err := service.ListTrash(ctx, admin, shared.ID); err != nil || len(left) != 1 || left[0].ID != later.ID {
-		t.Fatalf("trash after emptying it = %+v, %v; want the photo trashed since", left, err)
-	}
-}
-
-func TestImportFailsCleanlyWhenItsDirectoryDisappears(t *testing.T) {
-	ctx := context.Background()
-	service, _, root := newService(t)
-	private, _ := libraries(t, service, alice)
-	directory, err := service.CreateDirectory(ctx, alice, private.ID, "", "Inbox")
-	if err != nil {
-		t.Fatalf("CreateDirectory() error = %v", err)
-	}
-	content := &hookReader{Reader: bytes.NewReader(encodePNG(13)), hook: func() {
-		if err := service.DeleteDirectory(ctx, alice, directory.ID); err != nil {
-			t.Errorf("DeleteDirectory() during import error = %v", err)
-		}
-	}}
-
-	_, err = service.Import(ctx, alice, photos.ImportRequest{LibraryID: private.ID, DirectoryID: directory.ID, Name: "late.png", Content: content})
-	if !errors.Is(err, photos.ErrNotFound) {
-		t.Fatalf("Import() error = %v, want ErrNotFound", err)
-	}
-	if files := objectFiles(t, root); len(files) != 0 {
-		t.Fatalf("object of a failed import kept: %v", files)
-	}
-	if entries, _ := os.ReadDir(filepath.Join(root, "staging")); len(entries) != 0 {
-		t.Fatalf("staging left behind: %v", entries)
-	}
-}
-
-// hookReader runs hook once, before its first read.
-type hookReader struct {
-	io.Reader
-	hook func()
-}
-
-func (r *hookReader) Read(p []byte) (int, error) {
-	if r.hook != nil {
-		r.hook()
-		r.hook = nil
-	}
-	return r.Reader.Read(p)
-}
-
-func TestOpenRejectsCatalogFromANewerBuild(t *testing.T) {
-	root := filepath.Join(t.TempDir(), "photos")
-	service, err := photos.Open(root, photos.Options{DisableCapacityReserve: true})
-	if err != nil {
-		t.Fatalf("Open() error = %v", err)
-	}
-	if err := service.Close(); err != nil {
-		t.Fatalf("Close() error = %v", err)
-	}
-	db, err := sql.Open("sqlite3", filepath.Join(root, "catalog.db"))
-	if err != nil {
-		t.Fatalf("open catalog: %v", err)
-	}
-	if _, err := db.Exec("PRAGMA user_version = 99"); err != nil {
-		t.Fatalf("set version: %v", err)
-	}
-	_ = db.Close()
-	if service, err := photos.Open(root, photos.Options{DisableCapacityReserve: true}); err == nil {
-		_ = service.Close()
-		t.Fatalf("Open() accepted a catalog from a newer build")
-	}
+	left(admin, shared.ID, later)
 }

@@ -2,136 +2,90 @@ package photos_test
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"maps"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/photos"
 )
 
 func TestRemovingAnAccountHandsItsPhotosToTheAdministrator(t *testing.T) {
-	service, _, root := newService(t)
+	service, c, root := newService(t)
 	ctx := context.Background()
 	alicePrivate, shared := libraries(t, service, alice)
+	bobPrivate, _ := libraries(t, service, bob)
 	adminPrivate, _ := libraries(t, service, admin)
 	kept := importPhoto(t, service, alice, alicePrivate.ID, "", "kept.png", pngBytes(t, 1))
-	trashed := importPhoto(t, service, alice, alicePrivate.ID, "", "trashed.png", pngBytes(t, 2))
-	if _, err := service.Trash(ctx, alice, trashed.ID); err != nil {
-		t.Fatal(err)
-	}
 	inShared := importPhoto(t, service, alice, shared.ID, "", "shared.png", pngBytes(t, 3))
-	if _, err := service.CreateAlbum(ctx, admin, adminPrivate.ID, "alice 的照片"); err != nil {
-		t.Fatal(err)
-	}
-	before := len(objectFiles(t, root))
-
-	removal := photos.AccountRemoval{UserID: alice.UserID, Transfer: true, AdminID: admin.UserID, AdminUsername: "admin", Album: "alice 的照片"}
-	album, err := service.RemoveAccount(ctx, removal)
-	if err != nil {
-		t.Fatalf("RemoveAccount() error = %v", err)
-	}
-	// The administrator had an album of that name; the new one gets a number,
-	// which the notice names.
-	if album != "alice 的照片 (2)" {
-		t.Fatalf("RemoveAccount() album = %q, want alice 的照片 (2)", album)
-	}
-	albums, err := service.Albums(ctx, admin, adminPrivate.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var handed photos.Album
-	for _, album := range albums {
-		if album.Name == "alice 的照片 (2)" {
-			handed = album
+	for _, trashed := range []photos.Asset{
+		importPhoto(t, service, alice, alicePrivate.ID, "", "trashed.png", pngBytes(t, 2)),
+		importPhoto(t, service, bob, bobPrivate.ID, "", "trashed.png", pngBytes(t, 4)),
+	} {
+		if _, err := service.Trash(ctx, photos.Principal{UserID: trashed.UploadedBy}, trashed.ID); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if handed.ID == "" || handed.Photos != 1 {
-		t.Fatalf("albums = %+v, want alice 的照片 (2) with the one kept photo", albums)
+	const name = "alice 的照片"
+	_, tagErr := service.AddTag(ctx, alice, kept.ID, "海边")
+	_, albumErr := service.CreateAlbum(ctx, admin, adminPrivate.ID, name)
+	if err := errors.Join(tagErr, albumErr); err != nil {
+		t.Fatal(err)
 	}
-	page, err := service.AlbumPhotos(ctx, admin, handed.ID, "", 10)
-	if err != nil || len(page.Assets) != 1 || page.Assets[0].Name != kept.Name || page.Assets[0].LibraryID != adminPrivate.ID {
-		t.Fatalf("handed-over photos = %+v, %v", page.Assets, err)
+	removal := func(userID, adminID string) photos.AccountRemoval {
+		return photos.AccountRemoval{UserID: userID, Transfer: true, AdminID: adminID, AdminUsername: "admin", Album: name}
+	}
+
+	// Photos cannot go to nobody or to the account itself.
+	for _, invalid := range []photos.AccountRemoval{removal("", admin.UserID), removal(alice.UserID, ""), removal(alice.UserID, alice.UserID)} {
+		if _, err := service.RemoveAccount(ctx, invalid); err == nil {
+			t.Fatalf("RemoveAccount(%+v) succeeded", invalid)
+		}
+	}
+	details(t, service, alice, kept.ID)
+
+	// The administrator had an album of that name; the new one gets a number,
+	// which the notice names.
+	c.Advance(time.Hour)
+	album, err := service.RemoveAccount(ctx, removal(alice.UserID, admin.UserID))
+	if err != nil || album != name+" (2)" {
+		t.Fatalf("RemoveAccount() = %q, %v; want the album %s (2)", album, err, name)
+	}
+	albums, err := service.Albums(ctx, admin, adminPrivate.ID)
+	if err != nil || len(albums) != 2 || albums[0].Name != album {
+		t.Fatalf("albums = %+v, %v; want %s first of two", albums, err, album)
+	}
+	if got := albumPhotos(t, service, admin, albums[0].ID); len(got) != 1 {
+		t.Fatalf("handed-over photos = %v, want the kept one alone", got)
+	}
+	want := kept
+	want.ID, want.LibraryID, want.UploadedBy, want.ImportedAt = albums[0].CoverID, adminPrivate.ID, admin.UserID, c.Now()
+	want.Tags, want.Albums = []string{"海边"}, []photos.AlbumRef{{ID: albums[0].ID, Name: album}}
+	if got := details(t, service, admin, albums[0].CoverID); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the photo handed over = %+v, want %+v", got, want)
 	}
 	if _, err := service.Get(ctx, alice, kept.ID); !errors.Is(err, photos.ErrNotFound) {
 		t.Fatalf("alice's photo is still there: %v", err)
 	}
-	if _, err := service.Get(ctx, admin, inShared.ID); err != nil {
-		t.Fatalf("the shared photo alice uploaded is gone: %v", err)
-	}
-	// The trashed photo's original went; the kept one's is shared with the copy.
-	if after := len(objectFiles(t, root)); after != before-1 {
-		t.Fatalf("object files %d → %d, want one fewer", before, after)
-	}
-	// Sent again, it finds nothing left to do.
-	if album, err := service.RemoveAccount(ctx, removal); err != nil || album != "" {
-		t.Fatalf("RemoveAccount() again = %q, %v; want no album", album, err)
-	}
-	if albums, _ := service.Albums(ctx, admin, adminPrivate.ID); len(albums) != 2 {
-		t.Fatalf("a second removal made another album: %+v", albums)
-	}
-}
+	details(t, service, admin, inShared.ID)
 
-func TestRemovingAnAccountWithoutTransferDeletesItsLibrary(t *testing.T) {
-	service, _, root := newService(t)
-	ctx := context.Background()
-	alicePrivate, _ := libraries(t, service, alice)
-	bobPrivate, _ := libraries(t, service, bob)
-	only := importPhoto(t, service, alice, alicePrivate.ID, "", "only.png", pngBytes(t, 4))
-	both := pngBytes(t, 5)
-	importPhoto(t, service, alice, alicePrivate.ID, "", "both.png", both)
-	bobs := importPhoto(t, service, bob, bobPrivate.ID, "", "both.png", both)
-	before := len(objectFiles(t, root))
-
-	if _, err := service.RemoveAccount(ctx, photos.AccountRemoval{UserID: alice.UserID}); err != nil {
-		t.Fatalf("RemoveAccount() error = %v", err)
+	// Sent again it finds nothing left to do, and an account with its photos
+	// in the trash has nothing to hand over: neither makes an album.
+	for _, userID := range []string{alice.UserID, bob.UserID} {
+		if album, err := service.RemoveAccount(ctx, removal(userID, admin.UserID)); err != nil || album != "" {
+			t.Fatalf("RemoveAccount(%s) = %q, %v; want no album", userID, album, err)
+		}
 	}
-	if _, err := service.Get(ctx, admin, only.ID); !errors.Is(err, photos.ErrNotFound) {
-		t.Fatalf("alice's photo is still there: %v", err)
+	if albums, err := service.Albums(ctx, admin, adminPrivate.ID); err != nil || len(albums) != 2 {
+		t.Fatalf("the administrator's albums = %+v, %v; want the two", albums, err)
 	}
-	if _, err := service.Get(ctx, bob, bobs.ID); err != nil {
-		t.Fatalf("bob's copy of the same original is gone: %v", err)
-	}
-	if after := len(objectFiles(t, root)); after != before-1 {
-		t.Fatalf("object files %d → %d, want only alice's own original gone", before, after)
-	}
-	// A new account of that name starts with an empty library.
-	again := photos.Principal{UserID: "user:alice-2"}
-	fresh, _ := libraries(t, service, again)
-	if page, err := service.Timeline(ctx, again, fresh.ID, "", 10); err != nil || len(page.Assets) != 0 {
-		t.Fatalf("the new account's library = %+v, %v", page.Assets, err)
-	}
-}
-
-func TestRemovingAnAccountRefusesToHandItsPhotosToItself(t *testing.T) {
-	service, _, _ := newService(t)
-	_, err := service.RemoveAccount(context.Background(), photos.AccountRemoval{UserID: alice.UserID, Transfer: true, AdminID: alice.UserID})
-	if err == nil {
-		t.Fatal("an account's photos were handed to itself")
-	}
-}
-
-// With every photo in the trash there is nothing to hand over: no album is
-// made, so the notice names none.
-func TestRemovingAnAccountWithOnlyTrashedPhotosMakesNoAlbum(t *testing.T) {
-	service, _, _ := newService(t)
-	ctx := context.Background()
-	alicePrivate, _ := libraries(t, service, alice)
-	adminPrivate, _ := libraries(t, service, admin)
-	trashed := importPhoto(t, service, alice, alicePrivate.ID, "", "trashed.png", pngBytes(t, 6))
-	if _, err := service.Trash(ctx, alice, trashed.ID); err != nil {
-		t.Fatal(err)
-	}
-	removal := photos.AccountRemoval{UserID: alice.UserID, Transfer: true, AdminID: admin.UserID, AdminUsername: "admin", Album: "alice 的照片"}
-	album, err := service.RemoveAccount(ctx, removal)
-	if err != nil || album != "" {
-		t.Fatalf("RemoveAccount() = %q, %v; want no album", album, err)
-	}
-	if albums, err := service.Albums(ctx, admin, adminPrivate.ID); err != nil || len(albums) != 0 {
-		t.Fatalf("the administrator's albums = %+v, %v", albums, err)
+	// The originals of the trashed photos went; the kept one's is shared.
+	if files := objectFiles(t, root); len(files) != 2 {
+		t.Fatalf("originals left = %v, want the kept photo's and the shared one's", files)
 	}
 }
 
@@ -141,11 +95,7 @@ func TestRemovingAnAccountWithOnlyTrashedPhotosMakesNoAlbum(t *testing.T) {
 func rowsNaming(t *testing.T, root string, values ...string) map[string]int {
 	t.Helper()
 	ctx := context.Background()
-	db, err := sql.Open("sqlite3", filepath.Join(root, "catalog.db")+"?_busy_timeout=5000")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = db.Close() }()
+	db := catalogDB(t, root)
 	rows, err := db.QueryContext(ctx, `SELECT m.name, c.name FROM sqlite_schema m, pragma_table_info(m.name) c
 WHERE m.type = 'table' AND m.name NOT LIKE 'sqlite_%'`)
 	if err != nil {
@@ -194,9 +144,9 @@ func needRows(t *testing.T, found map[string]int, tables ...string) {
 }
 
 // Everything a member makes in their library goes with the account: folders,
-// albums, the people found and named, and the audit. Another member with the
-// same things keeps all of theirs.
-func TestRemovingAnAccountRemovesItsFoldersAlbumsAndPeople(t *testing.T) {
+// albums, the people found and named, the audit and the originals. Another
+// member with the same things, one original among them, keeps all of theirs.
+func TestRemovingAnAccountDeletesItsLibrary(t *testing.T) {
 	ctx := context.Background()
 	service, root := newPeopleService(t)
 	private := map[string]string{}
@@ -210,6 +160,7 @@ func TestRemovingAnAccountRemovesItsFoldersAlbumsAndPeople(t *testing.T) {
 		for n := range 4 {
 			importPhoto(t, service, member, library.ID, folder.ID, string(rune('a'+n))+".png", peoplePhoto(t, uint8(10*i+n), 0))
 		}
+		importPhoto(t, service, member, library.ID, "", "both.png", pngBytes(t, 5))
 	}
 	organise(t, service, newFacingEmbedder())
 	for _, member := range []photos.Principal{alice, bob} {
@@ -238,6 +189,7 @@ func TestRemovingAnAccountRemovesItsFoldersAlbumsAndPeople(t *testing.T) {
 	}
 	needRows(t, rowsNaming(t, root, alice.UserID, private[alice.UserID]), "libraries", "directories", "assets", "albums", "album_assets",
 		"people", "person_occurrences", "occurrence_rejections", "audit_events")
+	files := len(objectFiles(t, root))
 	bobs := rowsNaming(t, root, bob.UserID, private[bob.UserID])
 
 	if _, err := service.RemoveAccount(ctx, photos.AccountRemoval{UserID: alice.UserID}); err != nil {
@@ -248,6 +200,9 @@ func TestRemovingAnAccountRemovesItsFoldersAlbumsAndPeople(t *testing.T) {
 	}
 	if after := rowsNaming(t, root, bob.UserID, private[bob.UserID]); !maps.Equal(after, bobs) {
 		t.Errorf("bob's rows %v → %v, want them unchanged", bobs, after)
+	}
+	if after := len(objectFiles(t, root)); after != files-4 {
+		t.Errorf("originals %d → %d, want alice's own four gone", files, after)
 	}
 }
 

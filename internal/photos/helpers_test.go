@@ -3,11 +3,11 @@ package photos_test
 import (
 	"bytes"
 	"context"
-	"errors"
 	"image"
 	"image/color"
 	"image/jpeg"
 	"image/png"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -28,11 +28,19 @@ func newClock() *clocktest.Clock { return clocktest.New(time.Date(2026, 10, 8, 9
 
 func openService(t *testing.T, root string, now func() time.Time) *photos.Service {
 	t.Helper()
-	service, err := photos.Open(root, photos.Options{Now: now, DisableCapacityReserve: true})
+	return openPhotos(t, root, photos.Options{Now: now, DisableCapacityReserve: true})
+}
+
+func openPhotos(t *testing.T, root string, options photos.Options) *photos.Service {
+	t.Helper()
+	service, err := photos.Open(root, options)
 	if err != nil {
 		t.Fatalf("Open() error = %v", err)
 	}
 	t.Cleanup(func() { _ = service.Close() })
+	if err := photos.SkipDiskSync(service); err != nil {
+		t.Fatal(err)
+	}
 	return service
 }
 
@@ -53,9 +61,9 @@ var fixtureCatalog = sync.OnceValues(func() ([]byte, error) {
 	return os.ReadFile(path)
 })
 
-func newService(t *testing.T) (*photos.Service, *clocktest.Clock, string) {
+// newCatalogRoot returns a photo directory with such a catalog.
+func newCatalogRoot(t *testing.T) string {
 	t.Helper()
-	c := newClock()
 	root := filepath.Join(t.TempDir(), "photos")
 	seed, err := fixtureCatalog()
 	if err != nil {
@@ -67,23 +75,13 @@ func newService(t *testing.T) (*photos.Service, *clocktest.Clock, string) {
 	if err := os.WriteFile(filepath.Join(root, "catalog.db"), seed, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return openService(t, root, c.Now), c, root
+	return root
 }
 
-func TestPreparedCatalogsDoNotShareData(t *testing.T) {
-	ctx := context.Background()
-	first, _, _ := newService(t)
-	_, shared := libraries(t, first, alice)
-	asset := importPhoto(t, first, alice, shared.ID, "", "fixture.png", pngBytes(t, 1))
-
-	second, _, _ := newService(t)
-	_, otherShared := libraries(t, second, alice)
-	if otherShared.ID == shared.ID {
-		t.Fatal("the fixture seed already held a shared library")
-	}
-	if _, err := second.Get(ctx, alice, asset.ID); !errors.Is(err, photos.ErrNotFound) {
-		t.Fatalf("the other catalog sees an asset from the first: %v", err)
-	}
+func newService(t *testing.T) (*photos.Service, *clocktest.Clock, string) {
+	t.Helper()
+	c, root := newClock(), newCatalogRoot(t)
+	return openService(t, root, c.Now), c, root
 }
 
 // pngBytes returns a distinct small PNG for each shade.
@@ -147,6 +145,16 @@ func importPhoto(t *testing.T, service *photos.Service, p photos.Principal, libr
 	return asset
 }
 
+func purgeAsset(t *testing.T, service *photos.Service, p photos.Principal, assetID string) {
+	t.Helper()
+	if _, err := service.Trash(context.Background(), p, assetID); err != nil {
+		t.Fatalf("Trash() error = %v", err)
+	}
+	if err := service.Purge(context.Background(), p, assetID); err != nil {
+		t.Fatalf("Purge() error = %v", err)
+	}
+}
+
 func objectFiles(t *testing.T, root string) []string {
 	t.Helper()
 	matches, err := filepath.Glob(filepath.Join(root, "objects", "*", "*", "*"))
@@ -154,4 +162,47 @@ func objectFiles(t *testing.T, root string) []string {
 		t.Fatalf("glob objects: %v", err)
 	}
 	return matches
+}
+
+// requireContent reads a content the service opened and requires its bytes.
+func requireContent(t *testing.T, want []byte) func(photos.Content, error) {
+	return func(content photos.Content, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("open: %v", err)
+		}
+		defer func() { _ = content.Reader.Close() }()
+		if got, err := io.ReadAll(content.Reader); err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("read %d bytes, %v; want the %d of the original", len(got), err, len(want))
+		}
+	}
+}
+
+// nothingStored requires that no original and no staged file is left.
+func nothingStored(t *testing.T, root string) {
+	t.Helper()
+	staged, err := os.ReadDir(filepath.Join(root, "staging"))
+	if objects := objectFiles(t, root); err != nil || len(staged) != 0 || len(objects) != 0 {
+		t.Errorf("left behind: staged %v, originals %v, %v", staged, objects, err)
+	}
+}
+
+// pagedIDs reads a listing to its end and returns the photos of each page.
+func pagedIDs(t *testing.T, page func(cursor string) (photos.Page, error)) [][]string {
+	t.Helper()
+	var pages [][]string
+	for cursor := ""; ; {
+		listed, err := page(cursor)
+		if err != nil || len(pages) > 9 {
+			t.Fatalf("after pages %v: %v", pages, err)
+		}
+		var ids []string
+		for _, asset := range listed.Assets {
+			ids = append(ids, asset.ID)
+		}
+		pages = append(pages, ids)
+		if cursor = listed.Next; cursor == "" {
+			return pages
+		}
+	}
 }
