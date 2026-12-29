@@ -34,7 +34,8 @@ def distance(a, b):
 class LayoutTest(unittest.TestCase):
     def test_same_composition_is_close_and_a_different_one_is_not(self):
         base = layout.phash(scene())
-        self.assertEqual(f"{base:016x}", "0fcf3030cf3032cf")  # PHASH_BITS was set on this definition
+        # PHASH_BITS was set on this definition; a wrongly scaled row of the DCT changes this hash.
+        self.assertEqual(f"{layout.phash(scene(shift=20)):016x}", "0898676798677798")
         self.assertLessEqual(distance(base, layout.phash(scene(shift=2, seed=1))), layout.PHASH_BITS)
         self.assertGreater(distance(base, layout.phash(scene(flip=True))), layout.PHASH_BITS)
 

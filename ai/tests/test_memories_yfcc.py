@@ -88,10 +88,11 @@ class YfccTest(unittest.TestCase):
             rows, printed = run("--connections", "1", "--budget-mb", str(6 / 1024))
             self.assertEqual((rows, printed[:8]), (found, "stopped:"))
             # One photo has no location, one is not in the table; x_N00 is not the owner the table names.
-            rows, printed = run()
+            rows = run()[0]
             self.assertEqual((rows[:3], sorted(rows[3:])), (found, ["1000000,0@N00,,,", "1000001,,,,"]))
-            self.assertIn("found 1, located 0, uid mismatches 1", printed)
             self.assertEqual(run()[0], rows)  # nothing is looked up twice
+            os.remove(os.path.join(camroll, "geo.csv"))
+            self.assertIn("found 3, located 2, uid mismatches 1", run()[1])
 
     def test_damaged_files_fail_cleanly_and_finish(self):
         """Fuzz: flipped bytes and cut files either read or raise one of the parser's

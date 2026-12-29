@@ -20,7 +20,8 @@ KEYS = ["camroll:u/1", "camroll:u/2"]
 
 
 def row(key="k", source="model", photos=("5 月 3 日上午；孩子放风筝", "5 月 3 日上午；草地野餐"), title="加描述", failed=(), **extra):
-    card = "\n".join(["类型：event", *(f"- p{i}；{line}" for i, line in enumerate(photos, start=1)), "参考标题（至少要比它好）：模板"])
+    lines = [f"- p{i}；{line}" for i, line in enumerate(photos, start=1)]
+    card = "\n".join(["类型：event", "日期：2025 年 5 月 3 日", *lines, "参考标题（至少要比它好）：模板"])
     return {"key": key, "user": "u", "kind": "event", "template_title": "模板", "template_subtitle": "", **extra,
             "captioned": {"title": title, "subtitle": "", "segments": [], "source": source, "card": card,
                           "caption_failed": list(failed)}}
@@ -33,7 +34,7 @@ class PageTest(unittest.TestCase):
         self.assertEqual({tuple(o) for o in orders}, {judge.VERSIONS, judge.VERSIONS[::-1]})
 
     def test_the_card_names_what_a_title_may_rest_on_besides_the_photos(self):
-        self.assertEqual(judge.card_facts(row()), ["类型：event"])
+        self.assertEqual(judge.card_facts(row()), ["类型：event", "日期：2025 年 5 月 3 日"])
 
     def test_the_key_photos_are_those_whose_captions_are_on_the_card(self):
         masked = {"camroll:u/1": {"caption": "一人坐在会议室的电脑前"}, "camroll:u/2": {"caption": "草地野餐"}}
@@ -115,8 +116,8 @@ class ScoreTest(unittest.TestCase):
                 "truth": {label["template"]: "false", label["captioned"]: "true"},
                 "best": label["captioned"]}})
         result = judge.score([row("k1"), row("k2", source="template")], judged)
-        captions = result["captions"]
-        self.assertEqual((captions["right"], captions["judged"], captions["passes"]), (2, 4, False))
+        self.assertEqual(result["captions"],
+                         {"right": 2, "judged": 4, "lower": judge.wilson_lower(2, 4), "passes": False})
         # A story that fell back to the template counts apart.
         self.assertEqual({name: (v["true"], v["judged"]) for name, v in result["truth"].items()},
                          {"template:template": (0, 2), "captioned:model": (1, 1), "captioned:template": (1, 1)})
@@ -130,8 +131,8 @@ class ScoreTest(unittest.TestCase):
             {"truth": {"甲": "true"}, "why": {"甲": ["place"]}},  # back to 属实: its old reason is not counted
             None))]  # not judged
         result = judge.score([row(f"k{i}") for i in range(5)], judged)
-        self.assertEqual((result["truth"]["captioned:model"]["true"], result["truth"]["captioned:model"]["judged"]),
-                         (1, 4))
+        self.assertEqual(result["truth"],
+                         {"captioned:model": {"true": 1, "judged": 4, "lower": judge.wilson_lower(1, 4)}})
         self.assertEqual(result["why"], {"captioned:model": {"relation": 2, "time": 1, "unexplained": 1}})
         self.assertEqual(result["notes"], {"captioned:model": [{"key": "u|k0", "note": "第二句"}]})
 

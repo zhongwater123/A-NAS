@@ -133,6 +133,8 @@ class ContentVersionTest(unittest.TestCase):
         self.assertNotIn("旧标题", text)
         self.assertIn(review.fallback_title(shown)[0], text)
         self.assertIn(f'data-version="{review.shown_versions([shown], titles)[review.story_id(shown)]}"', text)
+        # .why{display:flex} beat the hidden attribute in round 1, and owners who chose 对 ticked errors.
+        self.assertIn(".why[hidden]{display:none}", text)
         # An answer kept for another version is not shown again.
         self.assertIn("r.version === card.dataset.version", text)
         # A title that looks like one of the page's own places to fill is shown as it is.
