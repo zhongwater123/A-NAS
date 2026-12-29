@@ -1,6 +1,8 @@
 package httpapi_test
 
 import (
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -10,6 +12,7 @@ import (
 
 	"github.com/zhongwater123/A-NAS/internal/apiroute"
 	"github.com/zhongwater123/A-NAS/internal/assistantkeyapi"
+	"github.com/zhongwater123/A-NAS/internal/hoststate/fake"
 	"github.com/zhongwater123/A-NAS/internal/httpapi"
 	"github.com/zhongwater123/A-NAS/internal/modules"
 	"github.com/zhongwater123/A-NAS/internal/openapitest"
@@ -28,14 +31,16 @@ func routedHousehold(t *testing.T) household {
 		w.WriteHeader(http.StatusTeapot)
 	})
 	h := openHousehold(t, httpapi.ProductDependencies{})
-	return h.at(httpapi.NewProduct(householdDependencies(h.accounts, httpapi.ProductDependencies{
+	return h.at(httpapi.NewProduct(httpapi.ProductDependencies{
+		Reader: fake.NewHealthy(), DataSource: httpapi.DataSourceSimulated, Accounts: h.accounts,
 		Terminal: unreached, Containers: unreached, Apps: unreached, AppShortcuts: unreached, Photos: unreached,
 		Shares: unreached, Family: unreached, Montage: unreached, Workspace: unreached, Media: unreached, Feedback: unreached, Transfers: unreached, Assistant: unreached,
 		Modules:      []modules.Module{{ID: scoringapi.ID, Mounts: scoringapi.Mounts(), Handler: unreached}},
 		WebSearch:    websearchapi.New(nil, websearch.Release{}, nil),
 		SystemUpdate: systemupdateapi.New(nil, nil, nil, nil),
 		AssistantKey: assistantkeyapi.New(nil, nil),
-	})))
+		Logger:       slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}))
 }
 
 var pathParameter = regexp.MustCompile(`\{[^}]+\}`)

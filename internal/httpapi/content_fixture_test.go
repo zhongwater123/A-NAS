@@ -146,7 +146,14 @@ func (p *contentProduct) openPhotos(t *testing.T, media photos.MediaDecoder) (*p
 // sessions reads the device's sessions as development does.
 func (p *contentProduct) sessions(t *testing.T) *accounts.SessionDirectory {
 	t.Helper()
-	sessions := accounts.NewSessionDirectory(filepath.Join(p.dir, "control.db"))
+	return sessionDirectory(t, filepath.Join(p.dir, "control.db"))
+}
+
+// sessionDirectory reads the sessions of the account store at controlDB, as
+// development does.
+func sessionDirectory(t *testing.T, controlDB string) *accounts.SessionDirectory {
+	t.Helper()
+	sessions := accounts.NewSessionDirectory(controlDB)
 	t.Cleanup(func() { _ = sessions.Close() })
 	return sessions
 }
