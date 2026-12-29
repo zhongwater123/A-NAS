@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { HttpResponse } from "msw";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
-import { emptySchedule, familyGrowth, familyOverview, familyRecord } from "../test/handlers/family";
+import { emptySchedule, type FamilyOptions, familyGrowth, familyOverview, familyRecord } from "../test/handlers/family";
 import { asset, photosHandlers, privateLibrary, sharedLibrary } from "../test/handlers/photos";
 import { sizedScrollers } from "../test/layout";
 import { apiError, http } from "../test/server";
@@ -124,20 +124,28 @@ describe("writing a record", () => {
       fill: (editor) => userEvent.type(editor.getByLabelText("说明（可选）"), "剃了头"),
       saved: { kind: "milestone", text: "剃了头", milestone: { title: "", autoKey: "month-1" }, photos: [] },
     },
-  ])("saves $name", async ({ open, fill, saved }) => {
+  ])("saves $name and shows it", async ({ open, fill, saved }) => {
     const age = { years: 0, months: 1, days: 0, totalMonths: 1 };
+    const record = familyRecord({ id: "rec_new" });
+    const family: FamilyOptions = {
+      schedule: { ...emptySchedule, doses: [dose({ dose: 2, dueDate: "2026-10-02" })] },
+    };
     serve(
-      { schedule: { ...emptySchedule, doses: [dose({ dose: 2, dueDate: "2026-10-02" })] } },
+      family,
       http.get("/api/v1/family/babies/{babyId}/milestones", ({ response }) =>
         response(200).json({ items: [{ date: "2026-04-15", age, auto: "month-1", title: "满月", upcoming: false }] }),
       ),
-      saving,
+      http.post(recordsPath, ({ response }) => {
+        family.records = [record];
+        return response(201).json(record);
+      }),
     );
     openFamily();
     const editor = await open();
     await fill(editor);
     await press(editor, "保存");
     await closed();
+    expect(await screen.findByText(record.text)).toBeInTheDocument();
     expect(writes).toEqual([[`POST ${channel}/records`, { requestKey, ...saved }]]);
   });
 
@@ -291,6 +299,11 @@ describe("photos and recordings", () => {
     const editor = await dialogOf("记录照片视频");
     expect(editor.getAllByText(/^clip/)).toHaveLength(200);
     expect(editor.getByText("最多放 200 张，超出的 1 张没有加入")).toBeVisible();
+    // A file taken off makes room for one.
+    await press(editor, "移除 clip0.mp4");
+    fireEvent.drop(editor.getByRole("button", { name: "添加文件" }), dropped(...files.slice(0, 3)));
+    expect(editor.getAllByText(/^clip/)).toHaveLength(200);
+    expect(editor.getByText("最多放 200 张，超出的 2 张没有加入")).toBeVisible();
   });
 
   it("keeps every file chosen after the first, though the picker empties its list", async () => {
@@ -353,7 +366,9 @@ describe("photos and recordings", () => {
     serve();
     openFamily();
     let editor = await compose("录音");
-    await press(editor, "开始录音");
+    // Pressed again while the browser asks, it asks for no second microphone.
+    await userEvent.dblClick(editor.getByRole("button", { name: "开始录音" }));
+    expect(grants).toHaveLength(1);
     await press(editor, "取消");
     await closed();
     grants[0]();

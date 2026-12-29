@@ -98,8 +98,8 @@ describe("清单与写入", () => {
     expect(panel.getByRole("tab", { name: "待处理 2" })).toBeVisible();
   });
 
-  it("keeps what was just sent when a list read before it arrives late", async () => {
-    const late = deferred();
+  it("keeps what was just sent when a list read before it arrives late, and what is written on meanwhile", async () => {
+    const [late, sent] = [deferred(), deferred()];
     let signal: AbortSignal | undefined;
     const first = await showPanel(
       [olderItem],
@@ -109,15 +109,22 @@ describe("清单与写入", () => {
         await late.promise;
         return response(200).json({ items: [olderItem] });
       }),
-      http.post(listPath, ({ response }) => response(201).json(item)),
+      http.post(listPath, async ({ response }) => {
+        await sent.promise;
+        return response(201).json(item);
+      }),
     );
     await cardOf(olderItem.text);
     await press(first, "关闭问题反馈");
     const panel = await openPanel();
     await waitFor(() => expect(signal).toBeDefined());
-    await userEvent.type(panel.getByLabelText("新反馈内容"), item.text);
+    const field = panel.getByLabelText("新反馈内容");
+    await userEvent.type(field, item.text);
     await press(panel, "提交");
+    await userEvent.type(field, "，下一条");
+    sent.resolve();
     await cardOf(item.text);
+    expect(field).toHaveValue(`${item.text}，下一条`);
     expect(signal?.aborted).toBe(true);
     await act(async () => late.resolve());
     await cardOf(item.text);

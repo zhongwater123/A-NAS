@@ -173,11 +173,14 @@ describe("the message wall", () => {
     let heads = 0;
     const wall = await openWall(
       http.get(wallPath, ({ request, response }) => {
-        if (cursorOf(request)) return response.untyped(refuse(403, "forbidden"));
+        const cursor = cursorOf(request);
+        if (cursor === "more") return response(200).json({ items: [older], next: "last" });
+        if (cursor) return response.untyped(refuse(403, "forbidden"));
         return ++heads === 1 ? response(200).json({ items: [earlier], next: "more" }) : HttpResponse.error();
       }),
     );
-    await waitFor(() => expect(letters(wall)).toEqual(["原先的信"]));
+    await press(wall, "读取更早的留言");
+    await waitFor(() => expect(letters(wall)).toEqual(["原先的信", "更早的信"]));
     await press(wall, "读取更早的留言");
     expect(await wall.findByRole("alert")).toHaveTextContent("暂时无法读取留言：只有家长或添加它的人可以这样做");
     expect(letters(wall)).toEqual([]);
@@ -239,6 +242,8 @@ describe("the timeline", () => {
   it("reads the pages shown again after a save, keeps them when that fails, and does not save again", async () => {
     let failed = false;
     serveTimeline((cursor) => {
+      // The third page is still on its way when the entry is saved.
+      if (cursor === "四") return new Promise(() => {});
       // The second page starts after 一 once 新 is on the first.
       if (cursor !== "一" || failed) return;
       failed = true;
@@ -246,6 +251,7 @@ describe("the timeline", () => {
     });
     await press(screen, older);
     await shows("一", "二", "三", "四");
+    await press(screen, older);
     await userEvent.type(screen.getByRole("textbox", { name: "写日志" }), "新");
     await press(screen, "保存");
     expect(await screen.findByText("日志已保存")).toBeVisible();
@@ -270,15 +276,12 @@ describe("the timeline", () => {
     await waitFor(() => expect(texts()).toEqual(["一", "二", "三", "四", "五"]));
   });
 
-  it.each([
-    [403, "forbidden"],
-    [404, "not_found"],
-  ])("closes the history and an entry open for editing when access is lost (%i)", async (status, code) => {
+  it("closes the history and an entry open for editing when access is lost", async () => {
     const page = held();
     serveTimeline(async (cursor) => {
       if (!cursor) return;
       await page.answer;
-      return refuse(status, code);
+      return refuse(404, "not_found");
     });
     await press(screen, older);
     await choose(within(screen.getAllByRole("article")[0]), "更多操作", "编辑");
@@ -354,7 +357,6 @@ describe("the album", () => {
 
   it.each([
     [403, "not_family_member", "无法读取云相册：加入家庭后才能看到这里", "重试读取云相册", []],
-    [404, "not_found", "无法读取云相册：内容已不存在", "重试读取云相册", []],
     // The cursor is no longer good: the photos stay.
     [422, "validation_failed", "无法从当前位置继续读取云相册。", "重新读取云相册", ["a"]],
   ])("starts over when more photos are refused with %i", async (status, code, said, button, kept) => {

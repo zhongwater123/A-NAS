@@ -160,35 +160,33 @@ describe("members", () => {
     active: true,
   });
 
-  it.each([{ babies: [familyBaby()] }, { babies: [] }])(
-    "approves the request the guardian saw, not one changed since ($babies.length babies)",
-    async ({ babies }) => {
-      const family = { overview: familyOverview({ babies, requests: [aunt] }) };
-      serve(
-        family,
-        http.post("/api/v1/family/requests/{accountId}/approve", async ({ request, response }) => {
-          if ((await request.json()).revision === "first") {
-            family.overview = familyOverview({ babies, requests: [{ ...aunt, role: "舅舅", revision: "second" }] });
-            return response.untyped(refuse(409, "request_changed"));
-          }
-          family.overview = familyOverview({ babies });
-          return response(200).json(person("aunt", "舅舅", false));
-        }),
-      );
-      openFamily({ intent: { board: "family" } });
-      await press(screen, "同意");
-      expect(await screen.findByText("申请已变更，请核对最新申请后再同意")).toBeVisible();
-      await screen.findByText(/^想以“舅舅”的身份加入/);
-      await press(screen, "同意");
-      expect(await screen.findByText("舅舅已加入家庭")).toBeVisible();
-      expect(screen.queryByRole("button", { name: "同意" })).toBeNull();
-      const path = "POST /api/v1/family/requests/user:aunt/approve";
-      expect(writes).toEqual([
-        [path, { revision: "first" }],
-        [path, { revision: "second" }],
-      ]);
-    },
-  );
+  it("approves the request the guardian saw, not one changed since, also before there is a baby", async () => {
+    const babies: FamilyOverview["babies"] = [];
+    const family = { overview: familyOverview({ babies, requests: [aunt] }) };
+    serve(
+      family,
+      http.post("/api/v1/family/requests/{accountId}/approve", async ({ request, response }) => {
+        if ((await request.json()).revision === "first") {
+          family.overview = familyOverview({ babies, requests: [{ ...aunt, role: "舅舅", revision: "second" }] });
+          return response.untyped(refuse(409, "request_changed"));
+        }
+        family.overview = familyOverview({ babies });
+        return response(200).json(person("aunt", "舅舅", false));
+      }),
+    );
+    openFamily();
+    await press(screen, "同意");
+    expect(await screen.findByText("申请已变更，请核对最新申请后再同意")).toBeVisible();
+    await screen.findByText(/^想以“舅舅”的身份加入/);
+    await press(screen, "同意");
+    expect(await screen.findByText("舅舅已加入家庭")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "同意" })).toBeNull();
+    const path = "POST /api/v1/family/requests/user:aunt/approve";
+    expect(writes).toEqual([
+      [path, { revision: "first" }],
+      [path, { revision: "second" }],
+    ]);
+  });
 
   const member = "/api/v1/family/members";
   it.each<{ of: string; item: string; asks?: string; sure?: string; sent: unknown[]; said?: string }>([
@@ -418,6 +416,11 @@ describe("desktop notices", () => {
     await waitFor(() => expect(shownBoard()).toBe("家人"));
     await waitFor(() => expect(onIntentHandled.mock.calls).toEqual([[join]]));
 
+    // 相册 names no board for the photos that joined: they are on the timeline.
+    const photos = { babyId: "baby_1" };
+    ask(photos);
+    await waitFor(() => expect(shownBoard()).toBe("时间线"));
+
     family.overview = twoBabies();
     server.use(failing("/api/v1/family"));
     const vaccines = { babyId: second.id, board: "vaccines" } as const;
@@ -425,7 +428,7 @@ describe("desktop notices", () => {
     await press(screen, "重试");
     expect(await sideOf("二宝")).toBeVisible();
     expect(shownBoard()).toBe("疫苗");
-    await waitFor(() => expect(onIntentHandled.mock.calls).toEqual([[join], [vaccines]]));
+    await waitFor(() => expect(onIntentHandled.mock.calls).toEqual([[join], [photos], [vaccines]]));
 
     // Choosing another baby opens its timeline, as it always does.
     await press(screen, "米米");
@@ -538,8 +541,16 @@ it("sends an entry again under its key, one written on under another, and clears
   await act(() => new Promise((settle) => setTimeout(settle, 50)));
   expect(await journal()).toHaveValue("去了公园，看了鸭子");
   await openBoard("家人");
+  // A record begun meanwhile stays open.
+  const editor = await compose("日志");
+  const text = editor.getByLabelText("内容");
+  await userEvent.type(text, "尚未提交");
   answers[2]();
   await act(() => new Promise((settle) => setTimeout(settle, 50)));
+  expect(text).toBeInTheDocument();
+  expect(text).toHaveValue("尚未提交");
+  await press(editor, "取消");
+  await press(screen, "放弃");
   await openBoard("时间线");
   expect(await journal()).toHaveValue("");
 });

@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse } from "msw";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { rememberPerson } from "../people/people";
 import { deferred } from "../test/deferred";
@@ -355,7 +355,9 @@ describe("editing", () => {
     const theirs = { text: "只在全屏时出现", images: [image("theirs")], version: 2, updatedBy: "mei", updatedAt: at };
     const mine = { text: "已在 1.0.2 修复", version: 3, updatedBy: "owner", updatedAt: at };
     let list: FeedbackItem[] | undefined = [upload];
-    await showPanel(
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    onTestFinished(() => void vi.useRealTimers());
+    const panel = await showPanel(
       [upload],
       http.get("/api/v1/feedback", ({ response }) =>
         list ? response(200).json({ items: list }) : response.untyped(refuse(503, "feedback_unavailable")),
@@ -369,8 +371,12 @@ describe("editing", () => {
     const editor = await edit(card, what);
     const field = editor.getByRole("textbox");
     const save = editor.getByRole("button", { name: "保存" });
-    await write(field, mine.text);
+    await write(field, "已在 1.0.2");
     fireEvent.paste(field, pasted(picture("png")));
+    // A poll brings the change into the list, but the editor does not show it.
+    list = [item(theirs), heic];
+    await act(() => vi.advanceTimersByTimeAsync(15_000));
+    await panel.findByRole("tab", { name: "待处理 2" });
 
     // Neither a failed read nor the refused version again proves anything.
     list = undefined;
@@ -380,7 +386,7 @@ describe("editing", () => {
     await press(editor, "核对最新版本");
     await editor.findByRole("button", { name: "核对最新版本" });
     expect(save).toBeDisabled();
-    await userEvent.type(field, "{Control>}{Enter}{/Control}");
+    await userEvent.type(field, " 修复{Control>}{Enter}{/Control}");
 
     list = [item(theirs)];
     await press(editor, "核对最新版本");
@@ -392,7 +398,7 @@ describe("editing", () => {
     card.getByText("已编辑");
     const sent = { text: mine.text, images: ["image/png"] };
     expect(writes).toEqual([
-      [`PUT ${path}`, { ...sent, version: "1", keep: was.images.map(({ id }) => id) }],
+      [`PUT ${path}`, { ...sent, text: "已在 1.0.2", version: "1", keep: was.images.map(({ id }) => id) }],
       [`PUT ${path}`, { ...sent, version: "2", keep: ["feedback-image:theirs"] }],
     ]);
   });
@@ -505,7 +511,6 @@ describe("comments", () => {
     expect(writes).toEqual([[`POST ${heicPath}/comments`, { text: answer.text, version: null, keep: [], images }]]);
   });
 
-  // The composer of an item keeps its draft with the same code (draft.ts).
   it("keep what was written after one was sent, though the thread was folded", async () => {
     const sent = deferred();
     await showPanel(
