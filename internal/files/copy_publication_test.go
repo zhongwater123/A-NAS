@@ -21,6 +21,8 @@ func TestCopyRejectsReplacementAfterPublication(t *testing.T) {
 		scanned func(found []files.ScanEntry) []files.ScanEntry
 		// incoming is where the item with an ID of its own went.
 		incoming string
+		// file moves the draft alone instead of the folder it is in.
+		file bool
 	}{
 		{name: "the folder is replaced", incoming: "report", change: func(f *filesFixture) {
 			f.smbRename("report", "saved")
@@ -38,6 +40,14 @@ func TestCopyRejectsReplacementAfterPublication(t *testing.T) {
 		{name: "a file in it is gone", change: func(f *filesFixture) {
 			f.must(os.Remove(filepath.Join(f.root, report)))
 		}},
+		// "incoming" is as long as "original".
+		{name: "a file moved alone is replaced by one of its size and date", file: true, incoming: "draft",
+			change: func(f *filesFixture) {
+				copied, err := os.Stat(filepath.Join(f.root, "draft"))
+				f.must(err)
+				f.must(os.Chtimes(filepath.Join(f.root, "other/inside"), copied.ModTime(), copied.ModTime()))
+				f.smbRename("other/inside", "draft")
+			}},
 		{name: "a file was added", change: func(f *filesFixture) { f.smb("report/docs/new", "new") }},
 		{name: "a folder in it cannot be read", change: func(*filesFixture) {},
 			scanned: func(found []files.ScanEntry) []files.ScanEntry {
@@ -54,7 +64,10 @@ func TestCopyRejectsReplacementAfterPublication(t *testing.T) {
 			draft := f.uploadTo(sharedSpace, docs.ID, "draft", "original")
 			f.smb("other/inside", "incoming")
 			other := f.tree("")
-			target := filepath.Join(f.root, "report")
+			if test.file {
+				source = draft
+			}
+			target := filepath.Join(f.root, source.Name)
 			f.fs.onRename(target, func(_ string, move func() error) error {
 				f.must(move())
 				if test.scanned == nil {
@@ -77,7 +90,7 @@ func TestCopyRejectsReplacementAfterPublication(t *testing.T) {
 			}
 			if test.incoming != "" {
 				from := "other"
-				if test.incoming == report {
+				if test.incoming != "report" {
 					from = "other/inside"
 				}
 				f.equal("the ID of the item in its place", f.tree("")[test.incoming], other[from])

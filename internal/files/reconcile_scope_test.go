@@ -111,7 +111,7 @@ func TestWhatMovesOverSMBKeepsItsID(t *testing.T) {
 		{"a file moves, and the folder it left is listed first", plan, "归档/计划.txt",
 			[][2]string{{"项目", "资料"}, {"归档", "计划.txt"}}, 0, nil},
 		{"a folder moves, and the folder it left is listed first", "项目/资料", "归档/资料",
-			[][2]string{{"项目", "计划.txt"}, {"归档", "资料"}, {"项目/资料", "预算.txt"}}, 0, nil},
+			[][2]string{{"项目", "计划.txt"}, {"归档", "资料"}}, 0, nil},
 		{"a folder moves and is opened before the folder it went to", "项目/资料", "归档/资料",
 			[][2]string{{"项目/资料", "预算.txt"}, {"归档", "资料"}}, 1, nil},
 		{"another folder takes the place of a renamed one", "项目", "旧项目",
