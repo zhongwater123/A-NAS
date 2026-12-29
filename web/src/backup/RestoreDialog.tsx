@@ -1,5 +1,5 @@
 import { ArchiveRestore, ChevronRight, CornerLeftUp, Folder, FolderOpen, MapPin, Trash2 } from "lucide-react";
-import { FormEvent, useEffect, useEffectEvent, useRef, useState } from "react";
+import { FormEvent, useEffect, useEffectEvent, useId, useRef, useState } from "react";
 
 import { APIError } from "../api/client";
 import type { FileEntry, Space } from "../api.generated";
@@ -70,6 +70,8 @@ export function RestoreDialog({
   onOpenTrash?: () => void;
 }) {
   const { space, snapshot, entry } = request;
+  // 备份中心 and 文件管理 can each have one of these dialogs open.
+  const formId = useId();
   const initialName = request.name ?? entry.name;
   const [target, setTarget] = useState<Crumb[]>();
   const [lookupAttempt, setLookupAttempt] = useState(0);
@@ -283,7 +285,7 @@ export function RestoreDialog({
           )}
           <button
             type="submit"
-            form="bk-restore-form"
+            form={formId}
             className={workspaceStyles.bkPrimary}
             disabled={picking || !target || !taken || busy || !name.trim() || clash}
           >
@@ -299,7 +301,7 @@ export function RestoreDialog({
         </>
       }
     >
-      <form id="bk-restore-form" className="bk-restore" onSubmit={(event) => void submit(event)}>
+      <form id={formId} className="bk-restore" onSubmit={(event) => void submit(event)}>
         {request.inTrash && (
           <div className={styles.bkTrashHint}>
             <Trash2 />

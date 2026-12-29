@@ -242,6 +242,25 @@ describe("ordinary snapshot restore receipts", () => {
     expect(sent[0].body).not.toHaveProperty("replace");
   });
 
+  it("restores what its own dialog shows while another window has one open", async () => {
+    const { sent } = setup(() => HttpResponse.error());
+    const user = userEvent.setup();
+    render(
+      [sourceFolder, file].map((source) => (
+        <RestoreDialog
+          key={source.id}
+          request={{ space: sharedSpace, snapshot, entry: source, folders: [] }}
+          onClose={vi.fn()}
+          onRestored={vi.fn()}
+        />
+      )),
+    );
+    const submit = within(screen.getByRole("dialog", { name: "恢复文件" })).getByRole("button", { name: /^恢复$/ });
+    await waitFor(() => expect(submit).toBeEnabled());
+    await user.click(submit);
+    await waitFor(() => expect(sent.map(({ entryId }) => entryId)).toEqual([file.id]));
+  });
+
   it("cannot leave a pending request through the recycle-bin shortcut", async () => {
     let release!: () => void;
     const held = new Promise<void>((resolve) => (release = resolve));
