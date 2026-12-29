@@ -14,6 +14,7 @@ import {
   type FamilyRecordInput,
   familyError,
   getGrowth,
+  getRecord,
   requestKey,
   updateRecord,
 } from "./api";
@@ -54,6 +55,35 @@ interface Pending {
 
 const photoTypes = "image/*,video/*,.heic,.heif,.mov";
 const audioTypes = "audio/*,.m4a,.amr,.3gp,.aac,.mp3,.wav,.ogg,.flac";
+
+type JournalText = { text: string; occurredOn: string };
+
+type JournalRecovery =
+  | { state: "confirm"; base: FamilyRecord }
+  | { state: "readback"; base: FamilyRecord; submitted: JournalText }
+  | { state: "blocked" };
+
+// Composer already trims text with JavaScript; Store also trims Go Unicode
+// whitespace (including U+0085). Compare the text actually stored.
+function journalText(text: string, occurredOn: string): JournalText {
+  return { text: text.trim().replace(/^\p{White_Space}+|\p{White_Space}+$/gu, ""), occurredOn };
+}
+
+function sameJournalText(record: JournalText, expected: JournalText): boolean {
+  return record.text === expected.text && record.occurredOn === expected.occurredOn;
+}
+
+function textJournalReceipt(record: FamilyRecord, babyId: string, id?: string): boolean {
+  return (
+    Boolean(record.id) &&
+    (id === undefined || record.id === id) &&
+    record.babyId === babyId &&
+    record.kind === "journal" &&
+    record.photos.length === 0 &&
+    Number.isSafeInteger(record.version) &&
+    record.version >= 1
+  );
+}
 
 // Composer adds or edits one record. Photos and videos are uploaded to the
 // shared library first, as the person adding them, and the record names
@@ -115,6 +145,11 @@ export function Composer({
   const [progress, setProgress] = useState<number>();
   const [problem, setProblem] = useState("");
   const [warning, setWarning] = useState("");
+  // A create key identifies one logical record, not an immutable response.
+  // null remembers that an earlier create used a non-text payload.
+  const firstJournalCreate = useRef<JournalText | null | undefined>(undefined);
+  const [journalRecovery, setJournalRecovery] = useState<JournalRecovery>();
+  const plainJournal = kind === "journal" && !editing && kept.length === 0 && files.length === 0 && picked.length === 0;
   const [previous, setPrevious] = useState<{ height?: number; weight?: number }>();
 
   // A measurement is compared with the one before, to catch a typo.
@@ -223,8 +258,70 @@ export function Composer({
     kept.every((photo, index) => photo.assetId === editing.photos[index].assetId);
   const photoLimitExceeded = photoCount > maxPhotos && !unchangedPhotoEdit;
 
+  // Only read back the pinned record. Never turn a successful read of a newer
+  // version into permission to overwrite it.
+  const readJournalRecovery = async (
+    base: FamilyRecord,
+    submitted: JournalText,
+    currentDraft: JournalText,
+    writeProblem?: string,
+  ) => {
+    try {
+      const current = await getRecord(base.id);
+      const sameIdentity = textJournalReceipt(current, baby.id, base.id);
+      if (sameIdentity && sameJournalText(current, submitted) && sameJournalText(current, currentDraft)) {
+        onSaved(current);
+        return;
+      }
+      if (sameIdentity && current.version === base.version && sameJournalText(current, base)) {
+        setJournalRecovery({ state: "confirm", base });
+        setProblem(
+          `核对后发现原日记还没有更新，草稿仍在。修改后可以再次确认更新。${writeProblem ? `（${writeProblem}）` : ""}`,
+        );
+      } else {
+        setJournalRecovery({ state: "blocked" });
+        setProblem("原日记已变化，无法确认这次修改已保存。请先复制文字、记下日期，再到时间线核对原日记。");
+      }
+    } catch (caught) {
+      setJournalRecovery({ state: "readback", base, submitted });
+      setProblem(`无法核对保存结果，草稿仍在。请再核对一次：${familyError(caught)}`);
+    }
+    setBusy(false);
+  };
+
+  const recoverJournal = async () => {
+    if (busy || !plainJournal || !journalRecovery || journalRecovery.state === "blocked") return;
+    const currentDraft = journalText(text, occurredOn);
+    const base = journalRecovery.base;
+    setBusy(true);
+    setProblem("");
+    if (journalRecovery.state === "readback") {
+      await readJournalRecovery(base, journalRecovery.submitted, currentDraft);
+      return;
+    }
+    // A different response at version one, equal to the first submitted draft,
+    // may be our earlier committed create. The member sees that draft and
+    // explicitly confirms this update. Do not advance the pinned version.
+    if (sameJournalText(base, currentDraft)) {
+      await readJournalRecovery(base, currentDraft, currentDraft);
+      return;
+    }
+    let writeProblem: string | undefined;
+    try {
+      const updated = await updateRecord(base.id, { ...currentDraft, version: base.version });
+      if (textJournalReceipt(updated, baby.id, base.id) && sameJournalText(updated, currentDraft)) {
+        onSaved(updated);
+        return;
+      }
+    } catch (caught) {
+      // The update might have committed before the reply failed.
+      writeProblem = familyError(caught);
+    }
+    await readJournalRecovery(base, currentDraft, currentDraft, writeProblem);
+  };
+
   const save = async () => {
-    if (busy || photoLimitExceeded || !check()) return;
+    if (busy || photoLimitExceeded || journalRecovery || !check()) return;
     setBusy(true);
     setProblem("");
     try {
@@ -289,13 +386,34 @@ export function Composer({
         }
         onSaved(await updateRecord(editing.id, { ...input, version: editing.version }));
       } else {
-        onSaved(
-          await addRecord(baby.id, {
-            ...input,
-            kind,
-            ...(kind === "photos" && also.length ? { alsoBabies: also } : {}),
-          }),
-        );
+        const submitted = journalText(text, occurredOn);
+        if (kind === "journal") {
+          if (!plainJournal || photos.length !== 0) firstJournalCreate.current = null;
+          else if (firstJournalCreate.current === undefined) firstJournalCreate.current = submitted;
+        }
+        const saved = await addRecord(baby.id, {
+          ...input,
+          kind,
+          ...(kind === "photos" && also.length ? { alsoBabies: also } : {}),
+        });
+        // Only plain-text journals enter this recovery path.
+        if (plainJournal && photos.length === 0 && firstJournalCreate.current) {
+          const sameIdentity = textJournalReceipt(saved, baby.id);
+          if (!sameIdentity || !sameJournalText(saved, submitted)) {
+            if (sameIdentity && saved.version === 1 && sameJournalText(saved, firstJournalCreate.current)) {
+              setJournalRecovery({ state: "confirm", base: saved });
+              setProblem("上次提交的日记已存在，这次修改尚未确认保存。请核对内容后确认更新。");
+            } else {
+              setJournalRecovery({ state: "blocked" });
+              setProblem(
+                "返回的日记和草稿不同，无法确认这次修改已保存。请先复制文字、记下日期，再到时间线核对原日记。",
+              );
+            }
+            setBusy(false);
+            return;
+          }
+        }
+        onSaved(saved);
       }
     } catch (caught) {
       setProblem(caught instanceof Problem ? caught.message : familyError(caught));
@@ -332,7 +450,7 @@ export function Composer({
       picked={picked}
       onRemovePicked={(assetId) => setPicked((current) => current.filter((asset) => asset.id !== assetId))}
       onChoose={() => setChoosing(true)}
-      disabled={busy}
+      disabled={busy || Boolean(journalRecovery)}
     />
   );
 
@@ -341,7 +459,7 @@ export function Composer({
       title={heading}
       container={family.container}
       busy={busy}
-      dirty={dirty}
+      dirty={dirty || Boolean(journalRecovery)}
       wide={kind === "photos" || kind === "journal"}
       onClose={onClose}
       footer={
@@ -359,10 +477,26 @@ export function Composer({
           <button
             type="button"
             className={styles.fcPrimary}
-            onClick={() => void save()}
-            disabled={!ready || busy || photoLimitExceeded}
+            onClick={() => void (journalRecovery ? recoverJournal() : save())}
+            disabled={
+              busy ||
+              photoLimitExceeded ||
+              journalRecovery?.state === "blocked" ||
+              (Boolean(journalRecovery) && !plainJournal) ||
+              (!ready && journalRecovery?.state !== "readback")
+            }
           >
-            {busy ? "正在保存…" : warning ? "仍然保存" : "保存"}
+            {busy
+              ? journalRecovery
+                ? "处理中…"
+                : "正在保存…"
+              : journalRecovery?.state === "confirm"
+                ? "确认更新这条日记"
+                : journalRecovery?.state === "readback"
+                  ? "核对保存结果"
+                  : warning
+                    ? "仍然保存"
+                    : "保存"}
           </button>
         </>
       }
@@ -470,6 +604,7 @@ export function Composer({
             className={styles.fcInput}
             type="date"
             value={occurredOn}
+            disabled={plainJournal && busy}
             min={kind === "measurement" || kind === "vaccine" || kind === "milestone" ? baby.birthDate : undefined}
             max={today()}
             onChange={(event) => {
@@ -489,6 +624,7 @@ export function Composer({
               rows={kind === "journal" ? 6 : 3}
               maxLength={5000}
               value={text}
+              disabled={plainJournal && busy}
               onChange={(event) => setText(event.target.value)}
               autoFocus={kind === "journal"}
             />
@@ -560,7 +696,17 @@ export function Composer({
           <TriangleAlert size={14} /> {warning}
         </p>
       )}
-      {problem && <p className={styles.fcProblem}>{problem}</p>}
+      {journalRecovery?.state === "confirm" && (
+        <div className={styles.fcWarning} role="status">
+          <p>即将更新的原日记（{journalRecovery.base.occurredOn}）：</p>
+          <p>{journalRecovery.base.text}</p>
+        </div>
+      )}
+      {problem && (
+        <p className={styles.fcProblem} role={journalRecovery ? "alert" : undefined}>
+          {problem}
+        </p>
+      )}
     </Modal>
   );
 }
