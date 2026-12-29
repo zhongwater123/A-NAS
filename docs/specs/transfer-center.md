@@ -153,6 +153,4 @@
 - 架构：[存储与文件架构](../architecture/storage-and-files.md#上传与下载)
 - ADR：[0019：上传经 tus 分片到达，写入文件代理以用户身份创建的临时文件](../adr/0019-resume-uploads-over-tus-with-broker-held-files.md)、[0008：统一身份与文件 ACL](../adr/0008-use-unified-linux-identities-and-filesystem-acls.md)
 - 代码：[上传会话](../../internal/files/upload.go)、[下载清单](../../internal/files/download.go)、[传输服务](../../internal/transfers/transfers.go)、[tus 数据存储](../../internal/transfersapi/uploads.go)、[传输 API](../../internal/transfersapi/handler.go)、[接口契约](../../api/openapi.yaml)、[传输队列](../../web/src/transfers/store.ts)、[记录的移除、清除与取消](../../web/src/transfers/records.ts)、[传输中心窗口](../../web/src/transfers/TransferCenter.tsx)、[桌面提示](../../web/src/transfers/TransferNotices.tsx)
-- 续传与下载测试：[选择文件时的任务变化](../../web/src/transfers/TransferCenter.reattach.test.tsx)、[续传、打包与传送期间文件变化](../../internal/transfers/downloads_test.go)。
-- 保存与接管测试：[后台保存、重试与结果先入库再通知](../../internal/transfers/upload_save_test.go)、[同步与改名](../../internal/files/upload_durability_test.go)、[接替停住的下载连接](../../internal/transfers/download_takeover_test.go)。
-- 回执与轮询测试：[读取失败](../../internal/transfers/upload_receipt_http_test.go)、[记录的保存、列表与裁剪](../../internal/transfers/store_test.go)、[取消本页的上传](../../web/src/transfers/TransferCenter.cancel.test.tsx)、[取消、移除与清除失败后](../../web/src/transfers/TransferCenter.writes.test.tsx)、[浏览器客户端重试](../../web/src/transfers/replay.test.ts)。其余测试见“验收证据”。
+- 测试：[传输服务](../../internal/transfers/)、[上传会话的同步与改名](../../internal/files/upload_durability_test.go)、[传输中心](../../web/src/transfers/)。各自覆盖的内容见“验收证据”。
