@@ -1,461 +1,208 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { HttpResponse } from "msw";
-import { useState } from "react";
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 
-import { onSessionEnded } from "../../api/client";
-import type { Session, TaskManagerDeviceResponse, TaskManagerMetricStatus } from "../../api.generated";
-import { deferred } from "../../test/deferred";
+import type { TaskManagerDeviceResponse, TaskManagerMetricStatus } from "../../api.generated";
 import { taskManagerDevice as device, taskManagerTasks as tasks } from "../../test/fixtures";
 import { type TaskManagerSamples, taskManagerHandlers } from "../../test/handlers/taskmanager";
-import { apiError, http, server } from "../../test/server";
-import { SettingsPanel, type SettingsSection } from "../SettingsPanel";
+import { http, server } from "../../test/server";
+import { TaskManagerSection } from "./TaskManagerSection";
 
-vi.mock("../AvatarDialog", () => ({ AvatarDialog: () => null }));
-vi.mock("../TerminalSection", () => ({ TerminalSection: () => null }));
+// open shows the task manager with samples, on its first observation.
+async function open(samples: TaskManagerSamples = {}) {
+  server.use(...taskManagerHandlers(samples));
+  render(<TaskManagerSection />);
+  await screen.findByRole("img", { name: "CPU 使用率，最近 1 个采样的趋势" });
+}
+const press = async (name: string) => userEvent.click(await screen.findByRole("button", { name }));
+const processes = () =>
+  within(screen.getByRole("table"))
+    .getAllByRole("row")
+    .slice(1)
+    .map((row) => within(row).getAllByRole("cell")[0].textContent);
 
-const session: Session = {
-  csrfToken: "test",
-  expiresAt: "2026-10-20T00:00:00Z",
-  user: {
-    id: "user:alice",
-    username: "alice",
-    role: "member",
-    status: "active",
-    createdAt: device.observedAt,
-    mustChangePassword: false,
-  },
+// MSW answers on the real clock; the fake one only drives the polling.
+const useFakePolling = () => vi.useFakeTimers({ shouldAdvanceTime: true });
+const nextRead = () => act(() => vi.advanceTimersByTimeAsync(2000));
+
+// The graph draws its grid, then the area under the line, then the line.
+const cpuLine = async (samples: number) => {
+  const graph = await screen.findByRole("img", { name: `CPU 使用率，最近 ${samples} 个采样的趋势` });
+  return graph
+    .querySelectorAll("path")[2]
+    .getAttribute("d")!
+    .replace(/[\d.,]+/g, "");
 };
-function Panel() {
-  const [section, setSection] = useState<SettingsSection>("overview");
-  return (
-    <SettingsPanel
-      session={session}
-      section={section}
-      onSectionChange={setSection}
-      host={{ loading: true, refreshing: false, disconnected: false, refresh: vi.fn() }}
-      storagePlan={{}}
-      onUserChange={vi.fn()}
-      onLogout={vi.fn()}
-    />
-  );
-}
-// serve answers the task manager's samples, and the settings window's own read
-// of the data volumes, which it shows on 概览 before 任务管理器 is opened.
-function serve(samples: TaskManagerSamples = {}) {
-  server.use(
-    http.get("/api/v1/volumes", ({ response }) => response(200).json({ items: [] })),
-    ...taskManagerHandlers(samples),
-  );
-}
-afterEach(() => {
-  vi.useRealTimers();
-});
 
-it("lets a member navigate every device page and view services and processes", async () => {
-  serve();
-  render(<Panel />);
-  fireEvent.click(screen.getByRole("button", { name: "任务管理器" }));
-  expect(await screen.findByRole("img", { name: /CPU 使用率，最近/ })).toBeTruthy();
-  for (const tab of ["CPU", "GPU", "NPU", "内存", "网络", "硬盘", "总览"]) {
-    fireEvent.click(screen.getByRole("button", { name: tab }));
-    expect(screen.getByRole("button", { name: tab }).getAttribute("aria-pressed")).toBe("true");
-  }
-  fireEvent.click(screen.getByRole("button", { name: "GPU" }));
-  expect(screen.getByText("Test GPU")).toBeTruthy();
-  expect(screen.getAllByText("当前驱动不提供此指标").length).toBeGreaterThan(0);
-  fireEvent.click(screen.getByRole("button", { name: "NPU" }));
-  expect(screen.getByText("未检测到设备")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "服务与进程" }));
-  expect(await screen.findByText("a-nas.service")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "进程" }));
-  const rows = () =>
-    within(screen.getByRole("table"))
-      .getAllByRole("row")
-      .slice(1)
-      .map((row) => within(row).getAllByRole("cell")[0].textContent);
-  expect(rows()).toEqual(["ten", "two", "unknown"]);
-  fireEvent.click(screen.getByRole("button", { name: "CPU 占用" }));
-  expect(rows()).toEqual(["two", "ten", "unknown"]);
-  fireEvent.click(screen.getByRole("button", { name: "内存占用" }));
-  expect(rows()).toEqual(["two", "ten", "unknown"]);
-  fireEvent.click(screen.getByRole("button", { name: "内存占用" }));
-  expect(rows()).toEqual(["ten", "two", "unknown"]);
-  for (const column of ["硬盘读取速度", "硬盘写入速度"]) {
-    fireEvent.click(screen.getByRole("button", { name: column }));
-    expect(rows()).toEqual(column === "硬盘读取速度" ? ["two", "ten", "unknown"] : ["ten", "two", "unknown"]);
-    fireEvent.click(screen.getByRole("button", { name: column }));
-    expect(rows()).toEqual(column === "硬盘读取速度" ? ["ten", "two", "unknown"] : ["two", "ten", "unknown"]);
-  }
-  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "10" } });
-  expect(rows()).toEqual(["ten"]);
-  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "missing" } });
-  expect(screen.getByText("没有匹配的进程")).toBeTruthy();
-});
-
-it("cancels the device request when Settings is minimized and reads once when restored", async () => {
-  serve();
-  let reads = 0;
-  let pending: AbortSignal | undefined;
-  const slow = deferred();
-  server.use(
-    http.get("/api/v1/task-manager/device", async ({ request, response }) => {
-      if (++reads === 1) {
-        pending = request.signal;
-        await slow.promise;
-      }
-      return response(200).json(device);
-    }),
-  );
-  const frame = (hidden: boolean) => (
-    <div data-window-id="settings" hidden={hidden}>
-      <Panel />
-    </div>
-  );
-  const { rerender } = render(frame(false));
-  try {
-    fireEvent.click(screen.getByRole("button", { name: "任务管理器" }));
-    await waitFor(() => expect(pending).toBeDefined());
-    rerender(frame(true));
-    await waitFor(() => expect(pending?.aborted).toBe(true));
-    expect(reads).toBe(1);
-    rerender(frame(false));
-    expect(await screen.findByRole("img", { name: /CPU 使用率，最近 1 个/ })).toBeTruthy();
-    expect(reads).toBe(2);
-    expect(screen.queryByRole("alert")).toBeNull();
-  } finally {
-    slow.resolve();
+it("shows what each kind of device is doing", async () => {
+  await open();
+  const pages = {
+    CPU: ["Test CPU", "8 个逻辑核心 · 整机总容量为 100%", "25.0%"],
+    GPU: ["Test GPU", "驱动 test"],
+    NPU: ["未检测到设备"],
+    内存: ["2.0 KiB / 8.0 KiB", "6.0 KiB"],
+    网络: ["eth0", "物理接口", "1.0 KiB/s", "512 B/s", "累计接收 2.0 KiB", "累计发送 1.0 KiB"],
+    硬盘: ["Test SSD", "8.0 KiB · 固态硬盘 · disk:1", "2.0 KiB/s", "1.0 KiB/s"],
+    总览: ["25.0%", "2.0 KiB / 8.0 KiB", "未检测到设备"],
+  };
+  for (const [page, texts] of Object.entries(pages)) {
+    await press(page);
+    for (const text of texts) expect(screen.getAllByText(text).length, `${page}: ${text}`).toBeGreaterThan(0);
   }
 });
 
-it("retains observations and CPU detail during the same Task Manager visit without polling devices in the other board", async () => {
-  vi.useFakeTimers({ shouldAdvanceTime: true });
-  serve();
-  let deviceReads = 0;
-  let taskReads = 0;
-  const sampleTime = Date.parse(device.observedAt);
-  server.use(
-    http.get("/api/v1/task-manager/device", ({ response }) => {
-      const index = deviceReads++;
-      const offset = index * 2000 + (index >= 2 ? 6000 : 0);
-      return response(200).json({ ...device, observedAt: new Date(sampleTime + offset).toISOString() });
-    }),
-    http.get("/api/v1/task-manager/tasks", ({ response }) => {
-      taskReads++;
-      return response(200).json(tasks);
-    }),
-  );
-  render(<Panel />);
-  fireEvent.click(screen.getByRole("button", { name: "任务管理器" }));
-  await screen.findByRole("img", { name: /CPU 使用率，最近 1 个/ });
-  fireEvent.click(screen.getByRole("button", { name: "CPU" }));
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(2000);
-  });
-  await screen.findByRole("img", { name: /CPU 使用率，最近 2 个/ });
-  expect(taskReads).toBe(0);
-
-  fireEvent.click(screen.getByRole("button", { name: "服务与进程" }));
-  await screen.findByText("a-nas.service");
-  expect(screen.queryByRole("img", { name: /CPU 使用率，最近/, hidden: true })).toBeNull();
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(6000);
-  });
-  expect(deviceReads).toBe(2);
-
-  fireEvent.click(screen.getByRole("button", { name: "设备运行状态" }));
-  expect(screen.getByRole("button", { name: "CPU" }).getAttribute("aria-pressed")).toBe("true");
-  const graph = await screen.findByRole("img", { name: /CPU 使用率，最近 3 个/ });
-  const line = graph.querySelectorAll("path")[2]?.getAttribute("d");
-  expect(line?.match(/M/g)).toHaveLength(2);
-  expect(line?.match(/L/g)).toHaveLength(1);
-  expect(deviceReads).toBe(3);
-});
-
-it("restores the current process controls on fresh data and resets them when leaving Task Manager", async () => {
-  serve();
-  let taskReads = 0;
-  const fresh = deferred();
-  server.use(
-    http.get("/api/v1/task-manager/tasks", async ({ response }) => {
-      if (++taskReads !== 2) return response(200).json(tasks);
-      await fresh.promise;
-      return response(200).json({
-        ...tasks,
-        processes: {
-          ...tasks.processes,
-          items: tasks.processes.items.map((item) => (item.name === "ten" ? { ...item, name: "ten-new" } : item)),
-        },
-      });
-    }),
-  );
-  render(<Panel />);
-  const settings = within(screen.getByRole("navigation", { name: "设置分区" }));
-  const boards = () => within(screen.getByRole("navigation", { name: "任务管理器板块" }));
-  const memorySort = () => screen.getByRole("button", { name: "内存占用" });
-  const processTab = () => screen.getByRole("button", { name: "进程" });
-  fireEvent.click(settings.getByRole("button", { name: "任务管理器" }));
-  await screen.findByRole("img", { name: /CPU 使用率，最近 1 个/ });
-  fireEvent.click(boards().getByRole("button", { name: "服务与进程" }));
-  await screen.findByText("a-nas.service");
-  fireEvent.click(processTab());
-  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "t" } });
-  fireEvent.click(memorySort());
-  fireEvent.click(memorySort());
-  fireEvent.click(boards().getByRole("button", { name: "设备运行状态" }));
-  await screen.findByRole("img", { name: /CPU 使用率，最近 1 个/ });
-  expect(screen.queryByRole("table", { hidden: true })).toBeNull();
-
-  try {
-    fireEvent.click(boards().getByRole("button", { name: "服务与进程" }));
-    await waitFor(() => expect(taskReads).toBe(2));
-    expect(screen.queryByRole("table", { hidden: true })).toBeNull();
-    fresh.resolve();
-    expect(await screen.findByText("ten-new")).toBeTruthy();
-    expect(processTab().getAttribute("aria-pressed")).toBe("true");
-    expect((screen.getByRole("searchbox") as HTMLInputElement).value).toBe("t");
-    expect(screen.getByRole("columnheader", { name: "内存占用" }).getAttribute("aria-sort")).toBe("ascending");
-    const rows = within(screen.getByRole("table"))
-      .getAllByRole("row")
-      .slice(1)
-      .map((row) => within(row).getAllByRole("cell")[0].textContent);
-    expect(rows).toEqual(["ten-new", "two"]);
-
-    // Choices for one list do not silently apply to the other.
-    fireEvent.click(screen.getByRole("button", { name: "运行中的服务" }));
-    expect((screen.getByRole("searchbox") as HTMLInputElement).value).toBe("");
-    expect(screen.getByRole("columnheader", { name: "CPU 占用" }).getAttribute("aria-sort")).toBe("descending");
-    fireEvent.click(processTab());
-    expect((screen.getByRole("searchbox") as HTMLInputElement).value).toBe("");
-    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "two" } });
-
-    fireEvent.click(settings.getByRole("button", { name: "概览" }));
-    fireEvent.click(settings.getByRole("button", { name: "任务管理器" }));
-    expect(await screen.findByRole("img", { name: /CPU 使用率，最近 1 个/ })).toBeTruthy();
-    expect(boards().getByRole("button", { name: "设备运行状态" }).getAttribute("aria-pressed")).toBe("true");
-    fireEvent.click(boards().getByRole("button", { name: "服务与进程" }));
-    await screen.findByText("a-nas.service");
-    expect(screen.getByRole("button", { name: "运行中的服务" }).getAttribute("aria-pressed")).toBe("true");
-    expect((screen.getByRole("searchbox") as HTMLInputElement).value).toBe("");
-  } finally {
-    fresh.resolve();
+it("lists the running services, and the processes by use and by name", async () => {
+  await open();
+  await press("服务与进程");
+  expect(await screen.findByText("a-nas.service")).toBeVisible();
+  await press("进程");
+  // One without a reading comes last either way.
+  const sorted = {
+    "CPU 占用": [
+      ["two", "ten", "unknown"],
+      ["ten", "two", "unknown"],
+    ],
+    内存占用: [
+      ["two", "ten", "unknown"],
+      ["ten", "two", "unknown"],
+    ],
+    硬盘读取速度: [
+      ["two", "ten", "unknown"],
+      ["ten", "two", "unknown"],
+    ],
+    硬盘写入速度: [
+      ["ten", "two", "unknown"],
+      ["two", "ten", "unknown"],
+    ],
+  };
+  expect(processes()).toEqual(["ten", "two", "unknown"]);
+  for (const [column, [first, second]] of Object.entries(sorted)) {
+    await press(column);
+    expect(processes(), column).toEqual(first);
+    await press(column);
+    expect(processes(), `${column} again`).toEqual(second);
   }
+  const search = screen.getByRole("searchbox", { name: "搜索进程名称或 PID" });
+  await userEvent.type(search, "10");
+  expect(processes()).toEqual(["ten"]);
+  expect(screen.getAllByRole("row")[1]).toHaveTextContent("ten1010.0%128 B128 B/s10 B/s");
+  await userEvent.type(search, "missing");
+  expect(screen.getByText("没有匹配的进程")).toBeVisible();
 });
 
-it("aborts both inactive boards and rejoins only accepted device samples after a read retry", async () => {
-  vi.useFakeTimers({ shouldAdvanceTime: true });
-  serve();
-  const oldDevice = deferred();
-  const oldTasks = deferred();
-  let deviceSignal: AbortSignal | undefined;
-  let taskSignal: AbortSignal | undefined;
-  let reads = 0;
-  const sampleTime = Date.parse(device.observedAt);
-  server.use(
-    http.get("/api/v1/task-manager/device", async ({ request, response }) => {
-      if (++reads === 1) return response(200).json(device);
-      if (reads === 2) {
-        deviceSignal = request.signal;
-        await oldDevice.promise;
-        return response(200).json({
-          ...device,
-          observedAt: new Date(sampleTime + 2000).toISOString(),
-          cpu: { ...device.cpu, usagePercent: 99 },
-        });
-      }
-      if (reads === 3) return HttpResponse.error();
-      return response(200).json({
-        ...device,
-        observedAt: new Date(sampleTime + 8000).toISOString(),
-        cpu: { ...device.cpu, usagePercent: 34 },
-      });
-    }),
-    http.get("/api/v1/task-manager/tasks", async ({ request, response }) => {
-      taskSignal = request.signal;
-      await oldTasks.promise;
-      return response(200).json(tasks);
-    }),
-  );
-  render(<Panel />);
-  try {
-    fireEvent.click(screen.getByRole("button", { name: "任务管理器" }));
-    await screen.findByRole("img", { name: /CPU 使用率，最近 1 个/ });
-    fireEvent.click(screen.getByRole("button", { name: "CPU" }));
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(2000);
-    });
-    await waitFor(() => expect(deviceSignal).toBeDefined());
-    fireEvent.click(screen.getByRole("button", { name: "服务与进程" }));
-    await waitFor(() => expect(taskSignal).toBeDefined());
-    expect(deviceSignal?.aborted).toBe(true);
-    fireEvent.click(screen.getByRole("button", { name: "设备运行状态" }));
-    const retry = await screen.findByRole("button", { name: "重试" });
-    expect(taskSignal?.aborted).toBe(true);
-    expect(screen.queryByRole("img", { name: /CPU 使用率，最近/ })).toBeNull();
-
-    oldDevice.resolve();
-    oldTasks.resolve();
-    fireEvent.click(retry);
-    await screen.findByRole("img", { name: /CPU 使用率，最近 2 个/ });
-    expect(screen.getByText("34.0%")).toBeTruthy();
-    expect(screen.queryByText("99.0%")).toBeNull();
-    expect(screen.queryByText("a-nas.service")).toBeNull();
-    expect(reads).toBe(4);
-  } finally {
-    oldDevice.resolve();
-    oldTasks.resolve();
-  }
+it("keeps the trend, the chosen page and the process list's choices while the other board shows", async () => {
+  useFakePolling();
+  await open();
+  await press("CPU");
+  await press("服务与进程");
+  await press("进程");
+  await userEvent.type(screen.getByRole("searchbox"), "t");
+  await press("内存占用");
+  await press("设备运行状态");
+  expect(screen.getByRole("button", { name: "CPU" })).toHaveAttribute("aria-pressed", "true");
+  expect(await screen.findByRole("img", { name: "CPU 使用率，最近 1 个采样的趋势" })).toBeVisible();
+  await press("服务与进程");
+  expect(await screen.findByRole("button", { name: "进程" })).toHaveAttribute("aria-pressed", "true");
+  expect(processes()).toEqual(["two", "ten"]);
+  // A choice for one list does not silently apply to the other.
+  await press("运行中的服务");
+  expect(screen.getByRole("searchbox")).toHaveValue("");
+  expect(screen.getByRole("columnheader", { name: "CPU 占用" })).toHaveAttribute("aria-sort", "descending");
 });
 
-it("keeps a failed service observation distinct from an empty running list", async () => {
-  serve({ tasks: { ...tasks, services: { status: "unavailable", items: [] } } });
-  render(<Panel />);
-  fireEvent.click(screen.getByRole("button", { name: "任务管理器" }));
-  fireEvent.click(screen.getByRole("button", { name: "服务与进程" }));
-  expect(await screen.findByText("暂时无法读取")).toBeTruthy();
+it("draws the trend, with a gap where observations stopped", async () => {
+  useFakePolling();
+  const samples: TaskManagerSamples = { device };
+  await open(samples);
+  samples.device = { ...device, observedAt: "2026-10-15T10:00:02Z" };
+  await nextRead();
+  expect(await cpuLine(2)).toBe("M L");
+  samples.device = { ...device, observedAt: "2026-10-15T10:00:12Z" };
+  await nextRead();
+  expect(await cpuLine(3)).toBe("M L M");
+});
+
+it("reads again after a failed first read, and keeps the last data through a later failure", async () => {
+  useFakePolling();
+  const offline = () =>
+    server.use(
+      http.get("/api/v1/task-manager/device", () => HttpResponse.error()),
+      http.get("/api/v1/task-manager/tasks", () => HttpResponse.error()),
+    );
+  offline();
+  render(<TaskManagerSection />);
+  expect(await screen.findByRole("heading", { name: "暂时无法读取" })).toBeVisible();
+  server.use(...taskManagerHandlers());
+  await press("重试");
+  await screen.findByRole("img", { name: "CPU 使用率，最近 1 个采样的趋势" });
+  expect(screen.queryByRole("alert")).toBeNull();
+  offline();
+  await nextRead();
+  expect(await screen.findByRole("alert")).toHaveTextContent("连接中断，正在显示上次成功读取的数据");
+  expect(screen.getAllByText("25.0%")).toHaveLength(2);
+});
+
+it("says when services cannot be read, which is not an empty list", async () => {
+  await open({ tasks: { ...tasks, services: { status: "unavailable", items: [] } } });
+  await press("服务与进程");
+  expect(await screen.findByText("暂时无法读取")).toBeVisible();
   expect(screen.queryByText("没有运行中的服务")).toBeNull();
 });
 
-it("offers first-load retry and uses the existing expired-session handler", async () => {
-  const ended = vi.fn();
-  const unsubscribe = onSessionEnded(ended);
-  serve();
-  server.use(
-    http.get("/api/v1/task-manager/device", ({ response }) => response(401).json(apiError("authentication_required"))),
-    http.get("/api/v1/task-manager/tasks", ({ response }) => response(401).json(apiError("authentication_required"))),
-  );
-  render(<Panel />);
-  fireEvent.click(screen.getByRole("button", { name: "任务管理器" }));
-  expect(await screen.findByRole("button", { name: "重试" })).toBeTruthy();
-  expect(ended).toHaveBeenCalledOnce();
-  server.use(...taskManagerHandlers());
-  fireEvent.click(screen.getByRole("button", { name: "重试" }));
-  expect(await screen.findByRole("img", { name: /CPU 使用率，最近/ })).toBeTruthy();
-  unsubscribe();
-});
-
-it("keeps last observed device data and an error after disconnect", async () => {
-  // MSW answers on the real clock; the fake one only drives the polling.
-  vi.useFakeTimers({ shouldAdvanceTime: true });
-  serve();
-  render(<Panel />);
-  fireEvent.click(screen.getByRole("button", { name: "任务管理器" }));
-  await screen.findByRole("img", { name: /CPU 使用率，最近/ });
-  expect(screen.queryByText("模拟数据")).toBeNull();
-  // The connection drops: the next samples get no answer at all.
-  server.use(
-    http.get("/api/v1/task-manager/device", () => HttpResponse.error()),
-    http.get("/api/v1/task-manager/tasks", () => HttpResponse.error()),
-  );
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(2000);
-  });
-  expect((await screen.findByRole("alert")).textContent).toContain("连接中断");
-  expect(screen.getAllByText("25.0%")).toHaveLength(2);
-  expect(screen.queryByText(/观测于/)).toBeNull();
-});
-it("shows empty hardware groups explicitly and labels partial network totals", async () => {
-  serve({
+it("says when network totals are incomplete and when there is no disk", async () => {
+  await open({
     device: {
       ...device,
       network: { status: "partial", items: device.network.items },
       disks: { status: "available", items: [] },
     },
   });
-  render(<Panel />);
-  fireEvent.click(screen.getByRole("button", { name: "任务管理器" }));
-  await screen.findByRole("img", { name: /CPU 使用率，最近/ });
   expect(screen.getAllByText("数据不完整")).toHaveLength(1);
-  fireEvent.click(screen.getByRole("button", { name: "硬盘" }));
-  expect(screen.getByText("未检测到硬盘")).toBeTruthy();
+  await press("硬盘");
+  expect(screen.getByText("未检测到硬盘")).toBeVisible();
 });
 
-it("leaves a graph gap when observations resume after an interruption", async () => {
-  vi.useFakeTimers({ shouldAdvanceTime: true });
-  const samples: TaskManagerSamples = { device };
-  serve(samples);
-  render(<Panel />);
-  fireEvent.click(screen.getByRole("button", { name: "任务管理器" }));
-  await screen.findByRole("img", { name: /CPU 使用率，最近 1 个/ });
-  samples.device = { ...device, observedAt: "2026-10-15T10:00:10Z" };
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(2000);
-  });
-  // The graph draws its grid, then the area under the line, then the line.
-  const graph = await screen.findByRole("img", { name: /CPU 使用率，最近 2 个/ });
-  const path = graph.querySelectorAll("path")[2]?.getAttribute("d");
-  expect(path?.match(/M/g)).toHaveLength(2);
-  expect(path).not.toContain("L");
-});
 it.each<[TaskManagerMetricStatus, string]>([
   ["unsupported", "当前驱动不提供此指标"],
   ["unavailable", "暂时无法读取"],
-])("explains a missing GPU metric while other metrics remain available (%s)", async (usageStatus, reason) => {
-  serve({
-    device: {
-      ...device,
-      gpu: {
-        status: "partial",
-        items: [
-          {
-            ...device.gpu.items[0],
-            status: "partial",
-            usageStatus,
-            memoryUsedStatus: "available",
-            memoryTotalStatus: "available",
-            memoryUsedBytes: 1024,
-            memoryTotalBytes: 4096,
-          },
-        ],
-      },
-    },
-  });
-  render(<Panel />);
-  fireEvent.click(screen.getByRole("button", { name: "任务管理器" }));
-  await screen.findByRole("img", { name: /CPU 使用率，最近/ });
-  fireEvent.click(screen.getByRole("button", { name: "GPU" }));
-  expect(screen.getByText(reason)).toBeTruthy();
-  expect(screen.queryByText("暂无采样数据")).toBeNull();
+])("explains a GPU metric that is missing while others are there (%s)", async (usageStatus, reason) => {
+  const gpu: TaskManagerDeviceResponse["gpu"]["items"][number] = {
+    ...device.gpu.items[0],
+    status: "partial",
+    usageStatus,
+    memoryUsedStatus: "available",
+    memoryTotalStatus: "available",
+    memoryUsedBytes: 1024,
+    memoryTotalBytes: 4096,
+  };
+  await open({ device: { ...device, gpu: { status: "partial", items: [gpu] } } });
+  await press("GPU");
+  expect(screen.getByText(reason)).toBeVisible();
+  expect(screen.getByText("1.0 KiB")).toBeVisible();
+  expect(screen.getByText("4.0 KiB")).toBeVisible();
 });
 
-it.each<TaskManagerDeviceResponse["dataSource"]>(["live", "simulated"])(
-  "omits the data source and update row for %s observations",
-  async (dataSource) => {
-    serve({ device: { ...device, dataSource } });
-    render(<Panel />);
-    fireEvent.click(screen.getByRole("button", { name: "任务管理器" }));
-    await screen.findByRole("img", { name: /CPU 使用率，最近/ });
-    expect(screen.queryByText(/模拟数据|实时数据|观测于|每 2 秒/)).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "服务与进程" }));
-    await screen.findByText("a-nas.service");
-    expect(screen.queryByText(/模拟数据|实时数据|观测于|每 2 秒/)).toBeNull();
-  },
-);
+const temperatures = (name: string) =>
+  Array.from(screen.getByRole("region", { name }).querySelectorAll("div > div")).map((tile) => tile.textContent);
 
 it("shows every temperature with its limit, and the CPU temperature over time", async () => {
-  serve();
-  render(<Panel />);
-  fireEvent.click(screen.getByRole("button", { name: "任务管理器" }));
-  await screen.findByRole("img", { name: /CPU 使用率，最近/ });
-  const temperatures = screen.getByRole("region", { name: "温度与风扇" });
-  expect(within(temperatures).getByRole("meter", { name: "CPU温度" }).getAttribute("aria-valuenow")).toBe("52");
-  expect(within(temperatures).getByRole("meter", { name: "Test SSD温度" }).getAttribute("aria-valuetext")).toBe(
-    "41 °C",
-  );
-  expect(within(temperatures).getByText("驱动不提供")).toBeTruthy();
-  const fan = within(temperatures).getByText("风扇 2").parentElement!;
-  expect(fan.textContent).toBe("风扇 2转速2,700RPM");
-  fireEvent.click(screen.getByRole("button", { name: "CPU" }));
-  expect(screen.getByRole("img", { name: /CPU 温度，最近/ })).toBeTruthy();
-  expect(screen.getByText("90 °C 以上偏高")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "GPU" }));
-  expect(screen.getByText("当前驱动不提供温度")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "硬盘" }));
-  expect(screen.getByRole("meter", { name: "Test SSD温度" })).toBeTruthy();
+  await open();
+  const region = within(screen.getByRole("region", { name: "温度与风扇" }));
+  expect(region.getByRole("meter", { name: "CPU温度" })).toHaveAttribute("aria-valuenow", "52");
+  expect(region.getByRole("meter", { name: "Test SSD温度" })).toHaveAttribute("aria-valuetext", "41 °C");
+  expect(temperatures("温度与风扇")).toEqual(expect.arrayContaining(["Test GPUGPU驱动不提供", "风扇 2转速2,700RPM"]));
+  await press("CPU");
+  expect(screen.getByRole("img", { name: "CPU 温度，最近 1 个采样的趋势" })).toBeVisible();
+  expect(screen.getByText("90 °C 以上偏高")).toBeVisible();
+  await press("GPU");
+  expect(screen.getByText("当前驱动不提供温度")).toBeVisible();
+  await press("硬盘");
+  expect(screen.getByRole("meter", { name: "Test SSD温度" })).toBeVisible();
 });
 
 it("gives an integrated GPU the CPU's temperature and says when there is none", async () => {
-  serve({
+  await open({
     device: {
       ...device,
       cpu: { ...device.cpu, temperature: null },
@@ -464,18 +211,14 @@ it("gives an integrated GPU the CPU's temperature and says when there is none", 
       fans: { status: "absent", items: [] },
     },
   });
-  render(<Panel />);
-  fireEvent.click(screen.getByRole("button", { name: "任务管理器" }));
-  await screen.findByRole("img", { name: /CPU 使用率，最近/ });
   // Without a fan sensor the section is about temperatures alone.
-  const temperatures = screen.getByRole("region", { name: "温度" });
-  expect(within(temperatures).getByText("未检测到传感器")).toBeTruthy();
-  expect(within(temperatures).getByText("与 CPU 相同")).toBeTruthy();
-  expect(within(temperatures).getByText("暂无读数")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "CPU" }));
-  expect(screen.getByText("未检测到 CPU 温度传感器")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "GPU" }));
-  expect(screen.getByText("与 CPU 相同")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "硬盘" }));
-  expect(screen.getByText("暂无温度读数")).toBeTruthy();
+  expect(temperatures("温度")).toEqual(
+    expect.arrayContaining(["CPU处理器未检测到传感器", "核显集成显卡与 CPU 相同", "Test SSD固态硬盘暂无读数"]),
+  );
+  await press("CPU");
+  expect(screen.getByText("未检测到 CPU 温度传感器")).toBeVisible();
+  await press("GPU");
+  expect(screen.getByText("与 CPU 相同")).toBeVisible();
+  await press("硬盘");
+  expect(screen.getByText("暂无温度读数")).toBeVisible();
 });

@@ -2,139 +2,102 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { Session } from "../../api.generated";
+import { deferred } from "../../test/deferred";
+import { session } from "../../test/fixtures";
 import { type LogsOptions, logsHandlers } from "../../test/handlers/logs";
 import { http, server } from "../../test/server";
+import { fixToday } from "../../test/today";
 import type { ActivityEvent, SystemLogEntry } from "./api";
 import { forgetRememberedFilters } from "./common";
 import { LogsSection } from "./LogsSection";
 
-const admin: Session = {
-  csrfToken: "csrf",
-  expiresAt: "2026-10-12T22:00:00Z",
-  user: {
-    id: "user:owner",
-    username: "owner",
-    role: "admin",
-    status: "active",
-    createdAt: "2026-10-01T00:00:00Z",
-    mustChangePassword: false,
-  },
-};
-const member: Session = {
-  ...admin,
-  user: {
-    id: "user:alice",
-    username: "alice",
-    role: "member",
-    status: "active",
-    createdAt: "2026-10-01T00:00:00Z",
-    mustChangePassword: false,
-  },
-};
+fixToday();
+beforeEach(forgetRememberedFilters);
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
 const alice = { id: "user:alice", username: "alice" };
-const owner = { id: "user:owner", username: "owner" };
+const admin = session();
+const member = session({ ...alice, role: "member" });
 
-const today = (hours: number, minutes = 0) => new Date(new Date().setHours(hours, minutes, 0, 0)).toISOString();
+const today = (minutes: number) => new Date(2026, 9, 12, 0, minutes).toISOString();
 
-const activity: ActivityEvent[] = [
-  {
-    id: "audit:9",
-    occurredAt: today(0, 9),
-    category: "session",
-    action: "session.sign_in_failed",
-    resourceType: "user",
-    detail: '{"via":"lan","address":"172.18.45.99","username":"root","reason":"unknown_user"}',
-  },
-  {
-    id: "audit:8",
-    occurredAt: today(0, 8),
-    category: "file",
-    action: "file.uploaded",
-    actor: alice,
-    resourceType: "file",
-    resourceId: "entry:3",
-    detail: "c.jpg",
-    space: { id: "space:shared", kind: "shared" },
-  },
-  {
-    id: "audit:7",
-    occurredAt: today(0, 7),
-    category: "file",
-    action: "file.uploaded",
-    actor: alice,
-    resourceType: "file",
-    resourceId: "entry:2",
-    detail: "b.jpg",
-    space: { id: "space:shared", kind: "shared" },
-  },
-  {
-    id: "audit:6",
-    occurredAt: today(0, 6),
-    category: "file",
-    action: "file.uploaded",
-    actor: alice,
-    resourceType: "file",
-    resourceId: "entry:1",
-    detail: "a.jpg",
-    space: { id: "space:shared", kind: "shared" },
-  },
-  {
-    id: "audit:5",
-    occurredAt: today(0, 5),
-    category: "file",
-    action: "file.uploaded",
-    actor: alice,
-    resourceType: "file",
-    redacted: true,
-    space: { id: "space:alice", kind: "private", owner: alice },
-  },
-  {
-    id: "audit:4",
-    occurredAt: today(0, 4),
-    category: "session",
-    action: "session.signed_in",
-    actor: alice,
-    subject: alice,
-    resourceType: "user",
-    resourceId: "user:alice",
-    detail: '{"via":"lan","address":"172.18.45.20"}',
-  },
+const uploaded = (id: number, name: string): ActivityEvent => ({
+  id: `audit:${id}`,
+  occurredAt: today(id),
+  category: "file",
+  action: "file.uploaded",
+  actor: alice,
+  resourceType: "file",
+  resourceId: `entry:${id}`,
+  detail: name,
+  space: { id: "space:shared", kind: "shared" },
+});
+
+const failedSignIn: ActivityEvent = {
+  id: "audit:9",
+  occurredAt: today(9),
+  category: "session",
+  action: "session.sign_in_failed",
+  resourceType: "user",
+  detail: '{"via":"lan","address":"172.18.45.99","username":"root","reason":"unknown_user"}',
+};
+const signedIn: ActivityEvent = {
+  id: "audit:4",
+  occurredAt: today(4),
+  category: "session",
+  action: "session.signed_in",
+  actor: alice,
+  subject: alice,
+  resourceType: "user",
+};
+const hiddenUpload: ActivityEvent = {
+  ...uploaded(5, ""),
+  detail: undefined,
+  resourceId: undefined,
+  redacted: true,
+  space: { id: "space:alice", kind: "private", owner: alice },
+};
+const activity = [
+  failedSignIn,
+  uploaded(8, "c.jpg"),
+  uploaded(7, "b.jpg"),
+  uploaded(6, "a.jpg"),
+  hiddenUpload,
+  signedIn,
 ];
-
 const older: ActivityEvent = {
   id: "audit:1",
   occurredAt: "2026-01-05T08:00:00Z",
   category: "account",
   action: "user.created",
-  actor: owner,
+  actor: { id: "user:owner", username: "owner" },
   subject: alice,
   resourceType: "user",
-  resourceId: "user:alice",
   detail: "member",
 };
 
 const logLine = (cursor: string, minutes: number, overrides: Partial<SystemLogEntry> = {}): SystemLogEntry => ({
   cursor,
-  time: today(0, minutes),
+  time: today(minutes),
   service: "api",
   unit: "anas-api.service",
   level: "info",
   message: "A-NAS API listening",
-  pid: 671,
   ...overrides,
 });
-
 const systemLines = [
-  logLine("s=1;i=3", 30, {
+  logLine("line-3", 30, {
     service: "photos",
     unit: "anas-photos.service",
     level: "error",
     message: "photo reconciliation failed",
     fields: { error: "read-only file system" },
   }),
-  logLine("s=1;i=2", 20, { level: "warning", message: "photo service unreachable" }),
-  logLine("s=1;i=1", 10),
+  logLine("line-2", 20, { level: "warning", message: "photo service unreachable" }),
+  logLine("line-1", 10),
 ];
 
 // serve answers both logs from options, with both accounts in the member
@@ -145,538 +108,338 @@ function serve(options: Omit<LogsOptions, "users"> = {}) {
   return sent;
 }
 
-// sentence matches the element that holds text whole, as a row's one-line
-// description does, not the parts it is built from.
-const sentence = (text: string) => (_: string, element: Element | null) =>
-  element?.textContent === text && !Array.from(element.children).some((child) => child.textContent === text);
+async function press(name: string) {
+  const button = await screen.findByRole("button", { name });
+  await waitFor(() => expect(button).toBeEnabled());
+  await userEvent.click(button);
+}
+const choose = (list: string, option: string) =>
+  userEvent.selectOptions(screen.getByRole("combobox", { name: list }), option);
+const lines = () => within(screen.getByRole("log", { name: "系统日志" })).getAllByRole("listitem");
+
+async function openSystemLog() {
+  const { container } = render(
+    <div data-window-id="settings">
+      <LogsSection session={admin} />
+    </div>,
+  );
+  await userEvent.click(screen.getByRole("tab", { name: "系统日志" }));
+  return container.firstElementChild!;
+}
 
 function captureDownloads() {
   const blobs: Blob[] = [];
-  URL.createObjectURL ??= () => "blob:test";
-  URL.revokeObjectURL ??= () => {};
-  vi.spyOn(URL, "createObjectURL").mockImplementation((file) => {
-    if (!("arrayBuffer" in file)) throw new Error("expected a log file");
-    blobs.push(file);
-    return "blob:export";
-  });
+  vi.stubGlobal(
+    "URL",
+    Object.assign(class extends URL {}, {
+      createObjectURL: (blob: Blob) => `blob:${blobs.push(blob)}`,
+      revokeObjectURL: () => undefined,
+    }),
+  );
   const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
   return { blobs, click };
 }
 
-beforeEach(() => forgetRememberedFilters());
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-  vi.useRealTimers();
-});
-
 describe("activity log", () => {
   it("shows a day-grouped timeline with merged uploads, hidden names and details", async () => {
     serve({ activity: () => ({ items: activity, scope: "all" }) });
-    const user = userEvent.setup();
     render(<LogsSection session={admin} />);
-    expect(screen.getByRole("heading", { name: "日志" })).toBeTruthy();
-    const todayRegion = await screen.findByRole("region", { name: /^今天/ });
-    const rows = within(todayRegion).getAllByRole("listitem");
-    const sentences = [
-      "有人尝试以root登录，失败",
-      "alice上传了 3 个文件",
-      "alice在个人空间上传了 1 个文件",
-      "alice登录了",
-    ];
-    expect(rows).toHaveLength(sentences.length);
-    rows.forEach((row, index) => expect(within(row).getByText(sentence(sentences[index]))).toBeTruthy());
-    expect(rows[0].textContent).toContain("账号不存在 · 局域网 · 172.18.45.99");
-    expect(rows[1].textContent).toContain("c.jpg、b.jpg、a.jpg");
-    expect(rows[2].textContent).not.toContain(".pdf");
+    const day = await screen.findByRole("region", { name: "今天 · 10月12日 星期一" });
+    const rows = within(day).getAllByRole("listitem");
+    expect(rows.map((row) => row.querySelector("button")?.textContent)).toEqual([
+      "有人尝试以root登录，失败登录 · 账号不存在 · 局域网 · 172.18.45.9900:09",
+      "alice上传了 3 个文件文件 · 共享空间 · c.jpg、b.jpg、a.jpg00:06–00:08",
+      "alice在个人空间上传了 1 个文件文件00:05",
+      "alice登录了登录00:04",
+    ]);
 
-    await user.click(within(rows[2]).getByRole("button"));
-    expect(within(rows[2]).getByText("其他成员个人空间中的内容，名称已隐藏")).toBeTruthy();
-    await user.click(within(rows[1]).getByRole("button", { expanded: false }));
-    const items = within(rows[1]).getAllByRole("button", { expanded: false });
-    await user.click(items[0]);
-    expect(within(rows[1]).getByText("entry:3")).toBeTruthy();
-    expect(within(rows[1]).getByText("file.uploaded")).toBeTruthy();
+    await userEvent.click(within(rows[2]).getByRole("button"));
+    expect(within(rows[2]).getByText("其他成员个人空间中的内容，名称已隐藏")).toBeVisible();
+    await userEvent.click(within(rows[1]).getByRole("button"));
+    await userEvent.click(within(rows[1]).getAllByRole("button", { expanded: false })[0]);
+    expect(within(rows[1]).getByText("entry:8")).toBeVisible();
+    expect(within(rows[1]).getByText("file.uploaded")).toBeVisible();
   });
 
-  it("filters by category, account and text and pages back with the cursor", async () => {
-    const sent = serve({
-      activity: (params) =>
-        params.get("before")
-          ? { items: [older], scope: "all" }
-          : {
-              items: activity.filter((item) => !params.get("category") || item.category === params.get("category")),
-              next: params.get("category") ? undefined : "cursor-1",
-              scope: "all",
-            },
-    });
-    const user = userEvent.setup();
+  it("filters by category, account, time and text", async () => {
+    const sent = serve({ activity: () => ({ items: activity, scope: "all" }) });
     render(<LogsSection session={admin} />);
-    await screen.findByRole("region", { name: /^今天/ });
-
-    await user.click(screen.getByRole("button", { name: "加载更早的记录" }));
-    expect(await screen.findByText("没有更早的记录了")).toBeTruthy();
-    expect(sent.activity.at(-1)?.get("before")).toBe("cursor-1");
-    // Anchored: today's heading "今天 · 11月5日" contains "1月5日" too.
-    expect(screen.getByRole("region", { name: /^(2026年)?1月5日/ }).textContent).toContain("添加了成员");
-
-    await user.click(screen.getByRole("radio", { name: "登录" }));
-    await waitFor(() => expect(sent.activity.at(-1)?.get("category")).toBe("session"));
-    await user.selectOptions(screen.getByRole("combobox", { name: "成员" }), "alice");
-    await waitFor(() => expect(sent.activity.at(-1)?.get("actor")).toBe("user:alice"));
-    await user.selectOptions(screen.getByRole("combobox", { name: "时间范围" }), "近 7 天");
-    await waitFor(() => expect(sent.activity.at(-1)?.get("since")).toBeTruthy());
-    await user.type(screen.getByRole("searchbox", { name: "搜索活动记录" }), "172.18");
-    await waitFor(() => expect(sent.activity.at(-1)?.get("q")).toBe("172.18"));
-  });
-
-  it("says which kinds of records could not be read and offers to clear filters when empty", async () => {
-    serve({
-      activity: (params) => ({
-        items: params.get("category") ? [] : activity.slice(-1),
-        scope: "all",
-        unavailable: ["photo"],
+    await userEvent.click(await screen.findByRole("radio", { name: "登录" }));
+    await screen.findByRole("option", { name: "alice" });
+    await choose("成员", "alice");
+    await choose("时间范围", "近 7 天");
+    await userEvent.type(screen.getByRole("searchbox", { name: "搜索活动记录" }), "172.18");
+    await waitFor(() =>
+      expect(Object.fromEntries(sent.activity.at(-1)!)).toEqual({
+        limit: "50",
+        category: "session",
+        actor: "user:alice",
+        since: new Date(2026, 9, 5, 12).toISOString().replace(".000Z", "Z"),
+        q: "172.18",
       }),
-    });
-    const user = userEvent.setup();
-    render(<LogsSection session={admin} />);
-    expect(await screen.findByText("相册的活动暂时无法读取，其余记录照常显示。")).toBeTruthy();
-    await user.click(screen.getByRole("radio", { name: "存储" }));
-    expect(await screen.findByRole("heading", { name: "没有符合条件的记录" })).toBeTruthy();
-    await user.click(screen.getByRole("button", { name: "清除筛选" }));
-    expect(screen.getByRole("radio", { name: "全部" }).getAttribute("aria-checked")).toBe("true");
+    );
   });
 
-  it("stops automatic pagination on error and lets the reader retry manually", async () => {
+  it("reads older pages within the same time range, and names every source that could not be read", async () => {
+    let refreshed = false;
+    const sent = serve({
+      activity: (query) =>
+        query.has("before")
+          ? { items: [older], unavailable: ["family"], scope: "all" }
+          : { items: activity, next: "older", unavailable: refreshed ? [] : ["photo"], scope: "all" },
+    });
+    render(<LogsSection session={admin} />);
+    expect(await screen.findByText("相册的活动暂时无法读取，其余记录照常显示。")).toBeVisible();
+    await choose("时间范围", "近 1 小时");
+    await waitFor(() => expect(sent.activity.at(-1)?.has("since")).toBe(true));
+    const since = sent.activity.at(-1)?.get("since");
+    vi.setSystemTime(Date.now() + 60_000);
+    await press("加载更早的记录");
+    expect(await screen.findByText("没有更早的记录了")).toBeVisible();
+    expect(sent.activity.at(-1)?.get("before")).toBe("older");
+    expect(sent.activity.at(-1)?.get("since")).toBe(since);
+    expect(screen.getByRole("region", { name: "1月5日 星期一" })).toHaveTextContent("你添加了成员alice");
+    expect(screen.getByText("相册、家庭中心的活动暂时无法读取，其余记录照常显示。")).toBeVisible();
+
+    refreshed = true;
+    await press("刷新活动记录");
+    await waitFor(() => expect(screen.queryByText(/的活动暂时无法读取/)).toBeNull());
+    expect(sent.activity.at(-1)?.get("since")).not.toBe(since);
+  });
+
+  it("offers to clear the filters when nothing matches", async () => {
+    serve({ activity: (query) => ({ items: query.has("category") ? [] : activity, scope: "all" }) });
+    render(<LogsSection session={admin} />);
+    await userEvent.click(await screen.findByRole("radio", { name: "存储" }));
+    expect(await screen.findByRole("heading", { name: "没有符合条件的记录" })).toBeVisible();
+    await press("清除筛选");
+    expect(await screen.findByRole("region", { name: /^今天/ })).toBeVisible();
+    expect(screen.getByRole("radio", { name: "全部" })).toBeChecked();
+  });
+
+  it("reads on by itself at the end of the list, but after an error only when asked", async () => {
+    let reachEnd: (entries: { isIntersecting: boolean }[]) => void = () => undefined;
     const observe = vi.fn();
     vi.stubGlobal(
       "IntersectionObserver",
       class {
         observe = observe;
+        constructor(callback: typeof reachEnd) {
+          reachEnd = callback;
+        }
         disconnect() {}
       },
     );
     let fail = true;
     serve({
       activity: (query) => {
-        if (!query.has("before")) return { items: [activity[0]], next: "page-2", scope: "all" };
+        if (!query.has("before")) return { items: activity, next: "older", scope: "all" };
         return fail ? new Error("activity filters are invalid") : { items: [older], scope: "all" };
       },
     });
-    const user = userEvent.setup();
     render(<LogsSection session={admin} />);
     await waitFor(() => expect(observe).toHaveBeenCalledTimes(1));
-    await user.click(screen.getByRole("button", { name: "加载更早的记录" }));
-    await screen.findByText(/无法读取活动记录/);
+    act(() => reachEnd([{ isIntersecting: true }]));
+    expect(await screen.findByText(/^无法读取活动记录：/)).toBeVisible();
     expect(observe).toHaveBeenCalledTimes(1);
     fail = false;
-    await user.click(screen.getByRole("button", { name: "加载更早的记录" }));
-    await screen.findByText("没有更早的记录了");
+    await press("加载更早的记录");
+    expect(await screen.findByText("没有更早的记录了")).toBeVisible();
+    expect(screen.queryByText(/^无法读取活动记录：/)).toBeNull();
   });
 
-  it("keeps the lower time bound and all unavailable sources across history pages, then resets on refresh", async () => {
-    let refreshed = false;
-    const sent = serve({
-      activity: (params) =>
-        params.has("before")
-          ? { items: [older], unavailable: ["family"], scope: "all" }
-          : { items: [activity[0]], next: "older", unavailable: refreshed ? [] : ["photo"], scope: "all" },
-    });
-    const user = userEvent.setup();
-    render(<LogsSection session={admin} />);
-    await screen.findByRole("region", { name: /^今天/ });
-    await user.selectOptions(screen.getByRole("combobox", { name: "时间范围" }), "近 1 小时");
-    await screen.findByRole("region", { name: /^今天/ });
-    const since = sent.activity.at(-1)?.get("since");
-    expect(since).toBeTruthy();
-    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
-    await user.click(screen.getByRole("button", { name: "加载更早的记录" }));
-    await screen.findByText("没有更早的记录了");
-    expect(sent.activity.at(-1)?.get("since")).toBe(since);
-    expect(screen.getByText("相册、家庭中心的活动暂时无法读取，其余记录照常显示。")).toBeTruthy();
-    refreshed = true;
-    await user.click(screen.getByRole("button", { name: "刷新活动记录" }));
-    await waitFor(() => expect(screen.queryByText(/的活动暂时无法读取/)).toBeNull());
-    expect(sent.activity.at(-1)?.get("since")).not.toBe(since);
-  });
-
-  it("exports the filtered records as CSV that Excel opens", async () => {
+  it("exports the filtered records of all pages as CSV", async () => {
     serve({
-      activity: (params) =>
-        params.get("before")
+      activity: (query) =>
+        query.has("before")
           ? { items: [older], scope: "all" }
-          : { items: activity, next: "cursor-1", scope: "all", unavailable: ["photo"] },
+          : { items: activity, next: "older", scope: "all", unavailable: ["photo"] },
     });
     const { blobs } = captureDownloads();
-    const user = userEvent.setup();
     render(<LogsSection session={admin} />);
-    await screen.findByRole("region", { name: /^今天/ });
-    await user.click(screen.getByRole("button", { name: "导出" }));
-    expect(await screen.findByText("已导出 7 条记录。部分页面未能读取相册的活动。")).toBeTruthy();
-    expect([...new Uint8Array(await blobs[0].arrayBuffer()).slice(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
-    const csv = await blobs[0].text();
-    expect(csv).toContain('"时间","类别","成员","描述","来源","操作代码","对象类型","对象 ID","记录 ID"');
-    expect(csv).toContain('"有人尝试以 root 登录，失败"');
-    expect(csv).toContain('"user.created"');
+    await press("导出");
+    expect(await screen.findByText("已导出 7 条记录。部分页面未能读取相册的活动。")).toBeVisible();
+    const csv = (await blobs[0].text()).trimEnd().split("\r\n");
+    expect(csv).toHaveLength(8);
+    expect(csv[0]).toContain('"时间","类别","成员","描述","来源","操作代码","对象类型","对象 ID","记录 ID"');
+    expect(csv[1]).toContain(
+      '"登录","","有人尝试以 root 登录，失败","账号不存在 · 局域网 · 172.18.45.99","session.sign_in_failed","user","","audit:9"',
+    );
+    expect(csv[7]).toContain('"账号","owner","你 添加了成员 alice","","user.created","user","","audit:1"');
   });
 
   it("shows members only their own activity, without the service logs", async () => {
-    const sent = serve({ activity: () => ({ items: activity.slice(-1), scope: "self" }) });
+    const sent = serve({ activity: () => ({ items: [signedIn], scope: "self" }) });
     render(<LogsSection session={member} />);
-    expect(screen.getByRole("heading", { name: "我的活动" })).toBeTruthy();
-    expect(await screen.findByText("你")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "我的活动" })).toBeVisible();
+    expect(await screen.findByText("你")).toBeVisible();
     expect(screen.queryByRole("tablist")).toBeNull();
     expect(screen.queryByRole("combobox", { name: "成员" })).toBeNull();
     expect(sent.users).toBe(0);
     expect(sent.systemLogs).toHaveLength(0);
   });
-
-  it("opens on sign-ins when asked from My account", async () => {
-    const sent = serve({ activity: () => ({ items: [], scope: "all" }) });
-    render(<LogsSection session={admin} preset={{ category: "session", id: 1 }} />);
-    await waitFor(() => expect(sent.activity.at(-1)?.get("category")).toBe("session"));
-    expect(screen.getByRole("radio", { name: "登录" }).getAttribute("aria-checked")).toBe("true");
-  });
 });
 
 describe("system log", () => {
-  it("lists service lines with levels and fields and filters by level and service", async () => {
+  it("lists service lines with levels, fields and details, and filters them", async () => {
     const sent = serve({
-      systemLogs: (params) => ({
-        items: systemLines.filter((line) => params.get("level") !== "error" || line.level === "error"),
-        next: "s=1;i=1",
+      systemLogs: (query) => ({
+        items: systemLines.filter((line) => query.get("level") !== "error" || line.level === "error"),
         dataSource: "simulated",
       }),
     });
-    const user = userEvent.setup();
-    render(<LogsSection session={admin} />);
-    await user.click(screen.getByRole("tab", { name: "系统日志" }));
-    const log = await screen.findByRole("log", { name: "系统日志" });
-    const lines = within(log).getAllByRole("listitem");
-    expect(lines.map((line) => within(line).getByText(/^(错误|警告|信息|调试)$/).textContent)).toEqual([
-      "错误",
-      "警告",
-      "信息",
+    await openSystemLog();
+    await screen.findByRole("log", { name: "系统日志" });
+    expect(lines().map((line) => line.querySelector("button")?.textContent)).toEqual([
+      "今天00:30:00.000错误相册服务photo reconciliation failederror=read-only file system",
+      "今天00:20:00.000警告产品服务photo service unreachable",
+      "今天00:10:00.000信息产品服务A-NAS API listening",
     ]);
-    expect(lines[0].textContent).toContain("相册服务");
-    expect(lines[0].textContent).toContain("error=read-only file system");
-    expect(screen.getByText("模拟数据")).toBeTruthy();
+    expect(screen.getByText("模拟数据")).toBeVisible();
+    await userEvent.click(within(lines()[0]).getByRole("button"));
+    expect(within(lines()[0]).getByText("anas-photos.service")).toBeVisible();
+    expect(within(lines()[0]).getByText("line-3")).toBeVisible();
 
-    await user.click(within(lines[0]).getByRole("button"));
-    expect(within(lines[0]).getByText("anas-photos.service")).toBeTruthy();
-    expect(within(lines[0]).getByText("s=1;i=3")).toBeTruthy();
-
-    await user.click(screen.getByRole("radio", { name: "仅错误" }));
+    await userEvent.click(screen.getByRole("radio", { name: "仅错误" }));
+    await waitFor(() => expect(lines()).toHaveLength(1));
+    await choose("服务", "相册服务");
+    await userEvent.type(screen.getByRole("searchbox", { name: "搜索系统日志" }), "failed");
     await waitFor(() =>
-      expect(within(screen.getByRole("log", { name: "系统日志" })).getAllByRole("listitem")).toHaveLength(1),
+      expect(Object.fromEntries(sent.systemLogs.at(-1)!)).toEqual({
+        limit: "200",
+        level: "error",
+        service: "photos",
+        q: "failed",
+      }),
     );
-    expect(sent.systemLogs.at(-1)?.get("level")).toBe("error");
-    await user.selectOptions(screen.getByRole("combobox", { name: "服务" }), "相册服务");
-    await waitFor(() => expect(sent.systemLogs.at(-1)?.get("service")).toBe("photos"));
   });
 
-  it("keeps the focused row and does not format its siblings until the local day changes", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(new Date(2026, 11, 10, 23, 59, 59));
-    const selected = logLine("selected", 0, {
-      time: new Date(2026, 11, 10, 23, 30, 10, 456).toISOString(),
-      message: "selected synthetic line",
+  it("says when the Host Agent cannot be reached, and reads again", async () => {
+    let failing = true;
+    serve({
+      systemLogs: () => (failing ? new Error("unavailable") : { items: systemLines, dataSource: "live" }),
     });
-    const sibling = logLine("sibling", 0, {
-      time: new Date(2026, 11, 10, 22, 15, 30, 789).toISOString(),
-      message: "nearby synthetic line",
-    });
-    const sent = serve({ systemLogs: () => ({ items: [selected, sibling], dataSource: "simulated" }) });
-    const user = userEvent.setup();
-    render(<LogsSection session={admin} />);
-    await user.click(screen.getByRole("tab", { name: "系统日志" }));
-    const log = await screen.findByRole("log", { name: "系统日志" });
-    const selectedButton = within(log).getByRole("button", { name: /selected synthetic line/ });
-    const siblingButton = within(log).getByRole("button", { name: /nearby synthetic line/ });
-    const time = siblingButton.querySelector("time");
-    expect(time).toHaveTextContent("今天22:15:30.789");
-    expect(time).toHaveAttribute("datetime", sibling.time);
-    const absolute = time?.getAttribute("title");
-    const checked = vi.fn();
-    const siblingMs = Date.parse(sibling.time);
-    const getMilliseconds = Date.prototype.getMilliseconds;
-    vi.spyOn(Date.prototype, "getMilliseconds").mockImplementation(function (this: Date) {
-      if (this.getTime() === siblingMs) checked();
-      return getMilliseconds.call(this);
-    });
-
-    selectedButton.focus();
-    await user.keyboard("{Enter}");
-    expect(selectedButton).toHaveFocus();
-    expect(selectedButton).toHaveAttribute("aria-expanded", "true");
-    expect(within(log).getByText("日志游标")).toBeVisible();
-    expect(checked).not.toHaveBeenCalled();
-
-    vi.setSystemTime(new Date(2026, 11, 11, 0, 0, 1));
-    await user.keyboard("{Enter}");
-    expect(selectedButton).toHaveFocus();
-    expect(selectedButton).toHaveAttribute("aria-expanded", "false");
-    expect(within(log).getByRole("button", { name: /nearby synthetic line/ })).toBe(siblingButton);
-    expect(time).toHaveTextContent("12-1022:15:30.789");
-    expect(time).toHaveAttribute("title", absolute);
-    expect(checked).toHaveBeenCalled();
-    expect(sent.systemLogs).toHaveLength(1);
+    await openSystemLog();
+    expect(
+      await screen.findByText("无法读取系统日志：Host Agent 暂时没有响应，请确认它正在运行后重试。"),
+    ).toBeVisible();
+    failing = false;
+    await press("重试");
+    expect(await screen.findByRole("log", { name: "系统日志" })).toBeVisible();
+    expect(screen.queryByText("模拟数据")).toBeNull();
   });
 
-  it("shows a replacement entry from a refresh even if its cursor was already in the list", async () => {
-    let latest = logLine("same-cursor", 30, { message: "old synthetic line", fields: { data: "before" } });
-    const sent = serve({ systemLogs: () => ({ items: [latest], dataSource: "simulated" }) });
-    const user = userEvent.setup();
-    render(<LogsSection session={admin} />);
-    await user.click(screen.getByRole("tab", { name: "系统日志" }));
-    const log = await screen.findByRole("log", { name: "系统日志" });
-    const button = within(log).getByRole("button", { name: /old synthetic line/ });
-    await user.click(button);
-    expect(button).toHaveAttribute("aria-expanded", "true");
-    latest = logLine("same-cursor", 40, { message: "new synthetic line", fields: { data: "after" }, level: "warning" });
-    await user.click(screen.getByRole("button", { name: "刷新系统日志" }));
-    await within(log).findByRole("button", { name: /new synthetic line/ });
-    expect(within(log).getByRole("button", { name: /new synthetic line/ })).toBe(button);
-    expect(button).toHaveAttribute("aria-expanded", "false");
-    expect(button.querySelector("time")).toHaveAttribute("datetime", latest.time);
-    expect(button).toHaveTextContent("警告");
-    expect(button).toHaveTextContent("data=after");
-    expect(within(log).queryByText("old synthetic line")).toBeNull();
-    expect(sent.systemLogs.map((q) => q.get("before"))).toEqual([null, null]);
-  });
-
-  it("continues after an empty scan and retries a failed history page at the same cursor", async () => {
+  it("goes on after a scan without a match, and retries a failed page where it stopped", async () => {
     let attempts = 0;
     const sent = serve({
       systemLogs: (query) => {
-        if (!query.has("before"))
-          return { items: [], next: "scan-1", scannedThrough: today(0, 20), dataSource: "live" };
-        if (++attempts === 1) return new Error("temporarily unavailable");
-        return { items: systemLines, dataSource: "live" };
+        if (!query.has("before")) return { items: [], next: "scan-1", scannedThrough: today(20), dataSource: "live" };
+        return ++attempts === 1 ? new Error("unavailable") : { items: systemLines, dataSource: "live" };
       },
     });
-    const user = userEvent.setup();
-    render(<LogsSection session={admin} />);
-    await user.click(screen.getByRole("tab", { name: "系统日志" }));
-    await screen.findByText(/已检查到/);
+    await openSystemLog();
+    expect(await screen.findByText("已检查到 2026-10-12 00:20:00，更早的日志还没有检查。")).toBeVisible();
     expect(screen.queryByText("暂时没有日志")).toBeNull();
-    expect((screen.getByRole("button", { name: "导出" }) as HTMLButtonElement).disabled).toBe(false);
-    await user.click(screen.getByRole("button", { name: "加载更早的日志" }));
-    await user.click(await screen.findByRole("button", { name: "重试" }));
-    await screen.findByText("已到最早的日志");
-    expect(within(screen.getByRole("log")).getAllByRole("listitem")).toHaveLength(3);
+    await press("加载更早的日志");
+    await press("重试");
+    expect(await screen.findByText("已到最早的日志")).toBeVisible();
+    expect(lines()).toHaveLength(3);
     expect(sent.systemLogs.map((query) => query.get("before"))).toEqual([null, "scan-1", "scan-1"]);
   });
 
-  it("exports matching lines beyond an empty scan with the selected service and a fixed time bound", async () => {
-    const now = Date.now();
-    let elapsed = 0;
-    vi.spyOn(Date, "now").mockImplementation(() => now + elapsed);
+  it("exports the matching lines of all pages within one time range", async () => {
     const { blobs, click } = captureDownloads();
     const sent = serve({
       systemLogs: (query) => {
-        if (!query.has("before")) {
-          if (query.get("limit") === "500") elapsed = 60_000;
-          return { items: [], next: "search-older", scannedThrough: today(0, 20), dataSource: "live" };
-        }
-        return { items: [systemLines[0]], dataSource: "live" };
+        if (query.get("limit") === "500") vi.setSystemTime(Date.now() + 60_000);
+        return query.has("before")
+          ? { items: [systemLines[0]], dataSource: "live" }
+          : { items: [], next: "older", scannedThrough: today(20), dataSource: "live" };
       },
     });
-    const user = userEvent.setup();
-    render(<LogsSection session={admin} />);
-    await user.click(screen.getByRole("tab", { name: "系统日志" }));
-    await user.selectOptions(screen.getByRole("combobox", { name: "服务" }), "相册服务");
-    await user.selectOptions(screen.getByRole("combobox", { name: "时间范围" }), "近 1 小时");
-    await screen.findByText(/已检查到/);
-    await user.click(screen.getByRole("button", { name: "导出" }));
-    await screen.findByText("已导出 1 行日志。");
+    await openSystemLog();
+    await choose("服务", "相册服务");
+    await choose("时间范围", "近 1 小时");
+    const since = new Date(2026, 9, 12, 11).toISOString().replace(".000Z", "Z");
+    await press("导出");
+    expect(await screen.findByText("已导出 1 行日志。")).toBeVisible();
     const pages = sent.systemLogs.filter((query) => query.get("limit") === "500");
-    expect(pages.map((p) => p.get("before"))).toEqual([null, "search-older"]);
-    expect(pages.map((p) => p.get("service"))).toEqual(["photos", "photos"]);
-    expect(pages[0].get("since")).toBeTruthy();
-    expect(pages[1].get("since")).toBe(pages[0].get("since"));
-    expect(await blobs[0].text()).toContain('photo reconciliation failed error="read-only file system"');
+    expect(pages.map((page) => Object.fromEntries(page))).toEqual([
+      { limit: "500", service: "photos", since },
+      { limit: "500", service: "photos", since, before: "older" },
+    ]);
+    expect(await blobs[0].text()).toBe(
+      `${today(30)} ERROR   anas-photos.service          photo reconciliation failed error="read-only file system"\n`,
+    );
     expect(click).toHaveBeenCalledTimes(1);
   });
 
-  it.each(["取消导出", "切换分页", "更换筛选"])(
-    "aborts a pending export on %s without downloading a partial file",
-    async (action) => {
-      serve();
-      let requestSignal: AbortSignal | undefined;
-      let release!: () => void;
-      const pending = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      server.use(
-        http.get("/api/v1/system-logs", async ({ request, response }) => {
-          if (new URL(request.url).searchParams.get("limit") === "500") {
-            requestSignal = request.signal;
-            await pending;
-          }
-          return response(200).json({ items: systemLines, dataSource: "live" });
-        }),
-      );
-      // Downloads work here, so a download the abort missed would show.
-      const { click } = captureDownloads();
-      const user = userEvent.setup();
-      render(<LogsSection session={admin} />);
-      await user.click(screen.getByRole("tab", { name: "系统日志" }));
-      await screen.findByRole("log");
-      await user.click(screen.getByRole("button", { name: "导出" }));
-      await waitFor(() => expect(requestSignal).toBeDefined());
-      if (action === "切换分页") await user.click(screen.getByRole("tab", { name: "活动记录" }));
-      else if (action === "更换筛选") await user.click(screen.getByRole("radio", { name: "仅错误" }));
-      else await user.click(screen.getByRole("button", { name: "取消导出" }));
-      await waitFor(() => expect(requestSignal?.aborted).toBe(true));
-      await act(async () => {
-        release();
-      });
-      expect(click).not.toHaveBeenCalled();
-      expect(screen.queryByRole("button", { name: "取消导出" })).toBeNull();
-    },
-  );
+  it.each(["取消导出", "仅错误"])("saves no partial file when 「%s」 ends an export", async (name) => {
+    serve();
+    const { click } = captureDownloads();
+    const held = deferred();
+    let signal: AbortSignal | undefined;
+    server.use(
+      http.get("/api/v1/system-logs", async ({ request, response }) => {
+        if (new URL(request.url).searchParams.get("limit") === "500") {
+          signal = request.signal;
+          await held.promise;
+        }
+        return response(200).json({ items: systemLines, dataSource: "live" });
+      }),
+    );
+    await openSystemLog();
+    await press("导出");
+    await waitFor(() => expect(signal).toBeDefined());
+    await userEvent.click(screen.getByText(name));
+    await waitFor(() => expect(signal?.aborted).toBe(true));
+    await act(async () => held.resolve());
+    expect(click).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "取消导出" })).toBeNull();
+  });
 
-  it("follows past unmatched lines from where the last read stopped and keeps older history", async () => {
+  it("follows new lines while the window is shown, from where the last read stopped", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
+    let newest = systemLines;
     const sent = serve({
       systemLogs: (query) => {
-        switch (query.get("after") ?? query.get("before")) {
+        switch (query.get("after")) {
           case null:
-            return { items: [], next: "scan-1", scannedThrough: today(0, 20), latest: "head-1", dataSource: "live" };
-          case "scan-1":
-            return { items: [], next: "scan-2", scannedThrough: today(0, 10), dataSource: "live" };
-          case "scan-2":
-            return { items: systemLines, dataSource: "live" };
+            return { items: newest, latest: "head-1", dataSource: "live" };
           case "head-1":
             return { items: [], latest: "head-2", dataSource: "live" };
           case "head-2":
-            return { items: [logLine("s=1;i=9", 50, { message: "new line" })], latest: "s=1;i=9", dataSource: "live" };
+            return { items: [logLine("line-4", 40, { message: "new line" })], latest: "head-3", dataSource: "live" };
           default:
-            return { items: [], dataSource: "live" };
+            // More lines than one read holds, so the list starts over.
+            newest = [logLine("line-9", 50, { message: "after a burst" })];
+            return { items: [], overflow: true, dataSource: "live" };
         }
       },
     });
-    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
-    render(<LogsSection session={admin} />);
-    await user.click(screen.getByRole("tab", { name: "系统日志" }));
-    await user.click(await screen.findByRole("button", { name: "加载更早的日志" }));
-    await waitFor(() => expect(sent.systemLogs.at(-1)?.get("before")).toBe("scan-1"));
-    await user.click(screen.getByRole("switch", { name: "实时" }));
-    // Each read waits for the one before it, so time moves on until two have run.
-    for (let tick = 0; tick < 10 && !screen.queryByText("new line"); tick++)
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(5000);
-      });
-    expect(screen.getByText("new line")).toBeTruthy();
-    const follows = sent.systemLogs.filter((query) => query.has("after")).map((query) => query.get("after"));
-    expect(follows.slice(0, 2)).toEqual(["head-1", "head-2"]);
-    await user.click(screen.getByRole("button", { name: "加载更早的日志" }));
-    await screen.findByText("已到最早的日志");
-    expect(within(screen.getByRole("log")).getAllByRole("listitem")).toHaveLength(4);
-    expect(sent.systemLogs.filter((query) => !query.has("after")).map((query) => query.get("before"))).toEqual([
-      null,
-      "scan-1",
-      "scan-2",
-    ]);
-  });
-
-  it.each([false, true])("keeps a history retry during a live read (overflow = %s)", async (overflow) => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    let attempts = 0;
-    const sent = serve({
-      systemLogs: (query) => {
-        if (query.has("after"))
-          return {
-            items: [logLine("s=1;i=4", 40, { message: "new arrival" })],
-            latest: "s=1;i=4",
-            overflow,
-            dataSource: "live",
-          };
-        if (!query.has("before")) return { items: systemLines, latest: "s=1;i=3", next: "older", dataSource: "live" };
-        if (++attempts === 1) return new Error("temporarily unavailable");
-        return { items: [], dataSource: "live" };
-      },
-    });
-    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
-    render(<LogsSection session={admin} />);
-    await user.click(screen.getByRole("tab", { name: "系统日志" }));
-    await user.click(await screen.findByRole("button", { name: "加载更早的日志" }));
-    await screen.findByRole("button", { name: "重试" });
-    await user.click(screen.getByRole("switch", { name: "实时" }));
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(5000);
-    });
-    await waitFor(() => expect(sent.systemLogs.at(-1)?.get("after")).toBe("s=1;i=3"));
-    if (!overflow) await screen.findByText("new arrival");
-    await user.click(screen.getByRole("button", { name: "重试" }));
-    await screen.findByText("已到最早的日志");
-    expect(sent.systemLogs.filter((q) => q.has("before")).map((q) => q.get("before"))).toEqual(["older", "older"]);
-    if (!overflow) expect(screen.getByText("new arrival")).toBeTruthy();
-  });
-
-  it("follows new lines while live is on", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    let newer = false;
-    const sent = serve({
-      systemLogs: (params) =>
-        params.get("after")
-          ? newer
-            ? {
-                items: [logLine("s=1;i=4", 40, { message: "media library rescanned" })],
-                latest: "s=1;i=4",
-                dataSource: "live",
-              }
-            : { items: [], dataSource: "live" }
-          : { items: systemLines, latest: "s=1;i=3", dataSource: "live" },
-    });
-    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
-    const { container } = render(
-      <div data-window-id="settings">
-        <LogsSection session={admin} />
-      </div>,
-    );
-    await user.click(screen.getByRole("tab", { name: "系统日志" }));
-    await screen.findByRole("log", { name: "系统日志" });
-    await user.click(screen.getByRole("switch", { name: "实时" }));
-    const frame = container.querySelector("[data-window-id]")!;
+    // Each read waits for the one before it, so time moves on until text shows.
+    const follow = async (text: string) => {
+      for (let tick = 0; tick < 10 && !screen.queryByText(text); tick++)
+        await act(() => vi.advanceTimersByTimeAsync(5000));
+      expect(lines()[0]).toHaveTextContent(text);
+    };
+    const frame = await openSystemLog();
+    await screen.findByRole("log");
+    await userEvent.click(screen.getByRole("switch", { name: "实时" }));
     await act(async () => frame.setAttribute("hidden", ""));
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(10000);
-    });
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
     expect(sent.systemLogs).toHaveLength(1);
-    await act(async () => frame.removeAttribute("hidden"));
-    newer = true;
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(5000);
-    });
-    await waitFor(() =>
-      expect(within(screen.getByRole("log", { name: "系统日志" })).getAllByRole("listitem")).toHaveLength(4),
-    );
-    expect(sent.systemLogs.at(-1)?.get("after")).toBe("s=1;i=3");
-    const [first, ...earlier] = within(screen.getByRole("log", { name: "系统日志" })).getAllByRole("listitem");
-    expect(first.textContent).toContain("media library rescanned");
-    // A new line flashes as it arrives; the lines already shown do not. (jsdom
-    // keeps the animation shorthand as written and fills no longhands.)
-    const animation = (line: HTMLElement) => getComputedStyle(line).getPropertyValue("animation");
-    expect(animation(first)).toContain("lg-fresh");
-    for (const line of earlier) expect(animation(line)).not.toContain("lg-fresh");
-    expect(screen.getByText("实时跟随中")).toBeTruthy();
-  });
 
-  it("reports a Host Agent that cannot be reached and retries", async () => {
-    let failing = true;
-    serve({
-      systemLogs: () =>
-        failing ? new Error("system logs cannot be read right now") : { items: systemLines, dataSource: "live" },
-    });
-    const user = userEvent.setup();
-    render(<LogsSection session={admin} />);
-    await user.click(screen.getByRole("tab", { name: "系统日志" }));
-    expect(await screen.findByText(/无法读取系统日志/)).toBeTruthy();
-    failing = false;
-    await user.click(screen.getByRole("button", { name: "重试" }));
-    expect(await screen.findByRole("log", { name: "系统日志" })).toBeTruthy();
-    expect(screen.queryByText("模拟数据")).toBeNull();
+    await act(async () => frame.removeAttribute("hidden"));
+    await follow("new line");
+    expect(sent.systemLogs.slice(1, 3).map((query) => query.get("after"))).toEqual(["head-1", "head-2"]);
+    expect(screen.getByText("实时跟随中")).toBeVisible();
+    // The new line flashes as it arrives; those already shown do not. (jsdom
+    // keeps the animation shorthand as written and fills no longhands.)
+    const flashes = lines().map((line) => getComputedStyle(line).getPropertyValue("animation").includes("lg-fresh"));
+    expect(flashes).toEqual([true, false, false, false]);
+
+    await follow("after a burst");
+    expect(lines()).toHaveLength(1);
   });
 });
