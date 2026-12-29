@@ -53,7 +53,8 @@ func TestAnUnreadableReceiptIsNotMissing(t *testing.T) {
 		{http.MethodGet, transfersapi.TransfersPath + "/" + f.SavedID, nil, http.StatusInternalServerError, `"code":"internal_error"`},
 	} {
 		got := request(t, f, test.method, test.path, test.header)
-		if got.Code != test.status || !strings.Contains(got.Body.String(), test.body) || got.Header().Get("Upload-Offset") != "" {
+		if got.Code != test.status || !strings.Contains(got.Body.String(), test.body) ||
+			(got.Body.Len() == 0) != (test.body == "") || got.Header().Get("Upload-Offset") != "" {
 			t.Errorf("%s %s = %d %v %s, want %d %s", test.method, test.path, got.Code, got.Header(), got.Body, test.status, test.body)
 		}
 	}

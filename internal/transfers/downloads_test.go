@@ -21,6 +21,7 @@ import (
 
 	"github.com/zhongwater123/A-NAS/internal/accounts"
 	"github.com/zhongwater123/A-NAS/internal/files"
+	"github.com/zhongwater123/A-NAS/internal/httpidle"
 )
 
 // connection is what a download is sent over, up to a browser that may stop
@@ -31,16 +32,22 @@ type connection struct {
 	// of them takes.
 	takes int
 	pace  time.Duration
-	// cut is closed when the connection ends, for which its deadline is moved.
-	cut  chan struct{}
-	once sync.Once
+	// cut is closed when the connection ends, which it does at its deadline.
+	cut      chan struct{}
+	once     sync.Once
+	deadline *time.Timer
 	// begun and midway, when set, run after the header and after the first
 	// bytes.
 	begun, midway func()
 }
 
+// idle is how long the service's server lets a write wait.
+const idle = time.Minute
+
 func connect(takes int) *connection {
-	return &connection{ResponseRecorder: httptest.NewRecorder(), takes: takes, cut: make(chan struct{})}
+	c := &connection{ResponseRecorder: httptest.NewRecorder(), takes: takes, cut: make(chan struct{})}
+	c.deadline = time.AfterFunc(idle, c.end)
+	return c
 }
 
 func (c *connection) WriteHeader(status int) {
@@ -66,19 +73,22 @@ func (c *connection) Write(part []byte) (int, error) {
 
 func (c *connection) end() { c.once.Do(func() { close(c.cut) }) }
 
-func (c *connection) SetWriteDeadline(time.Time) error {
-	c.end()
+func (c *connection) SetWriteDeadline(at time.Time) error {
+	c.deadline.Reset(time.Until(at))
 	return nil
 }
 
 // from asks for what follows a position, as a browser that resumes does.
 func from(position string) http.Header { return http.Header{"Range": {"bytes=" + position}} }
 
-// fetch sends a download of alice's over a connection.
+// fetch sends a download of alice's over a connection, as the server does.
 func (f *fixture) fetch(c *connection, id string, header http.Header) (started bool, err error) {
 	request := httptest.NewRequest(http.MethodGet, "/", nil)
 	maps.Copy(request.Header, header)
-	return f.service.ServeDownload(c, request, f.alice, id)
+	httpidle.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		started, err = f.service.ServeDownload(w, r, f.alice, id)
+	}), idle).ServeHTTP(c, request)
+	return started, err
 }
 
 // fetched sends a download to a browser that takes all of it.
@@ -241,15 +251,18 @@ func TestAFolderIsDownloadedAsAnArchive(t *testing.T) {
 		// Each attempt packs the files again, and tells of its own gaps only.
 		path, away := filepath.Join(f.root, "相册", "b.jpg"), filepath.Join(t.TempDir(), "b.jpg")
 		for _, attempt := range []struct {
-			closed  string // the folder that cannot be listed
-			missing bool   // b.jpg cannot be opened
+			mode    os.FileMode // of b.jpg and the folder 私密
+			missing bool        // b.jpg goes before it is opened
 			skipped []string
 		}{
-			{"私密", true, []string{"相册/b.jpg", "相册/私密/"}},
-			{"私密", false, []string{"相册/私密/"}},
-			{"", false, nil},
+			{0, false, []string{"相册/b.jpg", "相册/私密/"}},
+			{0o700, true, []string{"相册/b.jpg"}},
+			{0o700, false, nil},
 		} {
-			f.disk.closed = attempt.closed
+			if attempt.mode == 0 && os.Geteuid() == 0 {
+				continue // Root reads them all the same.
+			}
+			must(t, errors.Join(os.Chmod(path, attempt.mode), os.Chmod(filepath.Join(f.root, "相册", "私密"), attempt.mode)))
 			c := connect(math.MaxInt)
 			if attempt.missing {
 				// The archive lists its files before its header is sent.
@@ -261,10 +274,10 @@ func TestAFolderIsDownloadedAsAnArchive(t *testing.T) {
 			}
 			members := map[string]string{"相册/": "", "相册/空/": "", "相册/私密/": "", "相册/a.jpg": "aaaa", "相册/b.jpg": "bb"}
 			if attempt.missing {
-				delete(members, "相册/b.jpg")
 				must(t, os.Rename(away, path))
 			}
 			if len(attempt.skipped) > 0 {
+				delete(members, "相册/b.jpg")
 				members[skippedListName] = strings.Join(attempt.skipped, "\r\n") + "\r\n"
 			}
 			contents, modified := unzip(t, c.Body.Bytes())

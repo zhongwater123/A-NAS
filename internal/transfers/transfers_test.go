@@ -201,12 +201,14 @@ func TestATransferRefusesWhatIsNotAllowed(t *testing.T) {
 			{"finish", pending.ID, ErrNotFound},
 			{"status", pending.ID, ErrNotFound},
 			{"fetch", running.ID, ErrNotFound},
-			// It ended already, which the answer says.
-			{"cancel", saved.ID, nil},
 		} {
 			wantError(t, refused.action+" "+refused.id, actions[refused.action](f.alice, refused.id), refused.err)
 		}
 		wantError(t, "HEAD of a download", serve(http.MethodHead)(f.alice, pending.ID), ErrInvalid)
+		// Too late to cancel: the answer says that the file is saved.
+		ended, err := f.service.Cancel(ctx, f.alice, saved.ID)
+		must(t, err)
+		wantSame(t, ended, f.listed(t, saved.ID))
 		if after := f.wantList(t, f.alice, all...); after != before {
 			t.Fatalf("refused actions changed\n%s\nto\n%s", before, after)
 		}
@@ -289,6 +291,11 @@ func TestADateNoFileCanHaveIsNotKept(t *testing.T) {
 		if got := modTime(milliseconds); !got.Equal(want) {
 			t.Errorf("modTime(%d) = %s, want %s", milliseconds, got, want)
 		}
+	}
+	f := newFixture(t)
+	must(t, f.finish(t, f.receive(t, "undated.txt", "x", files.ConflictAsk).ID))
+	if age := time.Since(f.onlyEntry(t).ModifiedAt).Abs(); age > time.Minute {
+		t.Errorf("a file without a date is %s off the time it arrived", age)
 	}
 }
 

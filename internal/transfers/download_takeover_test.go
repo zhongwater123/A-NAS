@@ -48,6 +48,7 @@ func TestAResumedDownloadTakesOverAStalledConnection(t *testing.T) {
 		inBubble(t, name, func(t *testing.T, f *fixture) {
 			download := f.download(t, f.put(t, "", "movie.mkv", content).ID)
 			first, second := connect(test.takes), connect(math.MaxInt)
+			defer first.end()
 			ended := f.fetching(first, download.ID)
 			begun := time.Now()
 			wantError(t, "resuming", errorOf(f.fetch(second, download.ID, from(strconv.Itoa(test.start)+"-"))), test.err)

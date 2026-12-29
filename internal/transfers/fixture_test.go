@@ -16,7 +16,6 @@ import (
 
 	"github.com/zhongwater123/A-NAS/internal/accounts"
 	"github.com/zhongwater123/A-NAS/internal/files"
-	"github.com/zhongwater123/A-NAS/internal/filesystem"
 )
 
 // fixture is a transfer service over real files and databases. Tests that
@@ -40,8 +39,6 @@ type disk struct {
 	// rename, when set, answers instead of the rename that gives an upload its
 	// name, which it may do itself.
 	rename func(ctx context.Context, rename func() error) error
-	// closed is the name of the folders that the user may not list.
-	closed string
 }
 
 func (d *disk) Rename(ctx context.Context, from, to string) error {
@@ -50,14 +47,6 @@ func (d *disk) Rename(ctx context.Context, from, to string) error {
 		return rename()
 	}
 	return d.rename(ctx, rename)
-}
-
-func (d *disk) Scan(ctx context.Context, path string, skip filesystem.ScanSkip) ([]filesystem.ScanEntry, error) {
-	entries, err := d.FileSystem.Scan(ctx, path, skip)
-	for index := range entries {
-		entries[index].Unlisted = entries[index].Info.Name == d.closed
-	}
-	return entries, err
 }
 
 type credentials struct{}
@@ -279,8 +268,8 @@ func (f *fixture) wantListed(t *testing.T, id string, state State, code string) 
 	if got.Error == nil {
 		got.Error = &Failure{}
 	}
-	if got.State != state || got.Error.Code != code {
-		t.Fatalf("listed as %s %q, want %s %q", got.State, got.Error.Code, state, code)
+	if got.State != state || got.Error.Code != code || (got.Error.Message == "") != (code == "") {
+		t.Fatalf("listed as %s %+v, want %s %q", got.State, *got.Error, state, code)
 	}
 }
 
