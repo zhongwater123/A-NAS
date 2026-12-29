@@ -158,7 +158,8 @@ func TestGoodPicturesAreOfferedFirst(t *testing.T) {
 	list := domain.NewVenusCandidates(in, shots, means).For(0)
 	// e looks like a, c does not, d is not known to. Of the others g does;
 	// b/2 is seen within b/1's shot, so it cannot be played clear of it.
-	if got, want := beatsOfShots(list), []string{"e/1", "c/1", "d/1", "g/1", "f/1"}; !slices.Equal(got, want) {
+	// The sixth is footage of b nobody plays.
+	if got, want := beatsOfShots(list), []string{"e/1", "c/1", "d/1", "g/1", "f/1", "b/1"}; !slices.Equal(got, want) {
 		t.Fatalf("candidates %v, want %v", got, want)
 	}
 	if list[0].From != 4 || list[0].To != 6 {
@@ -290,6 +291,7 @@ func TestAnyPickedFilmPlaysTheMomentsSeen(t *testing.T) {
 		if !slices.Equal(windows(again), windows(film.Shots)) || !slices.Equal(beatsOfShots(again), beatsOfShots(film.Shots)) {
 			t.Fatalf("film %d is made two ways", seed)
 		}
+		sources := domain.SourcesOf(in)
 		played, count := beatsOfShots(film.Shots), map[string]int{}
 		for i, shot := range film.Shots {
 			count[shot.AssetID]++
@@ -315,22 +317,23 @@ func TestAnyPickedFilmPlaysTheMomentsSeen(t *testing.T) {
 			}
 		}
 		for n, list := range film.Candidates {
-			others := false
-			// Beats the film plays are offered only as footage it does not,
-			// where no other picture can be (unplayed).
-			spare := slices.ContainsFunc(list, func(c domain.VenusShot) bool { return slices.Contains(played, c.Beat) })
-			for _, c := range list {
+			// Footage nobody plays, away from its beat's moment, comes last
+			// and only makes the list up to what the page shows (unplayed).
+			others, spare := false, false
+			for k, c := range list {
 				offered++
 				playsMoment(t, seed, c)
 				good := slices.Contains(in.Good, c.Beat)
-				if c.Around == nil || !spare && good && others || c.Beat == film.Shots[n].Beat ||
+				source, _ := sources.Beat(c.Beat)
+				seen := c.Around != nil && math.Abs(*c.Around-source.Seen) < 0.0011
+				if c.Around == nil || seen && (spare || good && others || slices.Contains(played, c.Beat)) ||
+					!seen && k >= domain.VenusMaxCandidates || c.Beat == film.Shots[n].Beat ||
 					slices.ContainsFunc(film.Shots, func(s domain.VenusShot) bool { return overlap(c, s) }) {
 					t.Fatalf("film %d: slot %d is offered %+v", seed, n+1, c)
 				}
-				others = others || !good
+				others, spare = others || !good, !seen
 			}
 		}
-		sources := domain.SourcesOf(in)
 		for range 16 {
 			next, err := film.Edit(randomEdit(film, in, r), sources)
 			if err != nil {

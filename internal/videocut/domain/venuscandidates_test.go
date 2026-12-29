@@ -134,3 +134,43 @@ func TestAFilmOfEveryBeatOffersWhatIsNotPlayed(t *testing.T) {
 		}
 	}
 }
+
+// Where few pictures are left the slots are offered the same ones: with those
+// used up, every other shot can still be removed.
+func TestEveryShotCanBeRemovedWhenFewPicturesAreLeft(t *testing.T) {
+	for videos := 3; videos <= 8; videos++ { // two beats each, for 6 slots
+		in := fillInput(t, slices.Repeat([]float64{100}, videos)...)
+		shots, err := domain.VenusFill(pickRest(in))
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := domain.NewVenusCandidates(in, shots, nil)
+		lists := make([][]domain.VenusShot, len(shots))
+		for n := range shots {
+			lists[n] = c.For(n)
+			// The pictures left first, those of the film after them.
+			for i, beat := range beatsOfShots(lists[n]) {
+				if left := !slices.Contains(beatsOfShots(shots), beat); left != (i < min(2*videos-len(shots), domain.VenusCandidatesKept)) {
+					t.Errorf("%d videos: slot %d is offered %v", videos, n+1, beatsOfShots(lists[n]))
+				}
+			}
+		}
+		timeline := domain.VenusTimelineWith(in.Music, shots, lists)
+		timeline.KeepCentre(in)
+		for n := range shots {
+			edited, err := timeline.Edit(domain.VenusEdit{Kind: domain.VenusRemove, Slot: n + 1}, domain.VenusSources{})
+			if err != nil {
+				t.Errorf("%d videos: removing shot %d: %v", videos, n+1, err)
+				continue
+			}
+			timeline = edited.Timeline
+		}
+		for i, a := range timeline.Shots {
+			for _, b := range timeline.Shots[:i] {
+				if overlap(a, b) {
+					t.Errorf("%d videos: %+v and %+v play the same footage", videos, a, b)
+				}
+			}
+		}
+	}
+}

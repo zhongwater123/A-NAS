@@ -75,8 +75,10 @@ func NewVenusCandidates(in VenusFillInput, shots []VenusShot, means map[string][
 // The page shows six, so the others show only where fewer than six good ones
 // are left. Within each, those of another orientation go last. A picture
 // whose moment cannot be played clear of the film's shots is not offered. Where
-// that leaves none, as when the film plays every beat, footage nobody plays
-// is offered instead (unplayed), so that the shot can be replaced or removed.
+// that leaves fewer than the page shows, as when the film plays nearly every
+// beat, footage nobody plays comes last (unplayed): the slots share the few
+// pictures left, and once these are used each shot can still be replaced or
+// removed.
 func (c *VenusCandidates) For(n int) []VenusShot {
 	if n < 0 || n >= len(c.shots) {
 		return []VenusShot{}
@@ -116,20 +118,18 @@ func (c *VenusCandidates) For(n int) []VenusShot {
 			out = append(out, candidate)
 		}
 	}
-	if len(out) == 0 {
-		return c.unplayed(n, others)
-	}
-	return out
+	return c.unplayed(n, others, out)
 }
 
-// unplayed are windows of slot n from anywhere in the videos of beats, that
-// neither the film nor another of them plays: at most VenusMaxCandidates, one
-// a beat, each the nearest to its beat's moment. Each is taken around its own
-// middle, as a window the member chose. The slot's own beat gives none, for
-// removing the shot blocks it.
-func (c *VenusCandidates) unplayed(n int, beats []string) []VenusShot {
+// unplayed is offered, slot n's candidates, made up to VenusMaxCandidates with
+// windows from anywhere in the videos of beats, that neither the film nor
+// another candidate plays: one a beat, each the nearest to its beat's moment.
+// Each is taken around its own middle, as a window the member chose. The
+// slot's own beat gives none, for removing the shot blocks it.
+func (c *VenusCandidates) unplayed(n int, beats []string, offered []VenusShot) []VenusShot {
 	shot := c.shots[n]
-	seen := map[string]bool{shot.Beat: true}
+	seen := inFilm(offered)
+	seen[shot.Beat] = true
 	var clips []venusClip
 	for _, beat := range beats {
 		if !seen[beat] {
@@ -137,10 +137,9 @@ func (c *VenusCandidates) unplayed(n int, beats []string) []VenusShot {
 			clips = append(clips, c.byBeat[beat])
 		}
 	}
-	out := []VenusShot{}
-	occupied := slices.Clone(c.shots)
+	occupied := slices.Concat(c.shots, offered)
 	for _, clip := range c.in.fittedLast(clips) {
-		if len(out) == VenusMaxCandidates {
+		if len(offered) >= VenusMaxCandidates {
 			break
 		}
 		window, ok := freeWindow(c.in.shot(shot.Part-1, n, clip), 0, c.in.Videos[clip.video].Duration, occupied)
@@ -148,10 +147,10 @@ func (c *VenusCandidates) unplayed(n int, beats []string) []VenusShot {
 			continue
 		}
 		window.Around = new(venusRound3((window.From + window.To) / 2))
-		out = append(out, window)
+		offered = append(offered, window)
 		occupied = append(occupied, window)
 	}
-	return out
+	return offered
 }
 
 // alike are the beats with a mean vector, most like beat's first; none when
