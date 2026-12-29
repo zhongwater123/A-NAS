@@ -15,7 +15,7 @@ export {
   useCut,
 } from "./cutStore";
 export { carriesCandidate, dragCandidate, droppedCandidate, useTurnWhileDragging } from "./drag";
-export { useCandidates, useImported, useSongStructure, useTimeline } from "./film";
+export { useCandidates, useImported, useSongStructure, useTags, useTimeline } from "./film";
 export { footageTiming, localFootageServed, useFootageHost, useLocalFootage } from "./localFootage";
 export { PictureWait, type PlayerView, type Trouble, usePlayerMedia, usePlayerView } from "./player";
 export { CutScreen, type CutViewModel, useCutPage, useCutScreen, useStudioPage } from "./screen";

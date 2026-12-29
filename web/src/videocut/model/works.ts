@@ -25,6 +25,8 @@ export const keys = {
   song: (id: string) => ["videocut", "work", id, "song"] as const,
   allCandidates: (id: string) => ["videocut", "work", id, "candidates"] as const,
   candidates: (id: string, slot: number) => ["videocut", "work", id, "candidates", slot] as const,
+  // An opening's, not the work's: 刷新 leaves them as they show.
+  tags: (id: string, opening: string) => ["videocut", "tags", id, opening] as const,
   imported: (id: string) => ["videocut", "work", id, "imported"] as const,
   catalog: ["videocut", "catalog"] as const,
 };

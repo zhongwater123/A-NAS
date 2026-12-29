@@ -81,6 +81,7 @@ export const served = new Set([
   "POST /api/v1/videocut/projects/{projectId}/export",
   "GET /api/v1/videocut/projects/{projectId}/film",
   "GET /api/v1/videocut/projects/{projectId}/slots/{slot}/candidates",
+  "GET /api/v1/videocut/projects/{projectId}/tags",
   "GET /api/v1/videocut/projects/{projectId}/assets",
   // Edits, undo and redo (#884): the sample's are sample_read_only.
   "POST /api/v1/videocut/projects/{projectId}/timeline/edits",
@@ -279,9 +280,13 @@ export function videocutHandlers(fake: VenusFake, http: OpenApiHttpHandlers<path
             params.projectId,
             Number(params.slot),
             new URL(request.url).searchParams.get("distinctAssets") === "true",
+            new URL(request.url).searchParams.get("tag") ?? undefined,
           ),
         ),
       ),
+    ),
+    http.get("/api/v1/videocut/projects/{projectId}/tags", ({ params, response }) =>
+      answer(() => response(200).json(fake.tags(params.projectId))),
     ),
     http.get("/api/v1/videocut/assistant", ({ response }) => response(200).json({ search: fake.search })),
     http.post("/api/v1/videocut/projects/{projectId}/assistant", ({ params, request, response }) =>

@@ -2,7 +2,7 @@ import { Check, MoveHorizontal, Search, SlidersHorizontal, X } from "lucide-reac
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { HintButton } from "../../../ui/HintButton";
-import type { Candidates, Shot, Timeline } from "../../api/client";
+import type { Candidates, Shot, Tags, Timeline } from "../../api/client";
 import {
   ASSISTANT_TIMEOUT,
   type Selection,
@@ -12,8 +12,10 @@ import {
   useCutScreen,
   useImported,
   useSearch,
+  useTags,
 } from "../../app/cut";
 import { frameURL, useWork } from "../../app/shell";
+import { tagNamed } from "../../lib/tags";
 import { filmPosition } from "../../lib/time";
 import { ActionButton } from "../../ui/ActionButton";
 import { messages as m } from "../../ui/messages";
@@ -23,7 +25,8 @@ import s from "./refine.module.css";
 import type { TrackDrag } from "./useTrackDrag";
 
 type Candidate = Candidates["items"][number];
-const PLACES = 6; // the candidates shown at most
+const PLACES = 6; // the candidates shown at most, but for a tag's: all of those
+const LOADED = 18; // the pictures of a tag loaded at once, before scrolling on
 // One panel for every shot: another one chosen changes its pictures and
 // their places, and nothing else is drawn anew (the user, 2026-12-29).
 export function Adjust({
@@ -49,7 +52,20 @@ export function Adjust({
   const [query, setQuery] = useState("");
   const [composing, setComposing] = useState(false);
   const [applied, setApplied] = useState("");
+  // What is shown is what was done last (docs/specs/venus-candidate-tags.md):
+  // a tag clicked, a text searched for, or the shot chosen.
+  const [tag, setTag] = useState<string>();
   const field = useRef<HTMLInputElement>(null);
+  const body = useRef<HTMLDivElement>(null);
+  const choosing = useRef<HTMLDivElement>(null);
+  const results = useRef<HTMLDivElement>(null);
+  // Scrolled on, the panel keeps room to stay so: a shorter list, as another
+  // shot's, leaves the tags where they are.
+  const [room, setRoom] = useState(0);
+  const scrolled = () => {
+    if (!body.current || !choosing.current) return;
+    setRoom(body.current.scrollTop > 0 ? body.current.clientHeight - choosing.current.offsetHeight : 0);
+  };
   // The candidates' pictures that came: a shot turned back to shows them at once.
   const [pictures] = useState(() => new Set<string>());
   const [slot, setSlot] = useState(shot.slot);
@@ -59,19 +75,22 @@ export function Adjust({
     setQuery("");
     setComposing(false);
     setApplied("");
+    setTag(undefined);
   }
   const memory = useRef(new Map<string, number>());
-  const recommendation = useCandidates(workId, typed.trim() ? null : shot.slot, true);
+  const recommendation = useCandidates(workId, typed.trim() ? null : shot.slot, true, tag);
+  const tags = useTags(workId);
   const search = useSearch(workId, shot.slot, query, shot.assetId);
   const assets = useImported(workId);
   const result = query ? search : recommendation;
   const items = query ? search.data : recommendation.data?.items;
   const pending = result.isPending || typed.trim() !== query || composing;
+  const named = tag ?? tagNamed(query); // the tag shown, clicked or searched for by a word that names it
+  const seen = new Set([shot.assetId]);
   const choices = items
-    ?.filter(
-      (item, index, all) => item.assetId !== shot.assetId && index === all.findIndex((c) => c.assetId === item.assetId),
-    )
-    .slice(0, PLACES);
+    ?.filter(({ assetId }) => !seen.has(assetId) && seen.add(assetId))
+    .slice(0, named ? undefined : PLACES);
+  const places = Math.max(PLACES, tags.data?.items.find(({ name }) => name === named)?.count ?? 0);
   const duration = shot.end - shot.start;
   const current = trial ?? {
     assetId: shot.assetId,
@@ -92,6 +111,19 @@ export function Adjust({
     setComposing(false);
     field.current?.focus();
   };
+  const pick = (name: string) => {
+    setTyped("");
+    setQuery("");
+    setComposing(false);
+    setApplied("");
+    setTag(name === named ? undefined : name);
+    // Scrolled on, the other list starts at its top, right under the tags.
+    if (body.current && choosing.current && results.current)
+      body.current.scrollTop = Math.min(
+        body.current.scrollTop,
+        results.current.offsetTop - choosing.current.offsetHeight - body.current.offsetTop,
+      );
+  };
   useEffect(() => {
     if (composing) return;
     const id = setTimeout(() => setQuery(typed.trim()), 260);
@@ -110,6 +142,7 @@ export function Adjust({
       setTyped("");
       setQuery("");
       setApplied("");
+      setTag(undefined);
     }
     keep.current = false;
   }, [timeline.revision]);
@@ -172,7 +205,7 @@ export function Adjust({
           {m.shots} {num(shot.slot)}
         </span>
       </h2>
-      <div className={s.adjustBody}>
+      <div className={s.adjustBody} ref={body} data-scrolls onScroll={scrolled}>
         <Axis workId={workId} clip={current} onMove={(from) => preview({ ...current, from, autoplay: false })}>
           {trial && (
             <span className={s.trimActions}>
@@ -184,45 +217,50 @@ export function Adjust({
             </span>
           )}
         </Axis>
-        <h3>
-          {t.choices}
-          <span className={s.search}>
-            <Search aria-hidden="true" />
-            <input
-              ref={field}
-              aria-label={t.search}
-              placeholder={t.search}
-              value={typed}
-              maxLength={100}
-              onChange={(event) => {
-                setTyped(event.target.value);
-                setApplied("");
-                if (!event.target.value) setQuery("");
-              }}
-              onCompositionStart={() => setComposing(true)}
-              onCompositionEnd={() => setComposing(false)}
-              onKeyDown={(event) => {
-                if (event.nativeEvent.isComposing || composing) return;
-                if (event.key === "Escape") {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  clear();
-                }
-                if (event.key === "Enter") setQuery(typed.trim());
-              }}
-            />
-            {typed && (
-              <button type="button" aria-label={t.clear} onClick={clear}>
-                <X />
-              </button>
-            )}
-          </span>
-        </h3>
-        <div className={s.results} aria-busy={pending}>
+        <div className={s.choosing} ref={choosing}>
+          <h3>
+            {t.choices}
+            <span className={s.search}>
+              <Search aria-hidden="true" />
+              <input
+                ref={field}
+                aria-label={t.search}
+                placeholder={t.search}
+                value={typed}
+                maxLength={100}
+                onChange={(event) => {
+                  setTyped(event.target.value);
+                  setApplied("");
+                  setTag(undefined);
+                  if (!event.target.value) setQuery("");
+                }}
+                onCompositionStart={() => setComposing(true)}
+                onCompositionEnd={() => setComposing(false)}
+                onKeyDown={(event) => {
+                  if (event.nativeEvent.isComposing || composing) return;
+                  if (event.key === "Escape") {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    clear();
+                  }
+                  if (event.key === "Enter") setQuery(typed.trim());
+                }}
+              />
+              {typed && (
+                <button type="button" aria-label={t.clear} onClick={clear}>
+                  <X />
+                </button>
+              )}
+            </span>
+          </h3>
+          <TagRow tags={tags.data} waits={tags.isPending} shown={named} pick={pick} />
+          <p className={s.showing}>{named ? t.ofTag(named) : query ? t.likeText(query) : t.likeShot(num(shot.slot))}</p>
+        </div>
+        <div className={s.results} ref={results} aria-busy={pending} style={{ minHeight: room || undefined }}>
           {pending ? (
             <>
-              <div className={s.choices} data-count={PLACES}>
-                {Array.from({ length: PLACES }, (_, i) => (
+              <div className={s.choices} data-count={places}>
+                {Array.from({ length: places }, (_, i) => (
                   <div key={i} className={s.blank} />
                 ))}
               </div>
@@ -237,10 +275,11 @@ export function Adjust({
             </span>
           ) : choices?.length ? (
             <Choices
-              key={JSON.stringify([query, shot.assetId, choices.map((c) => [c.assetId, c.from])])}
+              key={JSON.stringify([tag, query, shot.assetId, choices.map((c) => [c.assetId, c.from])])}
               workId={workId}
               choices={choices}
               selected={trial?.candidate?.assetId}
+              used={(item) => timeline.shots.some(({ assetId }) => assetId === item.assetId)}
               available={(item) => (lengthOf(item.assetId) ?? 0) > 0}
               fetching={assets.isFetching}
               retryAssets={() => void assets.refetch()}
@@ -249,10 +288,10 @@ export function Adjust({
               pictures={pictures}
               replace={replace}
             />
-          ) : query ? (
+          ) : query || tag ? (
             <span>
-              {query === applied ? t.noMore : t.noHits}
-              <button type="button" onClick={clear}>
+              {tag || query === applied ? t.noMore : t.noHits}
+              <button type="button" onClick={tag ? () => setTag(undefined) : clear}>
                 {t.recommended}
               </button>
             </span>
@@ -262,6 +301,47 @@ export function Adjust({
         </div>
       </div>
     </aside>
+  );
+}
+
+// The tags, in the place they have whatever is shown: 精选 and four more, and
+// the rest behind 更多. One searched for by its name shows though it is among
+// the rest.
+function TagRow({
+  tags,
+  waits,
+  shown,
+  pick,
+}: {
+  tags?: Tags;
+  waits: boolean;
+  shown?: string;
+  pick: (name: string) => void;
+}) {
+  const [all, setAll] = useState(false);
+  const [last, setLast] = useState(shown);
+  const items = tags?.items ?? [];
+  if (last !== shown) {
+    setLast(shown);
+    if (items.some(({ name, first }) => name === shown && !first)) setAll(true);
+  }
+  // Its height is kept while they are awaited, so that their coming moves nothing.
+  if (!items.length) return waits || tags?.pending ? <div className={s.tags} /> : null;
+  return (
+    <div className={s.tags} role="group" aria-label={t.tags}>
+      {items
+        .filter(({ first }) => all || first)
+        .map(({ name }) => (
+          <button key={name} type="button" aria-pressed={name === shown} onClick={() => pick(name)}>
+            {name}
+          </button>
+        ))}
+      {items.some(({ first }) => !first) && (
+        <button type="button" className={s.moreTags} aria-expanded={all} onClick={() => setAll(!all)}>
+          {all ? t.less : t.more}
+        </button>
+      )}
+    </div>
   );
 }
 
@@ -327,6 +407,7 @@ function Choices({
   workId,
   choices,
   selected,
+  used,
   available,
   fetching,
   retryAssets,
@@ -335,6 +416,7 @@ function Choices({
   pictures,
   replace,
 }: {
+  used: (c: Candidate) => boolean;
   drag: TrackDrag;
   pictures: Set<string>;
   replace: (candidate: Candidate, target: Shot) => Promise<void>;
@@ -351,22 +433,40 @@ function Choices({
     Object.fromEntries(choices.filter((c) => pictures.has(pictureOf(c))).map((c) => [c.assetId, "ok"])),
   );
   const [attempt, setAttempt] = useState<Record<string, number>>({});
-  const missing = choices.some((c) => !available(c));
+  // A tag has as many pictures as videos: those further down are loaded as
+  // the panel is scrolled to them, blank until then.
+  const [limit, setLimit] = useState(() => (typeof IntersectionObserver === "undefined" ? choices.length : LOADED));
+  const loading = choices.slice(0, limit);
+  const further = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!further.current) return;
+    // Those passed by are loaded too, as when the list came anew scrolled on.
+    // On a phone the page scrolls, not the panel.
+    const panel = further.current.closest("[data-scrolls]");
+    const root = panel && panel.scrollHeight > panel.clientHeight ? panel : null;
+    const near = new IntersectionObserver(
+      (entries) => entries.some((entry) => entry.isIntersecting) && setLimit(limit + LOADED),
+      { root, rootMargin: "100000px 0px 200px" },
+    );
+    near.observe(further.current);
+    return () => near.disconnect();
+  }, [limit]);
+  const missing = loading.some((c) => !available(c));
   // The parent keys this batch by query and ordered source frames.
-  const [assetIds] = useState(() => choices.map((c) => c.assetId));
+  const [every] = useState(() => choices.map((c) => c.assetId));
   useEffect(() => {
     const timer = setTimeout(
       () =>
         setStatus((prev) => {
           const next = { ...prev };
-          for (const id of assetIds) next[id] ??= "failed";
+          for (const id of every.slice(0, limit)) next[id] ??= "failed";
           return next;
         }),
       ASSISTANT_TIMEOUT,
     );
     return () => clearTimeout(timer);
-  }, [attempt, assetIds]);
-  const failed = choices.filter((item) => status[item.assetId] === "failed");
+  }, [attempt, every, limit]);
+  const failed = loading.filter((item) => status[item.assetId] === "failed");
   const retry = () => {
     if (missing) retryAssets();
     const next = { ...attempt };
@@ -378,42 +478,49 @@ function Choices({
     setAttempt(next);
     setStatus(rest);
   };
-  const pending = choices.some((c) => !status[c.assetId]) || (missing && fetching);
+  const pending = loading.some((c) => !status[c.assetId]) || (missing && fetching);
   const shown = (c: Candidate) => status[c.assetId] === "ok" && available(c);
   const waits = (c: Candidate) => !status[c.assetId] || (!available(c) && fetching && status[c.assetId] === "ok");
-  const count = choices.filter(shown).length;
+  const count = loading.filter(shown).length;
+  const later = choices.length - loading.length;
   return (
     <>
-      <div className={s.choices} data-count={choices.filter((c) => shown(c) || waits(c)).length}>
+      <div className={s.choices} data-count={loading.filter((c) => shown(c) || waits(c)).length + later}>
+        {/* One place for each from the start: a blank that moved would take
+            the scroll with it. */}
         {choices.map((c, i) => (
           <Fragment key={c.assetId}>
-            {waits(c) && <div className={s.blank} />}
-            <ActionButton
-              hidden={!shown(c)}
-              disabled={!available(c)}
-              aria-label={t.option(i + 1)}
-              aria-pressed={c.assetId === selected}
-              onPointerDown={(event) => drag.begin(event, { replace: (target) => void replace(c, target) })}
-              onClick={(event) => {
-                if (!drag.ignoreClick(event)) choose(c);
-              }}
-            >
-              <img
-                draggable={false}
-                key={attempt[c.assetId] ?? 0}
-                alt=""
-                src={pictureOf(c)}
-                onLoad={() => {
-                  pictures.add(pictureOf(c));
-                  setStatus((prev) => ({ ...prev, [c.assetId]: "ok" }));
+            {(i >= limit || waits(c)) && <div ref={i === limit ? further : undefined} className={s.blank} />}
+            {i < limit && (
+              <ActionButton
+                hidden={!shown(c)}
+                disabled={!available(c)}
+                aria-label={t.option(i + 1)}
+                aria-pressed={c.assetId === selected}
+                aria-description={used(c) ? t.used : undefined}
+                onPointerDown={(event) => drag.begin(event, { replace: (target) => void replace(c, target) })}
+                onClick={(event) => {
+                  if (!drag.ignoreClick(event)) choose(c);
                 }}
-                onError={() => {
-                  pictures.delete(pictureOf(c));
-                  setStatus((prev) => ({ ...prev, [c.assetId]: "failed" }));
-                }}
-              />
-              {selected === c.assetId && <Check />}
-            </ActionButton>
+              >
+                <img
+                  draggable={false}
+                  key={attempt[c.assetId] ?? 0}
+                  alt=""
+                  src={pictureOf(c)}
+                  onLoad={() => {
+                    pictures.add(pictureOf(c));
+                    setStatus((prev) => ({ ...prev, [c.assetId]: "ok" }));
+                  }}
+                  onError={() => {
+                    pictures.delete(pictureOf(c));
+                    setStatus((prev) => ({ ...prev, [c.assetId]: "failed" }));
+                  }}
+                />
+                {used(c) && <small aria-hidden="true">{t.used}</small>}
+                {selected === c.assetId && <Check />}
+              </ActionButton>
+            )}
           </Fragment>
         ))}
       </div>

@@ -584,10 +584,10 @@ describe("the chosen shot and the shot playing", () => {
     fireEvent.loadedData(Array.from(document.querySelectorAll("video")).at(-1) as HTMLVideoElement);
     await userEvent.click(button(t.apply));
     await waitFor(() => expect(fake.timeline(work.id).revision).toBe(2));
-    await waitFor(() => expect(asked).toHaveBeenCalledWith(work.id, 1, true));
+    await waitFor(() => expect(asked).toHaveBeenCalledWith(work.id, 1, true, undefined));
     asked.mockClear();
     await userEvent.click(button(t.next));
-    await waitFor(() => expect(asked).toHaveBeenCalledWith(work.id, 2, true));
+    await waitFor(() => expect(asked).toHaveBeenCalledWith(work.id, 2, true, undefined));
   });
   it("changes only the pictures when another shot is chosen", async () => {
     await openFilm(60_000, clips);
@@ -636,6 +636,183 @@ describe("the chosen shot and the shot playing", () => {
     await userEvent.keyboard("{Escape}");
     expect(field()).toHaveValue("");
     expect(button(t.option(1))).toBeVisible();
+  });
+});
+
+// 候选片段有三种看法，最后一次操作说了算 (docs/specs/venus-candidate-tags.md).
+describe("the tags above the candidates", () => {
+  // Twenty videos, of which the film's fifteen shots use the first fifteen.
+  const clips = Array.from({ length: 20 }, (_, i) => ({ ...input, name: `clip${i}.mp4` }));
+  let videos: string[];
+  const field = () => screen.getByRole("textbox", { name: t.search });
+  const row = () => screen.getByRole("group", { name: t.tags });
+  const names = () =>
+    within(row())
+      .getAllByRole("button")
+      .map((node) => node.textContent);
+  const tag = (name: string) => within(row()).getByRole("button", { name });
+  const on = (name: string) => expect(tag(name)).toHaveAttribute("aria-pressed", "true");
+  const noneOn = () => expect(within(row()).queryByRole("button", { pressed: true })).toBeNull();
+  // The videos offered, by the pictures asked for, once they have come.
+  const offered = async () => {
+    await waitFor(() => expect(document.querySelector("[data-scrolls] [aria-busy=true]")).toBeNull());
+    const options = screen.queryAllByLabelText(/^候选片段 \d+$/);
+    for (const option of options) fireEvent.load(within(option).getByRole("presentation", { hidden: true }));
+    return options.map((option) => {
+      const src = within(option).getByRole("presentation", { hidden: true }).getAttribute("src") ?? "";
+      return videos.findIndex((id) => src.includes(`/${encodeURIComponent(id)}/`));
+    });
+  };
+  const open = async () => {
+    const work = await openFilm(60_000, clips);
+    return work;
+  };
+  beforeEach(() => {
+    const made = VenusFake.prototype.made;
+    vi.spyOn(VenusFake.prototype, "made").mockImplementation(function (this: VenusFake, ...given) {
+      const project = made.apply(this, given);
+      videos = this.assetsOf(project.id).map(({ assetId }) => assetId);
+      const of = (...at: number[]) => at.map((i) => videos[i]);
+      this.tagged = {
+        精选: of(16, 17, 18, 1, 2),
+        人物: of(15, 16, 17, 18, 19, 1, 2, 3),
+        湖: of(15, 16, 17, 0, 1, 2),
+        美食: of(17, 18, 19, 0, 5),
+        公路: of(15, 16, 17, 18),
+        船: of(15, 18, 19),
+      };
+      return project;
+    });
+  });
+
+  it("shows a tag's pictures, all of them, and goes back to the shot's with another click", async () => {
+    await open();
+    expect(await screen.findByRole("group", { name: t.tags })).toBeVisible();
+    expect(names()).toEqual(["精选", "人物", "湖", "美食", "公路", t.more]);
+    expect(screen.getByText(t.likeShot("01"))).toBeVisible();
+    const first = await offered();
+    expect(first).toHaveLength(6);
+    await userEvent.click(tag("人物"));
+    on("人物");
+    expect(screen.getByText(t.ofTag("人物"))).toBeVisible();
+    expect(await offered()).toEqual([15, 16, 17, 18, 19, 1, 2, 3]);
+    // The film uses the last three of them.
+    expect(screen.getAllByText(t.used)).toHaveLength(3);
+    expect(button(t.option(5))).not.toHaveAccessibleDescription();
+    expect(button(t.option(6))).toHaveAttribute("aria-description", t.used);
+    // Not the shot's own video, which has the tag too.
+    await userEvent.click(tag("美食"));
+    on("美食");
+    expect(await offered()).toEqual([17, 18, 19, 5]);
+    await userEvent.click(tag("美食"));
+    noneOn();
+    expect(screen.getByText(t.likeShot("01"))).toBeVisible();
+    expect(await offered()).toEqual(first);
+  });
+  it("lets the last thing done say what is shown", async () => {
+    await open();
+    await screen.findByRole("group", { name: t.tags });
+    await userEvent.click(tag("湖"));
+    // Another shot: the tag goes, and nothing else of the row changes.
+    const before = [...row().children];
+    await userEvent.click(button(m.shot(5)));
+    noneOn();
+    expect(screen.getByText(t.likeShot("05"))).toBeVisible();
+    expect([...row().children]).toEqual(before);
+    for (const [i, node] of before.entries()) expect(row().children[i]).toBe(node);
+    // A search: the tag goes.
+    await userEvent.click(tag("湖"));
+    await userEvent.type(field(), "直升机{Enter}");
+    noneOn();
+    expect(await screen.findByText(t.likeText("直升机"))).toBeVisible();
+    expect((await offered()).length).toBeLessThanOrEqual(6);
+    // A tag: the search goes.
+    await userEvent.click(tag("湖"));
+    expect(field()).toHaveValue("");
+    on("湖");
+    expect(await offered()).toEqual([15, 16, 17, 0, 1, 2]);
+  });
+  it("gives a tag's pictures for a word that names it, and keeps the word", async () => {
+    await open();
+    await screen.findByRole("group", { name: t.tags });
+    await userEvent.type(field(), " 食物 {Enter}");
+    await screen.findByText(t.ofTag("美食"));
+    on("美食");
+    expect(field()).toHaveValue(" 食物 ");
+    expect(await offered()).toEqual([17, 18, 19, 5]);
+    // More than a search's six; one of those behind 更多 shows with the rest.
+    await userEvent.clear(field());
+    noneOn();
+    await userEvent.type(field(), "人像{Enter}");
+    await screen.findByText(t.ofTag("人物"));
+    expect(await offered()).toHaveLength(8);
+    expect(within(row()).queryByRole("button", { name: "船" })).toBeNull();
+    await userEvent.clear(field());
+    await userEvent.type(field(), "船只{Enter}");
+    await waitFor(() => on("船"));
+    expect(names()).toEqual(["精选", "人物", "湖", "美食", "公路", "船", t.less]);
+    await userEvent.click(within(row()).getByRole("button", { name: t.less }));
+    expect(names()).toEqual(["精选", "人物", "湖", "美食", "公路", t.more]);
+    await userEvent.click(within(row()).getByRole("button", { name: t.more }));
+    // A click on it goes back to the shot, the word with it.
+    await userEvent.click(tag("船"));
+    noneOn();
+    expect(field()).toHaveValue("");
+    // Longer texts are searched for as they are.
+    await userEvent.type(field(), "吃的虾{Enter}");
+    expect(await screen.findByText(t.likeText("吃的虾"))).toBeVisible();
+    noneOn();
+  });
+  it("stays with the tag once one of its pictures is applied, and leaves it on an undo", async () => {
+    const work = await open();
+    await screen.findByRole("group", { name: t.tags });
+    await userEvent.click(tag("美食"));
+    expect(await offered()).toEqual([17, 18, 19, 5]);
+    await userEvent.click(button(t.option(1)));
+    fireEvent.loadedData(Array.from(document.querySelectorAll("video")).at(-1) as HTMLVideoElement);
+    const edit = vi.spyOn(fake, "edit");
+    await userEvent.click(button(t.apply));
+    await waitFor(() => expect(fake.timeline(work.id).shots[0].assetId).toBe(videos[17]));
+    expect(edit.mock.calls[0][2]).toMatchObject({ kind: "replace", slot: 1, from: 1, at: expect.any(Number) });
+    on("美食");
+    // The video put in is the shot's own now; the one taken out is offered.
+    await waitFor(async () => expect(await offered()).toEqual([18, 19, 0, 5]));
+    await waitFor(() => expect(button(m.undo)).toBeEnabled());
+    await userEvent.click(button(m.undo));
+    await waitFor(() => noneOn());
+    expect(screen.getByText(t.likeShot("01"))).toBeVisible();
+  });
+  it("adds the tags once they are made, and changes none after", async () => {
+    fake.tagging = true;
+    const asked = vi.spyOn(fake, "tags");
+    await open();
+    await screen.findByRole("group", { name: t.tags });
+    expect(names()).toEqual(["精选"]);
+    await userEvent.click(tag("精选"));
+    await offered();
+    fake.tagging = false;
+    await waitFor(() => expect(names()).toHaveLength(6), { timeout: 4000 });
+    on("精选");
+    const before = names();
+    asked.mockClear();
+    fake.tagged = { 精选: [], 船: fake.tagged.船 };
+    await userEvent.click(button(m.shot(3)));
+    await offered();
+    expect(names()).toEqual(before);
+    expect(asked).not.toHaveBeenCalled();
+  });
+  it("shows no row where there are no tags", async () => {
+    server.use(
+      http.get("/api/v1/videocut/projects/{projectId}/tags", ({ response }) =>
+        response(200).json({ pending: false, items: [] }),
+      ),
+    );
+    await open();
+    expect(await offered()).toHaveLength(6);
+    expect(screen.queryByRole("group", { name: t.tags })).toBeNull();
+    // Nor is its place kept: what is shown is said right under the title.
+    const said = screen.getByText(t.likeShot("01"));
+    await waitFor(() => expect(said.previousElementSibling?.tagName).toBe("H3"));
   });
 });
 

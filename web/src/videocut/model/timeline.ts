@@ -12,8 +12,10 @@ import {
   getTimeline,
   listCandidates,
   listImported,
+  listTags,
   redoTimeline,
   type Shot,
+  type Tags,
   type Timeline,
   undoTimeline,
 } from "../api/client";
@@ -27,14 +29,36 @@ export const timed = (signal: AbortSignal) => AbortSignal.any([signal, AbortSign
 export const timelineQuery = (workId: string) =>
   queryOptions({ queryKey: keys.timeline(workId), queryFn: ({ signal }) => getTimeline(workId, signal) });
 
-/** A slot's candidates, at most six (M7-1); distinctAssets asks for one of each video. */
-export const candidatesQuery = (workId: string, slot: number, distinctAssets = false) =>
+/** A slot's candidates, at most six (M7-1); distinctAssets asks for one of each video, and tag for all of a tag's. */
+export const candidatesQuery = (workId: string, slot: number, distinctAssets = false, tag?: string) =>
   queryOptions({
-    queryKey: [...keys.candidates(workId, slot), distinctAssets] as const,
-    queryFn: ({ signal }) => listCandidates(workId, slot, timed(signal), distinctAssets),
+    queryKey: [...keys.candidates(workId, slot), distinctAssets, tag] as const,
+    queryFn: ({ signal }) => listCandidates(workId, slot, timed(signal), distinctAssets, tag),
     // Kept while the window is open: a slot turned back to shows them at
     // once, however long ago. Any edit empties them (freshCandidates).
     gcTime: Infinity,
+  });
+
+// TAGS_AGAIN is how often the tags are asked for while they are being made.
+const TAGS_AGAIN = 2_000;
+
+/**
+ * The tags above the candidates, as they were when this opening of the page
+ * read them (docs/specs/venus-candidate-tags.md): none comes, goes or moves
+ * with an edit. Only those still being made then come once they are, after
+ * those shown.
+ */
+export const tagsQuery = (client: QueryClient, workId: string, opening: string) =>
+  queryOptions({
+    queryKey: keys.tags(workId, opening),
+    queryFn: async ({ signal }): Promise<Tags> => {
+      const { pending, items } = await listTags(workId, timed(signal));
+      const shown = client.getQueryData<Tags>(keys.tags(workId, opening))?.items ?? [];
+      return { pending, items: [...shown, ...items.filter((tag) => !shown.some(({ name }) => name === tag.name))] };
+    },
+    staleTime: Infinity,
+    gcTime: Infinity,
+    refetchInterval: ({ state }) => (state.data?.pending ? TAGS_AGAIN : false),
   });
 
 /**
