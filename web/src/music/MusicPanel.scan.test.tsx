@@ -49,18 +49,33 @@ it("asks for one scan at a time and plays songs meanwhile", async () => {
   await waitFor(() => expect(scans.asked).toBe(2));
 });
 
-it("looks up a scan whose answer was lost before it asks for another", async () => {
-  const { scans, handler } = countsScans((scan) => (scan === 1 ? HttpResponse.error() : undefined));
-  await openMusic({}, failsOnce("library"), handler);
-  expect(await card().findByText("未收到扫描确认")).toBeVisible();
-  await press(card(), "查看扫描状态");
-  expect(await card().findByText("暂未读到扫描状态")).toBeVisible();
-  await press(card(), "查看扫描状态");
-  expect(await card().findByText("当前未在扫描")).toBeVisible();
+it("reads the status after a scan request without an answer until it has one, and restores the queue only then", async () => {
+  const song = library[1];
+  window.localStorage.setItem(
+    "a-nas.music.user:u1.player",
+    JSON.stringify({ queue: ["file:gone", song.id], index: 0, position: 63 }),
+  );
+  const { scans, handler } = countsScans(() => HttpResponse.error());
+  const finished = musicStatus(library.length, {
+    scan: { state: "idle", done: 3, total: 3, finishedAt: "2026-12-20T00:00:01Z" },
+  });
+  await openMusic(
+    {},
+    failsOnce("library"),
+    http.get("/api/v1/music/library", ({ response }) => response(200).json(finished)),
+    handler,
+  );
+  expect(await screen.findByText("没有收到 NAS 的答复，列表也没有更新")).toBeVisible();
+  expect(card().getByText("暂未读到扫描状态")).toBeVisible();
+  expect(card().getByRole("button", { name: "重新扫描音乐库" })).toBeEnabled();
+  expect(playerBar().queryByText(song.title)).toBeNull();
+  expect(await card().findByText("音乐库已是最新", {}, { timeout: 3000 })).toBeVisible();
+  expect(await playerBar().findByText(song.title)).toBeVisible();
   expect(scans.asked).toBe(1);
+
+  server.use(failsOnce("library"));
   await press(card(), "重新扫描音乐库");
-  expect(await card().findByText("音乐库已是最新")).toBeVisible();
-  expect(scans.asked).toBe(2);
+  expect(await card().findByText("暂未读到扫描状态")).toBeVisible();
 });
 
 it("adds songs as the scan finds them, keeps the saved queue, and says when the last ones are still missing", async () => {

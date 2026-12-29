@@ -9,6 +9,7 @@ import { http, server } from "../test/server";
 import {
   chooseFromMenu,
   drag,
+  failsOnce,
   failure,
   goTo,
   openMusic,
@@ -115,52 +116,51 @@ it("marks the songs dropped on 我的收藏 and leaves those already marked", as
   expect(screen.getAllByRole("button", { name: "取消收藏" })).toHaveLength(3);
 });
 
-it("takes back only the song the NAS refused", async () => {
-  await openSelection(
-    [],
-    http.put("/api/v1/music/favorites/{trackId}", ({ params, response }) =>
-      params.trackId === "file:a1" ? failure(404, "not_found") : response(204).empty(),
-    ),
-  );
-  chooseFromMenu("晴天", "收藏这 3 首");
-  expect(await screen.findByText("内容已不存在")).toBeVisible();
-  expect(heart("晴天", "收藏")).toBeEnabled();
-  expect(heart("Lantern Light", "取消收藏")).toBeEnabled();
-});
-
-it("locks a song whose answer was lost, drops the clicks waiting for it and reads what the NAS holds", async () => {
+it("takes back the song the NAS refused, not one whose write is under way", async () => {
   const saving = deferred();
-  const sent: string[] = [];
   await openMusic(
     {},
-    http.put("/api/v1/music/favorites/{trackId}", async ({ params }) => {
-      sent.push(`+${params.trackId}`);
+    http.put("/api/v1/music/favorites/{trackId}", async ({ params, response }) => {
+      if (params.trackId === "file:a1") return failure(404, "not_found");
       await saving.promise;
-      return HttpResponse.error();
-    }),
-    http.delete("/api/v1/music/favorites/{trackId}", ({ params, response }) => {
-      sent.push(`-${params.trackId}`);
       return response(204).empty();
     }),
   );
-  fireEvent.click(heart("晴天", "收藏"));
-  fireEvent.click(heart("晴天", "取消收藏"));
-  await waitFor(() => expect(sent).toHaveLength(1));
+  fireEvent.click(heart("以父之名", "收藏"));
+  server.use(failsOnce("favorites"));
+  for (const refusals of [1, 2]) {
+    fireEvent.click(heart("晴天", "收藏"));
+    await waitFor(() => expect(screen.getAllByText("内容已不存在")).toHaveLength(refusals));
+    expect(heart("晴天", "收藏")).toBeEnabled();
+    expect(heart("以父之名", "取消收藏")).toBeEnabled();
+  }
   saving.resolve();
-  expect(await screen.findByText("收藏修改未确认，未发送后续修改")).toBeVisible();
-  expect(heart("晴天", "收藏")).toBeDisabled();
+});
 
-  server.use(http.get("/api/v1/music/favorites", () => failure(503)));
-  fireEvent.click(screen.getByRole("button", { name: "查看收藏状态" }));
-  expect(await screen.findByText("暂未读到收藏状态，未确认的歌曲在本窗口仍不能修改。")).toBeVisible();
-  server.use(
-    http.get("/api/v1/music/favorites", ({ response }) =>
-      response(200).json({ items: [{ trackId: "file:a1", addedAt: stamp }] }),
-    ),
+it("says once that several songs got no answer, reads what the NAS holds and lets them be marked again", async () => {
+  const held = new Set<string>();
+  const tries: string[] = [];
+  let reads = 0;
+  let answers = false;
+  await openMusic(
+    {},
+    http.get("/api/v1/music/favorites", ({ response }) => {
+      reads++;
+      return response(200).json({ items: [...held].map((trackId) => ({ trackId, addedAt: stamp })) });
+    }),
+    http.put("/api/v1/music/favorites/{trackId}", ({ params: { trackId }, response }) => {
+      tries.push(trackId);
+      if (answers || trackId === "file:a1") held.add(trackId);
+      return answers ? response(204).empty() : HttpResponse.error();
+    }),
   );
-  fireEvent.click(screen.getByRole("button", { name: "查看收藏状态" }));
-  expect(await screen.findByText("已读取当前收藏状态，未确认的歌曲在本窗口仍不能修改。")).toBeVisible();
-  expect(heart("晴天", "取消收藏")).toBeDisabled();
-  chooseFromMenu("晴天", "取消收藏");
-  expect(sent).toEqual(["+file:a1"]);
+  fireEvent.keyDown(screen.getByRole("grid", { name: "歌曲" }), { key: "a", ctrlKey: true });
+  chooseFromMenu("晴天", "收藏这 3 首");
+  expect(await screen.findByText("没有收到 NAS 的答复，请核对列表")).toBeVisible();
+  expect([tries.length, reads]).toEqual([3, 2]);
+  await waitFor(() => expect(heart("晴天", "取消收藏")).toBeEnabled());
+  answers = true;
+  fireEvent.click(heart("以父之名", "收藏"));
+  await waitFor(() => expect([...held]).toEqual(["file:a1", "file:a2"]));
+  expect(heart("以父之名", "取消收藏")).toBeEnabled();
 });

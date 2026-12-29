@@ -382,6 +382,25 @@
   width: 15px;
   height: 15px;
 }
+.mu-playlists-unread {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 0 4px 6px 10px;
+  color: var(--mu-muted);
+  font-size: 12px;
+}
+.mu-playlists-unread button {
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 7px;
+  color: var(--mu-accent);
+  background: transparent;
+  font-weight: 600;
+}
+.mu-playlists-unread button:hover {
+  background: rgba(20, 24, 34, 0.07);
+}
 .mu-playlists button {
   height: 38px;
   padding-left: 6px;
@@ -479,20 +498,6 @@
 }
 .mu-main.has-back {
   --mu-pad-top: 58px;
-}
-.mu-favorite-status {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 12px;
-  padding: 8px 18px;
-  color: var(--mu-muted);
-}
-.mu-favorite-status p {
-  margin: 0;
-}
-.mu-main.has-back .mu-favorite-status {
-  padding-inline-start: 58px;
 }
 .mu-content {
   min-height: 0;
@@ -2408,17 +2413,6 @@
   width: 16px;
   height: 16px;
 }
-/* A checked playlist is still playable while edits wait for an authoritative read. */
-.mu-playlist-check {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 12px;
-  padding: 0 20px 12px;
-}
-.mu-playlist-check p {
-  margin: 0;
-}
 .mu-form-error {
   margin: 0;
   color: #c62f3e;
@@ -2528,6 +2522,7 @@
   .mu-sidebar .mu-search,
   .mu-nav-label,
   .mu-nav-label.with-action,
+  .mu-playlists-unread,
   .mu-library-text,
   .mu-library-card .mu-icon-button:last-child {
     display: none;

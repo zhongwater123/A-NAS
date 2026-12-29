@@ -1,6 +1,6 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { HttpResponse, type RequestHandler, http as rawHttp } from "msw";
+import { HttpResponse, type RequestHandler } from "msw";
 import { describe, expect, it } from "vitest";
 
 import { deferred } from "../test/deferred";
@@ -35,24 +35,20 @@ async function openList(trackIds = list.trackIds, ...handlers: RequestHandler[])
   await goTo("夜跑");
 }
 
-// savesOrder records the orders sent and answers each with reply, or as the NAS would.
-function savesOrder(
-  reply = (trackIds: string[]): Response | Promise<Response> => Response.json({ ...list, trackIds }),
-) {
+// savesOrder records the orders sent and the version each was made from, and
+// answers with reply, or as the NAS would: with the playlist at a new version.
+function savesOrder(reply?: () => Response | void | Promise<void>) {
   const writes: string[][] = [];
+  const madeFrom: string[] = [];
   const handler = http.patch("/api/v1/music/playlists/{playlistId}", async ({ request }) => {
-    const { trackIds = [] } = await request.json();
+    const { trackIds = [], updatedAt = "" } = await request.json();
     writes.push(trackIds);
-    return reply(trackIds);
+    madeFrom.push(updatedAt);
+    return (await reply?.()) ?? Response.json({ ...list, trackIds, updatedAt: version(writes.length) });
   });
-  return { writes, handler };
+  return { writes, madeFrom, handler };
 }
-
-// answers gives one reply after another, the last one for good.
-const answers = (...replies: Array<() => Response>) => {
-  let asked = 0;
-  return () => replies[Math.min(asked++, replies.length - 1)]();
-};
+const version = (n: number) => `2026-10-11T00:00:0${n}Z`;
 const lists = (...items: Playlist[]) => Response.json({ items });
 
 const remove = (title: string) => chooseFromMenu(title, "从歌单移除");
@@ -88,29 +84,36 @@ describe("making a playlist", () => {
     expect(screen.getByRole("button", { name: /^夜跑/ })).toBeVisible();
   });
 
-  it("whose answer was lost is looked up before another can be made", async () => {
-    const made: Playlist[] = [];
+  it("without an answer, with the list unread, holds back another and more songs until the list is read", async () => {
+    const saved = [other];
+    let added = 0;
     await openMusic(
       {},
-      http.get("/api/v1/music/playlists", () => lists(...made)),
+      http.get("/api/v1/music/playlists", () => lists(...saved)),
       http.post("/api/v1/music/playlists", async ({ request }) => {
         const { name, trackIds } = await request.json();
-        made.push(playlist("playlist:made", name, trackIds ?? []));
+        saved.push(playlist("playlist:made", name, trackIds ?? []));
+        server.use(failsOnce("playlists"));
         return HttpResponse.error();
+      }),
+      http.post("/api/v1/music/playlists/{playlistId}/tracks", async ({ request, response }) => {
+        added++;
+        return response(200).json({ ...other, trackIds: [c, ...(await request.json()).trackIds] });
       }),
     );
     await fromMenu();
     await answer("夜跑");
-    await screen.findByRole("button", { name: "核对歌单" });
+    expect(await screen.findByText("没有收到 NAS 的答复，列表也没有更新")).toBeVisible();
+    expect(screen.getByText("歌单列表没有更新")).toBeVisible();
+    append("晴天", /午后/);
     await fromMenu();
-    expect(await screen.findByText("请先核对歌单")).toBeVisible();
-    server.use(failsOnce("playlists"));
-    await press(screen, "核对歌单");
-    expect(await screen.findByText("未能读取歌单，请重试核对。")).toBeVisible();
-    await press(screen, "核对歌单");
+    expect(screen.getAllByText("歌单列表没有更新")).toHaveLength(3);
+    expect(screen.queryByRole("textbox", { name: "歌单名称" })).toBeNull();
+    fireEvent.click(screen.getAllByRole("button", { name: "重新读取" })[0]);
     expect(await screen.findByRole("button", { name: /^夜跑/ })).toBeVisible();
-    expect(screen.queryByRole("button", { name: "核对歌单" })).toBeNull();
-    expect(made).toHaveLength(1);
+    append("晴天", /午后/);
+    expect(await screen.findByText("已加入歌单“午后”")).toBeVisible();
+    expect([saved.length, added]).toEqual([2, 1]);
   });
 });
 
@@ -118,10 +121,7 @@ describe("removing and reordering", () => {
   it("removes the chosen copies around songs the library lost, and undoes that once it is saved", async () => {
     const original = [offline, a, offline, b, a, c];
     const saving = deferred();
-    const { writes, handler } = savesOrder(async (trackIds) => {
-      await saving.promise;
-      return Response.json({ ...list, trackIds });
-    });
+    const { writes, madeFrom, handler } = savesOrder(() => saving.promise);
     await openList(original, handler);
     expect(screen.getByText(/ · 2 首暂不可用 · /)).toBeVisible();
     const [, , second, third] = screen.getAllByRole("row");
@@ -138,7 +138,8 @@ describe("removing and reordering", () => {
     expect(titles()).toEqual(["晴天", "Lantern Light"]);
     fireEvent.click(screen.getByRole("button", { name: "撤销" }));
     await waitFor(() => expect(writes).toEqual([[offline, a, offline, c], original]));
-    expect(titles()).toEqual(["晴天", "以父之名", "晴天", "Lantern Light"]);
+    expect(madeFrom).toEqual([list.updatedAt, version(1)]);
+    await waitFor(() => expect(titles()).toEqual(["晴天", "以父之名", "晴天", "Lantern Light"]));
   });
 
   it("puts a dragged song before another, around songs the library lost", async () => {
@@ -149,127 +150,86 @@ describe("removing and reordering", () => {
     expect(titles()).toEqual(["Lantern Light", "晴天", "以父之名"]);
   });
 
-  it("ignores a drag that began before a refused removal brought a song back", async () => {
+  it("ignores a drag that began before a removal was saved", async () => {
     const saving = deferred();
-    const { writes, handler } = savesOrder(async () => {
-      await saving.promise;
-      return failure(422, "validation_failed");
-    });
+    const { writes, handler } = savesOrder(() => saving.promise);
     await openList(list.trackIds, handler);
-    remove("以父之名");
+    remove("晴天");
     const dataTransfer = grab(rowOf("Lantern Light"));
     saving.resolve();
-    await screen.findByText("填写的内容不符合要求");
-    fireEvent.drop(rowOf("晴天"), { dataTransfer });
-    drag(rowOf("Lantern Light"), () => rowOf("晴天"));
+    await screen.findByText("已从“夜跑”移除 1 首");
+    fireEvent.drop(rowOf("以父之名"), { dataTransfer });
+    drag(rowOf("Lantern Light"), () => rowOf("以父之名"));
     await waitFor(() =>
       expect(writes).toEqual([
-        [a, c],
-        [c, a, b],
+        [b, c],
+        [c, b],
       ]),
     );
   });
 
-  // A refusal is final. Any other answer than the order sent leaves the result unknown.
+  // What the NAS holds is read again after every failure, and the next change starts from it.
   it.each([
-    { reply: () => failure(422, "validation_failed"), says: "填写的内容不符合要求", unknown: false },
-    { reply: () => failure(404, "not_found"), says: "内容已不存在", unknown: false },
-    { reply: () => failure(503), says: "歌单修改未确认，请查看当前内容", unknown: true },
-    {
-      reply: () => Response.json({ ...other, trackIds: [a, c] }),
-      says: "歌单修改未确认，请查看当前内容",
-      unknown: true,
-    },
-    {
-      reply: () => Response.json({ ...list, trackIds: [c, a] }),
-      says: "歌单修改未确认，请查看当前内容",
-      unknown: true,
-    },
-  ])("brings a song back whose removal failed: $says", async ({ reply, says, unknown }) => {
-    const { writes, handler } = savesOrder(reply);
+    { reply: () => failure(422, "validation_failed"), says: "填写的内容不符合要求" },
+    { reply: () => failure(409, "playlist_changed"), says: "歌单已更改，请核对后再操作" },
+    { reply: () => HttpResponse.error(), says: "没有收到 NAS 的答复，请核对列表" },
+    { reply: () => Response.json({ ...list, trackIds: [c, a] }), says: "没有收到 NAS 的答复，请核对列表" },
+  ])("shows the songs the NAS holds after a removal that failed: $says", async ({ reply, says }) => {
+    const { writes, madeFrom, handler } = savesOrder(reply);
     await openList(list.trackIds, handler);
+    server.use(
+      http.get("/api/v1/music/playlists", () => lists({ ...list, trackIds: [c, b, a], updatedAt: version(9) }, other)),
+    );
     remove("以父之名");
     expect(await screen.findByText(says)).toBeVisible();
-    expect(titles()).toEqual(["晴天", "以父之名", "Lantern Light"]);
-    expect(screen.queryByText(/已从“夜跑”移除/)).toBeNull();
+    await waitFor(() => expect(titles()).toEqual(["Lantern Light", "以父之名", "晴天"]));
     expect(screen.queryByRole("button", { name: "撤销" })).toBeNull();
     remove("以父之名");
-    if (unknown) expect(screen.getByText("请先查看歌单当前内容")).toBeVisible();
-    await waitFor(() => expect(writes).toHaveLength(unknown ? 1 : 2));
+    await waitFor(() =>
+      expect(writes).toEqual([
+        [a, c],
+        [c, a],
+      ]),
+    );
+    expect(madeFrom).toEqual([list.updatedAt, version(9)]);
   });
-});
 
-describe("adding songs", () => {
-  it("keeps what was added elsewhere, and outdates the undo of an earlier removal", async () => {
-    const { writes, handler } = savesOrder();
+  it("puts a dragged song back when neither the NAS nor the list answered", async () => {
+    await openList(list.trackIds, savesOrder(() => HttpResponse.error()).handler);
+    server.use(failsOnce("playlists"));
+    drag(rowOf("Lantern Light"), () => rowOf("晴天"));
+    expect(await screen.findByText("没有收到 NAS 的答复，列表也没有更新")).toBeVisible();
+    await waitFor(() => expect(titles()).toEqual(["晴天", "以父之名", "Lantern Light"]));
+    expect(screen.queryByText("歌单列表没有更新")).toBeNull();
+  });
+
+  it("keeps an order being saved while another playlist's failure reads the list again", async () => {
+    const saving = deferred();
+    const { writes, handler } = savesOrder(() => saving.promise);
     await openList(
       list.trackIds,
       handler,
-      http.post("/api/v1/music/playlists/{playlistId}/tracks", async ({ request, response }) =>
-        response(200).json({ ...list, trackIds: [offline, a, c, ...(await request.json()).trackIds] }),
-      ),
+      http.post("/api/v1/music/playlists/{playlistId}/tracks", () => HttpResponse.error()),
     );
-    remove("以父之名");
-    const undo = await screen.findByRole("button", { name: "撤销" });
-    append("晴天", /夜跑/);
-    expect(await screen.findByText("已加入歌单“夜跑”")).toBeVisible();
-    fireEvent.click(undo);
-    expect(screen.getByText("歌单已有其他操作，无法撤销这次移除")).toBeVisible();
-    remove("Lantern Light");
-    await waitFor(() =>
-      expect(writes).toEqual([
-        [a, c],
-        [offline, a, a],
-      ]),
-    );
-  });
-
-  it("whose answer was lost blocks this playlist until its current songs are read", async () => {
-    let saved = [a, b, c];
-    const { writes, handler } = savesOrder();
-    await openList(
-      saved,
-      handler,
-      http.post("/api/v1/music/playlists/{playlistId}/tracks", async ({ params, request }) => {
-        const { trackIds } = await request.json();
-        if (params.playlistId === other.id) return Response.json({ ...other, trackIds: [c, ...trackIds] });
-        saved = [...saved, ...trackIds];
-        return HttpResponse.error();
-      }),
-    );
-    append("晴天", /夜跑/);
-    await screen.findByText("歌单修改未确认，请查看当前内容");
+    drag(rowOf("Lantern Light"), () => rowOf("晴天"));
+    await waitFor(() => expect(writes).toHaveLength(1));
     append("晴天", /午后/);
-    expect(await screen.findByText("已加入歌单“午后”")).toBeVisible();
-
-    server.use(
-      rawHttp.get(
-        "*/api/v1/music/playlists",
-        answers(
-          () => failure(503),
-          () => HttpResponse.json({ items: [{ id: list.id }, other] }),
-          () => lists(list, other),
-          () => lists({ ...list, trackIds: saved }, other),
-        ),
-      ),
-    );
-    for (const says of [
-      "暂未读取到有效的歌单内容，仍未解除编辑限制。",
-      "暂未读取到有效的歌单内容，仍未解除编辑限制。",
-      "还未看到预期的歌单内容，暂不能继续编辑。",
-    ]) {
-      fireEvent.click(screen.getByRole("button", { name: "查看歌单状态" }));
-      await screen.findByText("正在读取歌单当前内容。");
-      expect(await screen.findByText(says)).toBeVisible();
-      remove("以父之名");
-      expect(writes).toEqual([]);
-    }
-    fireEvent.click(screen.getByRole("button", { name: "查看歌单状态" }));
-    expect(await screen.findByText("已读取歌单当前内容，可以继续编辑")).toBeVisible();
-    expect(titles()).toEqual(["晴天", "以父之名", "Lantern Light", "晴天"]);
-    remove("以父之名");
-    await waitFor(() => expect(writes).toEqual([[a, c, a]]));
+    expect(await screen.findByText("没有收到 NAS 的答复，请核对列表")).toBeVisible();
+    expect(titles()).toEqual(["Lantern Light", "晴天", "以父之名"]);
+    saving.resolve();
   });
+});
+
+it("shows a playlist as the NAS saved it when songs are added, with what was added elsewhere", async () => {
+  await openList(
+    list.trackIds,
+    http.post("/api/v1/music/playlists/{playlistId}/tracks", async ({ request, response }) =>
+      response(200).json({ ...list, trackIds: [offline, a, c, ...(await request.json()).trackIds] }),
+    ),
+  );
+  append("晴天", /夜跑/);
+  expect(await screen.findByText("已加入歌单“夜跑”")).toBeVisible();
+  await waitFor(() => expect(titles()).toEqual(["晴天", "Lantern Light", "晴天"]));
 });
 
 describe("the playlist itself", () => {
@@ -307,15 +267,13 @@ describe("the playlist itself", () => {
     expect(names).toEqual(["夜间慢跑"]);
   });
 
-  it("is deleted only after a yes, and stays while the answer is unknown", async () => {
+  it("is deleted only after a yes, also when the NAS says that it is gone already", async () => {
     const user = userEvent.setup();
+    const replies = [() => HttpResponse.error(), () => failure(404, "not_found")];
     let deletes = 0;
     await openList(
       list.trackIds,
-      http.delete("/api/v1/music/playlists/{playlistId}", ({ params, response }) => {
-        deletes++;
-        return params.playlistId === other.id ? response(204).empty() : failure(503);
-      }),
+      http.delete("/api/v1/music/playlists/{playlistId}", () => replies[deletes++]()),
     );
     const answer = async (button: string) => {
       await user.click(screen.getByRole("button", { name: "删除歌单" }));
@@ -324,20 +282,11 @@ describe("the playlist itself", () => {
     await answer("取消");
     expect(deletes).toBe(0);
     await answer("删除");
-    await screen.findByText("歌单修改未确认，请查看当前内容");
-    expect(screen.getByRole("button", { name: "删除歌单" })).toBeDisabled();
-    fireEvent.click(screen.getByRole("button", { name: "查看歌单状态" }));
-    expect(await screen.findByText("还未看到预期的歌单内容，暂不能继续编辑。")).toBeVisible();
+    expect(await screen.findByText("没有收到 NAS 的答复，请核对列表")).toBeVisible();
     expect(screen.getByRole("button", { name: /^夜跑/ })).toBeVisible();
-    server.use(http.get("/api/v1/music/playlists", () => lists(other)));
-    await press(screen, "查看歌单状态");
-    expect(await screen.findByText("当前列表已没有这个歌单")).toBeVisible();
-    expect(screen.queryByRole("button", { name: /^夜跑/ })).toBeNull();
-
-    await goTo("午后");
     await answer("删除");
-    expect(await screen.findByText("已删除歌单“午后”")).toBeVisible();
-    expect(screen.queryByRole("button", { name: /^午后/ })).toBeNull();
+    expect(await screen.findByText("已删除歌单“夜跑”")).toBeVisible();
+    expect(screen.queryByRole("button", { name: /^夜跑/ })).toBeNull();
     expect(deletes).toBe(2);
   });
 });
