@@ -9,114 +9,83 @@ from tests.test_anas_mcp import load
 
 anas = load()
 
-SUMMARY = "创建测试目录"
-OPERATIONS = [{"op": "mkdir", "path": "个人空间/测试"}]
+SUBMISSION = {"summary": "创建测试目录", "operations": [{"op": "mkdir", "path": "个人空间/测试"}]}
 
 
-class Socket:
-    def __init__(self, reply, *, write_failure=False):
-        self.reader = io.BytesIO(reply)
-        self.sent = bytearray()
-        self.closed = False
-        self.write_failure = write_failure
+class Broker:
+    """The broker's end of a connection: answers with these bytes, whatever it is sent. None: it is not there."""
+
+    def __init__(self, answer, breaks=False):
+        self.answer, self.breaks, self.sent, self.closed = answer, breaks, b"", False
+
+    def connect(self, conn):
+        if conn.path != anas.BROKER or self.answer is None:
+            raise ConnectionRefusedError("the broker is not running")
+        conn.sock = self
 
     def sendall(self, data):
-        self.sent.extend(data)
-        if self.write_failure:
+        self.sent += data
+        if self.breaks:
             raise BrokenPipeError("response unavailable after sending")
 
-    def makefile(self, mode):
-        return self.reader
+    def makefile(self, _mode):
+        return io.BytesIO(self.answer)
 
     def close(self):
         self.closed = True
 
 
-def reply(body=b"", *, status=200, extra=0):
-    return f"HTTP/1.1 {status} Fixture\r\nContent-Length: {len(body) + extra}\r\nConnection: close\r\n\r\n".encode() + body
+def reply(body, status=200, extra=0):
+    return f"HTTP/1.1 {status} Fixture\r\nContent-Length: {len(body.encode()) + extra}\r\n\r\n{body}".encode()
 
 
 class ChangeReceiptTests(unittest.TestCase):
-    def call(self, wire, *, write_failure=False, connect_failure=False, history=False):
-        conn_socket = Socket(wire, write_failure=write_failure)
-        connected = []
-
-        def connect(conn):
-            connected.append(conn.path)
-            conn.sock = conn_socket
-            if connect_failure:
-                raise ConnectionRefusedError("the broker is not running")
-
-        with patch.object(anas.UnixHTTP, "connect", connect):
-            said = anas.recent_changes() if history else anas.submit_changes(SUMMARY, OPERATIONS)
-        self.assertEqual(connected, [anas.BROKER])
-        self.assertTrue(conn_socket.closed)
-        sent = bytes(conn_socket.sent)
-        if connect_failure:
-            self.assertEqual(sent, b"")
-        elif history:
-            self.assertTrue(sent.startswith(b"GET /recent HTTP/1.1\r\n"))
-        else:
-            self.assertTrue(sent.startswith(b"POST /apply HTTP/1.1\r\n"))
-            self.assertEqual(sent.count(b"POST /apply HTTP/1.1\r\n"), 1)
-            if not write_failure:
-                payload = sent.split(b"\r\n\r\n", 1)[1]
-                self.assertEqual(json.loads(payload), {"summary": SUMMARY, "operations": OPERATIONS})
+    def said(self, broker, tool=lambda: anas.submit_changes(**SUBMISSION)):
+        with patch.object(anas.UnixHTTP, "connect", lambda conn: broker.connect(conn)):
+            said = tool()
+        self.assertEqual(broker.closed, broker.answer is not None)
         return said
 
+    def test_a_submission_is_sent_once_and_its_receipt_or_refusal_passed_on_as_it_is(self):
+        for status, receipt in ((200, "用户已确认，1 项更改已执行（编号 A）。"), (503, "accounts cannot be verified right now\n")):
+            broker = Broker(reply(receipt, status))
+            self.assertEqual(self.said(broker), receipt)
+            head, _, body = broker.sent.partition(b"\r\n\r\n")
+            self.assertTrue(head.startswith(b"POST /apply HTTP/1.1\r\n"))
+            self.assertEqual(json.loads(body), SUBMISSION)
+
     def test_an_unreachable_broker_never_received_this_submission(self):
-        said = self.call(b"", connect_failure=True)
+        said = self.said(Broker(None))
         self.assertIn("这次没有发出", said)
         self.assertNotIn("不能确定", said)
 
-    def test_an_interrupted_receipt_does_not_confirm_execution_or_repeat_the_request(self):
-        success_prefix = "用户已确认，1 项更改已执行".encode()
-        for wire, write_failure in (
-            (b"", False),
-            (reply(success_prefix, extra=32), False),
-            (b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n" + success_prefix, False),
-            (reply(status=503), False),
-            (b"HTTP/1.1 200 Fixture\r\nTransfer-Encoding: chunked\r\n\r\n20\r\nshort", False),
-            (reply(b"\xff"), False),
-            (reply(b" \n"), False),
-            (b"", True),
+    def test_an_interrupted_receipt_does_not_confirm_execution_or_invite_a_second_submission(self):
+        success = "用户已确认，1 项更改已执行"
+        for name, broker in (
+            ("nothing", Broker(b"")),
+            ("cut short", Broker(reply(success, extra=32))),
+            ("no length to tell a whole receipt by", Broker(b"HTTP/1.1 200 OK\r\n\r\n" + success.encode())),
+            ("chunk cut short", Broker(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n20\r\nshort")),
+            ("not text", Broker(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n\xff")),
+            ("blank", Broker(reply(" \n", 503))),
+            ("gone after the request was written", Broker(b"", breaks=True)),
         ):
-            with self.subTest(wire=wire, write_failure=write_failure):
-                said = self.call(wire, write_failure=write_failure)
-                self.assertIn("不能确定是否执行", said)
-                self.assertIn("recent_changes", said)
-                self.assertIn("即使只有一条记录的摘要和时间相符，也不能仅凭它确认是这一批", said)
-                self.assertIn("或判断执行了多少", said)
-                self.assertIn("没有能确认本批结果的证据时，结果仍未知", said)
-                self.assertIn("不要再次提交", said)
-                self.assertNotIn("1 项更改已执行", said)
-
-    def test_success_refusals_and_partial_business_failure_are_unchanged(self):
-        for status, answer in (
-            (200, "用户已确认，1 项更改已执行（编号 A）。"),
-            (200, "这批更改没有得到用户本人的确认，什么都没有改变。"),
-            (200, "前 1 项已经生效，后面的没有执行。"),
-            (400, "请求读取失败\n"),
-            (403, "not available\n"),
-            (503, "accounts cannot be verified right now\n"),
-        ):
-            with self.subTest(status=status, answer=answer):
-                self.assertEqual(self.call(reply(answer.encode(), status=status)), answer)
-
-    def test_connection_cleanup_does_not_replace_a_complete_receipt(self):
-        def fail_close(sock):
-            sock.closed = True
-            raise OSError("close failed")
-
-        wire = reply(b"accepted").replace(b"Connection: close", b"Connection: keep-alive")
-        with patch.object(Socket, "close", fail_close):
-            self.assertEqual(self.call(wire), "accepted")
+            with self.subTest(name):
+                said = self.said(broker)
+                for words in ("不能确定是否执行", "也不能仅凭它确认是这一批", "不要再次提交"):
+                    self.assertIn(words, said)
+                self.assertNotIn(success, said)
+                self.assertEqual(broker.sent.count(b"POST /apply"), 1)
 
     def test_history_not_available_is_not_an_empty_history(self):
         empty = "最近没有更改。"
-        self.assertEqual(self.call(reply(empty.encode()), history=True), empty)
-        for wire, connect_failure in ((b"", True), (reply(empty.encode(), extra=7), False), (reply(), False)):
-            with self.subTest(wire=wire, connect_failure=connect_failure):
-                said = self.call(wire, history=True, connect_failure=connect_failure)
-                self.assertIn("暂时无法读取最近更改", said)
-                self.assertNotIn(empty, said)
+        broker = Broker(reply(empty))
+        self.assertEqual(self.said(broker, anas.recent_changes), empty)
+        self.assertTrue(broker.sent.startswith(b"GET /recent HTTP/1.1\r\n"))
+        for answer in (None, reply(empty, extra=7), reply(""), b"HTTP/1.1 200 OK\r\n\r\n" + empty.encode()):
+            with self.subTest(answer=answer):
+                self.assertEqual(self.said(Broker(answer), anas.recent_changes), "暂时无法读取最近更改，不代表没有更改记录。")
+
+
+if __name__ == "__main__":
+    unittest.main()

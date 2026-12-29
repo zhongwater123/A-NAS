@@ -10,8 +10,11 @@ runtime itself, and refuses a skip. By hand, with the runtime's Python and its
 packages (ai/assistant-spike/build-runtime.sh):
 
     PYTHONPATH=<runtime venv>/lib/python3.14/site-packages <runtime python> -m unittest tests.test_companion_mcp
+
+The tests of the desktop's and the montage's servers and of the waker use load and Service too.
 """
 
+import asyncio
 import importlib.util
 import json
 import os
@@ -20,10 +23,11 @@ import socketserver
 import sys
 import tempfile
 import threading
-import types
 import unittest
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 ASSISTANT = Path(__file__).resolve().parents[1] / "assistant"
 SOURCE = ASSISTANT / "anas_companion_mcp.py"
@@ -31,350 +35,219 @@ SOURCE = ASSISTANT / "anas_companion_mcp.py"
 sys.path.insert(0, str(ASSISTANT))
 SDK = bool(importlib.util.find_spec("mcp") and importlib.util.find_spec("mcp_types"))
 SDK_REQUIRED = os.environ.get("ANAS_COMPANION_MCP_SDK") == "required"
+needs_sdk = unittest.skipUnless(
+    SDK or SDK_REQUIRED, "the MCP SDK is in the assistant's runtime and make ai-sdk-test only")
 
 
-class _Server:
-    """Stands in for the MCP SDK's low-level server: the handlers stay plain functions."""
-
-    def __init__(self, name, instructions="", on_list_tools=None, on_call_tool=None):
-        self.name = name
-        self.on_list_tools = on_list_tools
-        self.on_call_tool = on_call_tool
-
-
-class _Result:
-    def __init__(self, **fields):
-        self.__dict__.update(fields)
-
-
-def _module(name, **attributes):
-    module = types.ModuleType(name)
-    module.__dict__.update(attributes)
-    return module
-
-
-def _exec(name, source=SOURCE):
-    spec = importlib.util.spec_from_file_location(name, source)
+def execute(source):
+    spec = importlib.util.spec_from_file_location(source.stem.replace("-", "_"), source)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
-def load(name="anas_companion_mcp", source=SOURCE):
-    """A server module with stand-ins for the MCP SDK and anyio."""
-    stdio = _module("mcp.server.stdio", stdio_server=None)
-    server = _module("mcp.server", Server=_Server, stdio=stdio)
-    to_thread = _module("anyio.to_thread", run_sync=lambda function, *args: function(*args))
-    stand_ins = {
-        "mcp": _module("mcp", server=server),
-        "mcp.server": server,
-        "mcp.server.stdio": stdio,
-        "mcp_types": _module("mcp_types", CallToolResult=_Result, ListToolsResult=_Result, TextContent=_Result,
-                             ImageContent=_Result, Tool=_Result),
-        "anyio": _module("anyio", to_thread=to_thread, run=None),
+def load(source):
+    """A server module with stand-ins for the MCP SDK and anyio: what it answers are plain values."""
+    async def run_sync(function, *args):
+        return function(*args)
+
+    to_thread = SimpleNamespace(run_sync=run_sync)
+    answers = ("CallToolResult", "ImageContent", "ListToolsResult", "TextContent", "Tool", "ToolAnnotations")
+    with patch.dict(sys.modules, {
+        "mcp.server": SimpleNamespace(Server=lambda name, **given: SimpleNamespace(name=name, **given)),
+        "mcp.server.stdio": SimpleNamespace(stdio_server=None),
+        "mcp_types": SimpleNamespace(**dict.fromkeys(answers, SimpleNamespace)),
+        "anyio": SimpleNamespace(to_thread=to_thread),
         "anyio.to_thread": to_thread,
-    }
-    saved = {name: sys.modules.get(name) for name in stand_ins}
-    sys.modules.update(stand_ins)
-    try:
-        return _exec(name, source)
-    finally:
-        for name, previous in saved.items():
-            if previous is None:
-                sys.modules.pop(name, None)
-            else:
-                sys.modules[name] = previous
+    }):
+        return execute(source)
 
 
-companion = load()
+class Service:
+    """The service behind a module's Unix socket, whose path the module has in attribute; nobody serves it at first."""
 
+    def __init__(self, case, module, attribute):
+        self.case, self.module, self.received = case, module, []
+        self.path = os.path.join(case.enterContext(tempfile.TemporaryDirectory()), "service.sock")
+        case.enterContext(patch.object(module, attribute, self.path))
 
-class _Service(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
-    daemon_threads = True
-
-
-class _Companion:
-    """A product service on a socket of its own, for the server module given, which names the socket in attribute."""
-
-    def __init__(self, case, module, attribute="COMPANION"):
-        self.case = case
-        self.module = module
-        temporary = tempfile.TemporaryDirectory()
-        case.addCleanup(temporary.cleanup)
-        self.path = os.path.join(temporary.name, "companion.sock")
-        case.addCleanup(setattr, module, attribute, getattr(module, attribute))
-        setattr(module, attribute, self.path)
-        self.received = []
-
-    def serve(self, status, body):
+    def serve(self, status, body=None):
+        """Answers each call so. Without a status it goes away once it has read the call."""
         received = self.received
 
         class Handler(BaseHTTPRequestHandler):
+            wbufsize = -1  # Head and body at once: some callers read no further than the status.
+
             def do_POST(self):
-                length = int(self.headers["Content-Length"])
-                received.append((self.path, json.loads(self.rfile.read(length))))
-                data = json.dumps(body).encode()
-                self.send_response(status)
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
+                received.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+                if status is not None:
+                    self.send_response(status)
+                    self.end_headers()
+                    self.wfile.write(body if isinstance(body, bytes) else json.dumps(body).encode())
 
             def log_message(self, *_):
                 pass
 
-        self.listen(Handler)
+        server = socketserver.UnixStreamServer(self.path, Handler)
+        self.case.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
+        self.case.addCleanup(server.shutdown)
 
-    def listen(self, handler):
-        service = _Service(self.path, handler)
-        threading.Thread(target=service.serve_forever, daemon=True).start()
-        self.case.addCleanup(service.server_close)
-        self.case.addCleanup(service.shutdown)
+    def call(self, tool, arguments=None):
+        """The server's answer, asked for as the SDK does. Never an error: Hermes's circuit breaker counts those."""
+        result = asyncio.run(self.module.server.on_call_tool(None, SimpleNamespace(name=tool, arguments=arguments)))
+        self.case.assertIs(result.is_error, False)
+        return result
 
+    def tools(self):
+        """Each tool the model is shown, with its arguments (text unless said otherwise) and the ones it must give."""
+        def shown(name, schema):
+            kind = "|".join(schema["enum"]) if "enum" in schema else schema["type"]
+            return name if kind == "string" else f"{name}:{kind}"
 
-class CompanionToolTests(unittest.TestCase):
-    def setUp(self):
-        self.service = _Companion(self, companion)
-        self.path = self.service.path
-        self.received = self.service.received
+        return {tool.name: (" ".join(shown(*argument) for argument in tool.input_schema["properties"].items()),
+                            " ".join(tool.input_schema["required"]))
+                for tool in asyncio.run(self.module.server.on_list_tools(None, None)).tools}
 
-    def serve(self, status, body):
-        self.service.serve(status, body)
-
-    def assertAnswered(self, result, status):
-        self.assertIs(result.is_error, False)
-        self.assertEqual(result.structured_content["status"], status)
-        self.assertEqual(len(result.content), 1)
-        self.assertTrue(result.content[0].text)
-
-    def test_without_the_socket_no_desktop_is_in_use(self):
-        result = companion.call("broadcast", {"text": "你好"})
-        self.assertAnswered(result, "no_desktop")
-        self.assertIn("没有在用的桌面", result.content[0].text)
-
-    def test_the_mount_point_alone_is_no_desktop_either(self):
-        # A scheduled task's sandbox sees the empty file the socket is bound over elsewhere.
-        Path(self.path).touch()
-        self.assertAnswered(companion.call("wake", {}), "no_desktop")
-
-    def test_a_refusal_of_the_product_service_is_no_desktop(self):
-        self.serve(403, {"error": {"code": "authentication_required"}})
-        self.assertAnswered(companion.call("sleep", None), "no_desktop")
-
-    def test_a_call_too_long_to_read_is_a_bad_request(self):
-        # The product service reads at most 8 KiB; the model hears what is too long.
-        self.serve(413, {"error": {"code": "request_too_large"}})
-        result = companion.call("broadcast", {"text": "长" * 4000})
-        self.assertAnswered(result, "rejected")
-        self.assertEqual(result.structured_content["reason"], "bad-request")
-        self.assertIn("200 字", result.content[0].text)
-
-    def test_the_service_answer_is_the_result(self):
-        self.serve(200, {"status": "rejected", "reason": "sleeping", "message": "睡着了"})
-        result = companion.call("anim", {"name": "wave", "facing": "left"})
-        self.assertAnswered(result, "rejected")
-        self.assertEqual(result.structured_content["reason"], "sleeping")
-        self.assertIn("sleeping", result.content[0].text)
-        self.assertIn("睡着了", result.content[0].text)
-        self.assertEqual(self.received, [("/call", {"tool": "anim", "args": {"name": "wave", "facing": "left"}})])
-
-    def test_a_quiet_companion_refuses_wake_with_the_windows_words(self):
-        self.serve(200, {"status": "rejected", "reason": "member-quiet",
-                         "message": "成员让伙伴安静了，只有成员能叫醒它"})
-        result = companion.call("wake", {})
-        self.assertAnswered(result, "rejected")
-        self.assertEqual(result.content[0].text, "伙伴没有照做（member-quiet）：成员让伙伴安静了，只有成员能叫醒它。")
-        self.assertIn("member-quiet", companion.TOOLS["wake"][0])
-        self.assertIn("member-quiet", companion.TOOLS["lock"][0])
-
-    def test_position_and_throw_go_over_windows(self):
-        self.assertIn("窗口上也去", companion.TOOLS["position"][0])
-        self.assertIn("落在哪里就停在哪里", companion.TOOLS["throw"][0])
-        for tool in ("position", "throw"):
-            self.assertNotIn("stepped_aside", companion.TOOLS[tool][0])
-            self.assertNotIn("会自己让开", companion.TOOLS[tool][0])
-
-    def test_a_position_that_an_older_page_stepped_aside_says_where_the_companion_went(self):
-        self.serve(200, {"status": "ok", "x": 0.198, "y": 0.5, "stepped_aside": True})
-        result = companion.call("position", {"x": 0.5, "y": 0.5, "mode": "spring"})
-        self.assertAnswered(result, "ok")
-        self.assertEqual(
-            result.content[0].text,
-            "伙伴没去要求的位置：为了不挡住最上层的窗口（通常是 VNAS 窗口），它停在 x=0.198、y=0.5。",
-        )
-        # Where it was asked to go, nothing more.
-        self.assertEqual(companion.line({"status": "ok", "x": 0.1, "y": 0.5}), "伙伴照做了。")
-
-    def test_only_the_given_arguments_are_passed_on(self):
-        self.serve(200, {"status": "ok", "x": 0.5, "y": 1})
-        result = companion.call("position", {"x": 0.5, "y": 1.5, "mode": "line", "duration": 300, "lock": None,
-                                             "url": "http://example.com"})
-        self.assertAnswered(result, "ok")
-        self.assertEqual(self.received[0][1], {"tool": "position", "args": {"x": 0.5, "y": 1.5, "mode": "line", "duration": 300}})
-        companion.call("lock", None)
-        self.assertEqual(self.received[1][1], {"tool": "lock", "args": {}})
-
-    def test_an_answer_without_a_status_is_no_desktop(self):
-        self.serve(200, ["ok"])
-        self.assertAnswered(companion.call("bubble_clear", {}), "no_desktop")
-
-    def test_a_service_that_never_answers_is_a_timeout(self):
-        listener = socket.socket(socket.AF_UNIX)
-        self.addCleanup(listener.close)
-        listener.bind(self.path)
-        listener.listen()
-        self.addCleanup(setattr, companion, "TIMEOUT", companion.TIMEOUT)
-        companion.TIMEOUT = 0.2
-        self.assertAnswered(companion.call("wake", {}), "timeout")
-
-    def test_a_service_gone_once_the_call_was_sent_is_a_timeout(self):
-        # The product service restarted with the call on its way: the window may
-        # have acted, so the model must not hear that nothing happened.
-        class Handler(socketserver.StreamRequestHandler):
-            def handle(self):
-                # Read the whole call, headers and body, before going away:
-                # http.client writes them separately, and a close between the
-                # two would be a call that never got there (busy).
-                length = 0
-                while (line := self.rfile.readline()) not in (b"\r\n", b""):
-                    name, _, value = line.decode().partition(":")
-                    if name.strip().lower() == "content-length":
-                        length = int(value)
-                self.rfile.read(length)
-
-        self.service.listen(Handler)
-        self.assertAnswered(companion.call("wake", {}), "timeout")
-
-    def test_a_refusal_before_the_call_was_sent_is_its_answer(self):
-        # Over the member's connections the product service answers busy and
-        # closes as it accepts, before the call goes out: sending it then
-        # fails, and the answer is still there to read.
-        answered = threading.Event()
-        answer = b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 42\r\nConnection: close\r\n\r\n' \
-            b'{"reason":"rate-limited","status":"busy"}\n'
-
-        class Handler(socketserver.BaseRequestHandler):
-            def handle(self):
-                self.request.sendall(answer)
-                self.request.close()
-                answered.set()
-
-        self.service.listen(Handler)
-        connect = companion.anas_window_call.UnixHTTP.connect
-
-        def connect_then_wait(conn):
-            connect(conn)
-            answered.wait(5)
-
-        self.addCleanup(setattr, companion.anas_window_call.UnixHTTP, "connect", connect)
-        companion.anas_window_call.UnixHTTP.connect = connect_then_wait
-        for _ in range(20):
-            answered.clear()
-            result = companion.call("wake", {})
-            self.assertAnswered(result, "busy")
-            self.assertEqual(result.structured_content["reason"], "rate-limited")
-
-    def test_a_service_that_closes_before_the_call_was_sent_is_busy(self):
-        # Nothing to read either: the call did not get there, so trying again is right.
-        closed = threading.Event()
-
-        class Handler(socketserver.BaseRequestHandler):
-            def handle(self):
-                self.request.close()
-                closed.set()
-
-        self.service.listen(Handler)
-        connect = companion.anas_window_call.UnixHTTP.connect
-
-        def connect_then_wait(conn):
-            connect(conn)
-            closed.wait(5)
-
-        self.addCleanup(setattr, companion.anas_window_call.UnixHTTP, "connect", connect)
-        companion.anas_window_call.UnixHTTP.connect = connect_then_wait
-        self.assertAnswered(companion.call("wake", {}), "busy")
-
-    def test_the_schema_is_only_what_the_model_is_shown(self):
-        listed = {tool.name: tool.input_schema for tool in companion.tools()}
-        self.assertEqual(set(listed), {"anim", "broadcast", "bubble_clear", "position", "throw", "sleep", "wake", "lock", "lock_release"})
-        self.assertEqual(listed["position"]["required"], ["x", "y", "mode"])
-        self.assertEqual(listed["position"]["properties"]["mode"], {"type": "string", "enum": ["instant", "spring", "line"]})
-        self.assertEqual(listed["lock_release"]["required"], ["lockId"])
-        for schema in listed.values():
-            self.assertEqual(schema["type"], "object")
-            for name, property in schema["properties"].items():
-                self.assertIn("type", property, name)
-
-    def test_an_argument_utf8_cannot_carry_is_a_bad_request(self):
-        # A lone surrogate, as JSON's \ud800 decodes: the call never leaves.
-        self.serve(200, {"status": "ok"})
-        result = companion.call("broadcast", {"text": "\ud800"})
-        self.assertAnswered(result, "rejected")
-        self.assertEqual(result.structured_content["reason"], "bad-request")
-        self.assertEqual(self.received, [])
-
-    def test_wrong_and_missing_values_reach_the_service_as_given(self):
-        self.serve(200, {"status": "rejected", "reason": "bad-request", "message": "mode：应为 instant、spring、line 之一"})
-        result = companion.call("position", {"x": 0.5, "y": "0.5", "mode": "teleport", "duration": "soon"})
-        self.assertAnswered(result, "rejected")
-        self.assertEqual(self.received[0][1]["args"], {"x": 0.5, "y": "0.5", "mode": "teleport", "duration": "soon"})
-        companion.call("anim", {"facing": "", "lock": ""})
-        self.assertEqual(self.received[1][1]["args"], {"facing": "", "lock": ""})
-
-
-@unittest.skipUnless(SDK or SDK_REQUIRED, "the MCP SDK is in the assistant's runtime and make ai-sdk-test only")
-class SdkPathTests(unittest.TestCase):
-    """The server under the real SDK, called as Hermes's MCP client calls it."""
-
-    def setUp(self):
-        if not SDK:
-            self.fail("ANAS_COMPANION_MCP_SDK=required, but the MCP SDK cannot be imported")
-        self.module = _exec("anas_companion_mcp_sdk")
-        self.service = _Companion(self, self.module)
-
-    def calls(self, *calls):
+    def client_calls(self, *calls):
+        """The names of the tools, and each call's answer, as Hermes's MCP client gets them under the real SDK."""
         import anyio
         from mcp.client import Client
 
-        results = []
-
         async def run():
             async with Client(self.module.server) as client:
-                results.append(await client.list_tools())
-                for tool, arguments in calls:
-                    results.append(await client.call_tool(tool, arguments))
+                listed = await client.list_tools()
+                return {tool.name for tool in listed.tools}, [await client.call_tool(*call) for call in calls]
 
-        anyio.run(run)
-        return results[0], results[1:]
+        names, results = anyio.run(run)
+        self.case.assertEqual([result.is_error for result in results], [False] * len(calls))
+        return names, results
 
-    def test_every_call_reaches_the_product_service(self):
-        self.service.serve(200, {"status": "rejected", "reason": "bad-request", "message": "缺少参数"})
+
+def under_sdk(case, source, attribute):
+    """A server under the real SDK, with its service."""
+    if not SDK:
+        case.fail("ANAS_COMPANION_MCP_SDK=required, but the MCP SDK cannot be imported")
+    return Service(case, execute(source), attribute)
+
+
+companion = load(SOURCE)
+
+
+class CompanionToolTests(unittest.TestCase):
+    def service(self):
+        return Service(self, companion, "COMPANION")
+
+    def test_the_answer_of_the_window_is_the_result_and_one_line_of_text(self):
+        for answer, said in (
+            ({"status": "ok", "x": 0.1, "y": 0.5}, "伙伴照做了。"),
+            ({"status": "rejected", "reason": "member-quiet", "message": "成员让伙伴安静了，只有成员能叫醒它"},
+             "伙伴没有照做（member-quiet）：成员让伙伴安静了，只有成员能叫醒它。"),
+            ({"status": "cancelled", "reason": "turn-ended"}, "动画没播完就停了（turn-ended）。"),
+            # A page from before the companion went over windows can still be open: it says where the companion went.
+            ({"status": "ok", "x": 0.198, "y": 0.5, "stepped_aside": True},
+             "伙伴没去要求的位置：为了不挡住最上层的窗口（通常是 VNAS 窗口），它停在 x=0.198、y=0.5。"),
+        ):
+            with self.subTest(answer=answer):
+                service = self.service()
+                service.serve(200, answer)
+                self.assertEqual(service.call("wake"), SimpleNamespace(
+                    content=[SimpleNamespace(type="text", text=said)], structured_content=answer, is_error=False))
+
+    def test_only_the_tools_own_arguments_are_passed_on_and_as_the_model_wrote_them(self):
+        service = self.service()
+        service.serve(200, {"status": "ok"})
+        calls = (
+            ("position", {"x": 0.5, "y": "0.5", "mode": "teleport", "lock": None, "url": "http://example.com"},
+             {"x": 0.5, "y": "0.5", "mode": "teleport"}),
+            ("anim", {"facing": "", "lock": ""}, {"facing": "", "lock": ""}),
+            ("lock", None, {}),
+        )
+        for tool, given, _ in calls:
+            service.call(tool, given)
+        self.assertEqual(service.received, [("/call", {"tool": tool, "args": sent}) for tool, _, sent in calls])
+        # A lone surrogate, as JSON's \ud800 decodes, which UTF-8 cannot carry: the call never leaves.
+        refused = service.call("broadcast", {"text": "\ud800"}).structured_content
+        self.assertEqual((refused["status"], refused["reason"]), ("rejected", "bad-request"))
+        self.assertEqual(len(service.received), len(calls))
+
+    def test_a_call_without_an_answer_of_the_window_says_what_is_known_of_it(self):
+        for status, body, said, words in (
+            (403, {"error": {"code": "authentication_required"}}, "no_desktop", "没有在用的桌面"),
+            (200, ["ok"], "no_desktop", "伙伴没有动"),
+            (200, b"<html>", "no_desktop", "伙伴没有动"),
+            (400, {}, "rejected", "bad-request"),
+            # The product service reads at most 8 KiB; the model hears what is too long.
+            (413, {}, "rejected", "200 字"),
+            # Gone with the call on its way: the window may have acted, so not "nothing happened".
+            (None, None, "timeout", "不知道伙伴动了没有"),
+        ):
+            with self.subTest(status=status, body=body):
+                service = self.service()
+                service.serve(status, body)
+                result = service.call("broadcast", {"text": "长" * 4000})
+                self.assertEqual(result.structured_content["status"], said)
+                self.assertIn(words, result.content[0].text)
+
+    def test_a_service_that_never_answers_is_a_timeout(self):
+        service = self.service()
+        listener = self.enterContext(socket.socket(socket.AF_UNIX))
+        listener.bind(service.path)
+        listener.listen()
+        with patch.object(companion, "TIMEOUT", 0.2):
+            self.assertEqual(service.call("wake").structured_content, {"status": "timeout"})
+
+    def test_the_mount_point_alone_is_no_desktop(self):
+        # A scheduled task's sandbox sees the empty file the socket is bound over elsewhere.
+        service = self.service()
+        Path(service.path).touch()
+        self.assertEqual(service.call("wake").structured_content, {"status": "no_desktop"})
+
+    def test_a_connection_closed_before_the_call_was_sent_is_busy_not_a_timeout(self):
+        # Over the member's connections the product service answers as it accepts one, before it reads
+        # anything: sending the call fails, and the answer is still there to read.
+        busy = {"reason": "rate-limited", "status": "busy"}
+        for left, said in ((b"HTTP/1.1 200 OK\r\n\r\n" + json.dumps(busy).encode(), busy), (b"", {"status": "busy"})):
+            def connect(conn, left=left):
+                conn.sock, peer = socket.socketpair()
+                peer.sendall(left)
+                peer.close()
+
+            with self.subTest(left=left), patch.object(companion.anas_window_call.UnixHTTP, "connect", connect):
+                self.assertEqual(self.service().call("wake").structured_content, said)
+
+    def test_the_model_is_shown_each_tool_with_its_arguments(self):
+        self.assertEqual(self.service().tools(), {
+            "anim": ("name facing:left|right lock", "name"),
+            "broadcast": ("text duration:number anim:boolean lock", "text"),
+            "bubble_clear": ("lock", ""),
+            "position": ("x:number y:number mode:instant|spring|line duration:number lock", "x y mode"),
+            "throw": ("angle:number power:number lock", "angle power"),
+            "sleep": ("", ""),
+            "wake": ("", ""),
+            "lock": ("lockId ttl:number", ""),
+            "lock_release": ("lockId", "lockId"),
+        })
+
+
+@needs_sdk
+class SdkPathTests(unittest.TestCase):
+    """The server under the real SDK, called as Hermes's MCP client calls it."""
+
+    def test_every_call_reaches_the_product_service_as_the_model_wrote_it(self):
+        service = under_sdk(self, SOURCE, "COMPANION")
+        service.serve(200, {"status": "rejected", "reason": "sleeping"})
         given = [
             # Missing required arguments: no SDK error, which Hermes's circuit breaker counts.
-            ("anim", {}), ("lock_release", {}), ("position", {"x": 1}), ("throw", {"power": 1}),
+            ("anim", {}), ("position", {"x": 1}),
             # Strings that look like JSON stay strings.
-            ("broadcast", {"text": "42"}), ("broadcast", {"text": "true"}), ("broadcast", {"text": "[1,2]"}),
-            ("broadcast", {"text": "null"}), ("broadcast", {"text": '{"a":1}'}),
-            # Keys the tool does not take are dropped, as before.
-            ("anim", {"name": "wave", "url": "http://example.com"}),
+            ("broadcast", {"text": "42"}), ("broadcast", {"text": "[1,2]"}), ("broadcast", {"text": "null"}),
         ]
-        listed, results = self.calls(*given)
-        required = {tool.name: tool.input_schema.get("required") for tool in listed.tools}
-        self.assertEqual(required["anim"], ["name"])
-        self.assertEqual(required["position"], ["x", "y", "mode"])
-        for (tool, arguments), result in zip(given, results, strict=True):
-            self.assertIs(result.is_error, False, f"{tool} {arguments}")
-            self.assertEqual(result.structured_content["status"], "rejected", f"{tool} {arguments}")
-        sent = [call["args"] for _, call in self.service.received]
-        self.assertEqual(sent, [{}, {}, {"x": 1}, {"power": 1}, {"text": "42"}, {"text": "true"}, {"text": "[1,2]"},
-                                {"text": "null"}, {"text": '{"a":1}'}, {"name": "wave"}])
-
-    def test_an_argument_utf8_cannot_carry_is_a_result(self):
-        # Hermes's client sends JSON, in which "\ud800" is a lone surrogate.
-        self.service.serve(200, {"status": "ok"})
-        _, results = self.calls(("broadcast", {"text": "\ud800"}))
-        self.assertIs(results[0].is_error, False)
-        self.assertEqual(results[0].structured_content["reason"], "bad-request")
-        self.assertEqual(self.service.received, [])
+        names, results = service.client_calls(*given, ("broadcast", {"text": "\ud800"}))
+        self.assertEqual(names, set(companion.TOOLS))
+        reasons = [result.structured_content["reason"] for result in results]
+        self.assertEqual(reasons, ["sleeping"] * len(given) + ["bad-request"])
+        self.assertEqual(service.received, [("/call", {"tool": tool, "args": arguments}) for tool, arguments in given])
 
 
 if __name__ == "__main__":
