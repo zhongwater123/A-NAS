@@ -98,6 +98,7 @@ describe("the list", () => {
 
     expect(await panel.findByRole("tab", { name: "待处理 2" })).toHaveAttribute("aria-selected", "true");
     expect(listed()).toEqual([upload.text, heic.text]);
+    expect(panel.queryByText("没有待处理的反馈")).toBeNull();
     await choose(panel, "已处理 2");
     expect(listed()).toEqual([glare.text, subtitles.text]);
     await choose(panel, "全部 4");
