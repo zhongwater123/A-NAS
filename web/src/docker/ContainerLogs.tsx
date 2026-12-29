@@ -75,6 +75,7 @@ export function ContainerLogs({
 
   const needle = query.trim().toLowerCase();
   const visible = lines && needle ? lines.filter((line) => line.text.toLowerCase().includes(needle)) : (lines ?? []);
+  const keys = lineKeys(visible);
   const onScroll = () => {
     const element = body.current;
     if (element) pinned.current = element.scrollHeight - element.scrollTop - element.clientHeight < 24;
@@ -147,7 +148,7 @@ export function ContainerLogs({
           <p className={styles.dkLogEmpty}>没有包含“{query.trim()}”的行</p>
         )}
         {visible.map((line, index) => (
-          <div className={`${styles.dkLogLine} ${styles[line.stream] ?? ""}`} key={index}>
+          <div className={`${styles.dkLogLine} ${styles[line.stream] ?? ""}`} key={keys[index]}>
             <time>{line.time ? formatClock(line.time) : ""}</time>
             <span>{highlight(line.text, needle)}</span>
           </div>
@@ -163,6 +164,20 @@ export function ContainerLogs({
       </footer>
     </div>
   );
+}
+
+// lineKeys names each line by what it is, not by its place: a line still in
+// the log keeps its row when older ones expire above it, and the browser's
+// scroll anchoring then holds it still for someone who scrolled up to read.
+// Lines that are alike in everything are counted.
+function lineKeys(lines: ContainerLogLine[]): string[] {
+  const seen = new Map<string, number>();
+  return lines.map((line) => {
+    const key = `${line.time} ${line.stream} ${line.text}`;
+    const count = seen.get(key) ?? 0;
+    seen.set(key, count + 1);
+    return `${key} ${count}`;
+  });
 }
 
 // Marks each case-insensitive occurrence of needle; split keeps the matches at odd indexes.
