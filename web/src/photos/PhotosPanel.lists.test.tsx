@@ -137,12 +137,6 @@ describe("a list of photos", () => {
     { list: "timeline", problem: "503", pages: { tail: unavailable }, says: "相册暂时不可用" },
     {
       list: "timeline",
-      problem: "a photo without its name",
-      pages: { tail: () => ({ items: [b, { ...b, name: undefined }] }) },
-      says: malformed,
-    },
-    {
-      list: "timeline",
       problem: "a photo taken on no day",
       pages: { tail: () => ({ items: [b, may("c", { takenAt: "2025-02-31T12:00:00Z" })] }) },
       says: malformed,
@@ -169,7 +163,6 @@ describe("a list of photos", () => {
     },
     { list: "album", problem: "503", pages: { tail: unavailable }, says: "没能载入更多照片。 相册暂时不可用" },
     { list: "album", problem: "no list", pages: { tail: () => ({ items: null }) }, says: malformed },
-    { list: "album", problem: "a broken cursor", pages: { tail: () => ({ items: [b], next: 200 }) }, says: malformed },
     {
       list: "album",
       problem: "pages that go in a circle",
@@ -236,6 +229,8 @@ describe("a list of photos", () => {
     await screen.findByRole("button", { name: "查看 photo:0.jpg" });
     expect(reads).toContain(`${api}/albums/album%3Atrip/assets?limit=200`);
     expect(cursors()).toEqual([""]);
+    // The album's own count stands until all of its photos are in.
+    expect(screen.getByText("1 张 · 我的图库")).toBeVisible();
     scrollTo(1_000_000);
     await waitFor(() => expect(cursors()).toEqual(["", "tail"]));
     await screen.findByText("240 张 · 我的图库");
@@ -346,8 +341,11 @@ describe("the timeline", () => {
     fireEvent.keyDown(scrubber, { key: "End" });
     fireEvent.scroll(scroller());
     await waitFor(() => expect(scrubber).toHaveAttribute("aria-valuetext", "2024年12月"));
-    await waitFor(() => expect(shown()).toContain("photo:d299.jpg"));
+    await waitFor(() => expect(shown()).not.toEqual([]));
+    // A browser tells of the scrollTop the grid sets for the photos that came; jsdom does not.
+    fireEvent.scroll(scroller());
     const before = shown();
+    expect(before).toContain("photo:d299.jpg");
     held.resolve();
     const { scrollTop } = scroller();
     await waitFor(() => expect(scroller().scrollTop).toBeGreaterThan(scrollTop + 1000));

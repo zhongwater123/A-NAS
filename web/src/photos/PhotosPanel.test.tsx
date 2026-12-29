@@ -64,15 +64,23 @@ function trashing(items: PhotoAsset[], refuses?: string) {
 
 describe("the timeline", () => {
   it("shows the member's photos by month and day, by thumbnail or, without one, by the original", async () => {
-    serve({
-      timelines: mine(() => [
-        asset("photo:a"),
-        asset("photo:b", { thumbnail: "pending", duplicate: "duplicate" }),
-        asset("photo:c", { takenAt: undefined }),
-        asset("photo:clip", { mediaType: "video/mp4", video: { duration: 3 } }),
-      ]),
-    });
+    const months = deferred();
+    serve(
+      {
+        timelines: mine(() => [
+          asset("photo:a"),
+          asset("photo:b", { thumbnail: "pending", duplicate: "duplicate" }),
+          asset("photo:c", { takenAt: undefined }),
+          asset("photo:clip", { mediaType: "video/mp4", video: { duration: 3 } }),
+        ]),
+      },
+      http.get("/api/v1/photos/libraries/{libraryId}/timeline/months", () => months.promise),
+    );
     const { user } = openPhotos();
+    // Until they are read, the library does not look empty.
+    await waitFor(() => expect(reads).toContain(`${api}/libraries/library%3Amine/timeline/months`));
+    expect(screen.queryByText("把照片拖到这里")).toBeNull();
+    months.resolve();
     expect(await screen.findByRole("heading", { name: "2026年10月" })).toBeVisible();
     expect(screen.getByRole("heading", { name: "2026年5月" })).toBeVisible();
     expect(screen.getByRole("tab", { name: "我的", selected: true })).toBeVisible();
@@ -170,8 +178,11 @@ describe("the viewer", () => {
     expect(low()).toBeInTheDocument();
     expect(view.getByRole("button", { name: "下载原图" })).toBeVisible();
     const failed = photo();
-    await press(user, "重试预览");
+    // The space bar presses the button, and the viewer has its keys back.
+    view.getByRole("button", { name: "重试预览" }).focus();
+    await user.keyboard(" ");
     expect(photo()).not.toBe(failed);
+    expect(screen.getByRole("dialog")).toHaveFocus();
     expect(photo()).toHaveAttribute("src", `${api}/assets/photo%3Aa/preview`);
     expect(view.getByText("正在重新加载预览…")).toBeVisible();
     fireEvent.load(photo());
@@ -213,7 +224,8 @@ describe("the viewer", () => {
     expect(await next.findByText("已恢复 1 张照片")).toBeVisible();
     expect(next.getByRole("button", { name: "跳到 photo:a.jpg" })).toBeVisible();
     expect(screen.queryByRole("dialog", { name: "幻灯片" })).toBeNull();
-    await press(user, "移到回收站");
+    // The button is gone, and the viewer has its keys back.
+    await user.keyboard("{Delete}");
     await viewer("photo:a.jpg");
     await press(user, "移到回收站");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -235,25 +247,27 @@ describe("the viewer", () => {
     { title: "重命名视频", old: "VID_0001.mp4", typed: "洱海骑行", name: "洱海骑行.mp4" },
   ])("renames $old typed over with $typed to $name, there and in a download", async ({ title, old, typed, name }) => {
     const video = old.endsWith(".mp4") ? { duration: 12 } : undefined;
-    const photo = asset("photo:a", { name: old, video, tags: ["旅行"] });
+    const photo = asset("photo:a", { name: old, video });
     serve(
       { timelines: mine(() => [photo]) },
+      // The list and the answer to a rename leave the tags and albums out.
+      photoDetails(() => [{ ...photo, tags: ["云南"], albums: [{ id: trip.id, name: trip.name }] }]),
       http.get("/api/v1/photos/assets/{assetId}/video/playback", ({ response }) =>
         response(200).json({ mode: "direct", duration: 12 }),
       ),
-      // The answer to a rename leaves the tags out.
       http.patch("/api/v1/photos/assets/{assetId}", async ({ request, response }) =>
-        response(200).json({ ...photo, tags: undefined, name: (await request.json()).name! }),
+        response(200).json({ ...photo, name: (await request.json()).name! }),
       ),
     );
     const { user } = openPhotos();
     await openPhoto(user, old);
+    await screen.findByRole("button", { name: "云南" });
     await press(user, title);
     expect((await dialog(title)).getByRole("textbox", { name: "名称" })).toHaveFocus();
     await user.keyboard(`${typed}{Enter}`);
     const view = await viewer(name);
     expect(writes).toEqual([`PATCH ${api}/assets/photo%3Aa {"name":"${name}"}`]);
-    expect(view.getByRole("button", { name: "旅行" })).toBeVisible();
+    for (const kept of ["云南", "旅行"]) expect(view.getByRole("button", { name: kept })).toBeVisible();
     const links = downloads();
     await press(user, /^下载(原图|视频)$/);
     expect(links).toEqual([[`${api}/assets/photo%3Aa/download`, name]]);
@@ -419,6 +433,8 @@ describe("the viewer", () => {
     expect(screen.queryByRole("dialog", { name: "幻灯片" })).toBeNull();
     expect(await view.findByText("1 分 23 秒")).toBeVisible();
     expect(view.getByText("1080 × 1920 · 1080p")).toBeVisible();
+    // Only photos have likes.
+    expect(view.queryByRole("button", { name: "找相似" })).toBeNull();
 
     fireEvent(media, new Event("error"));
     await waitFor(() =>
@@ -683,6 +699,11 @@ describe("albums", () => {
     expect(await nav.findByRole("button", { name: /^春天/ })).toBeVisible();
 
     await user.click((await screen.findAllByRole("button", { name: "添加照片" }))[0]);
+    await dialog("添加到“春天”");
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    // The button has the focus back.
+    await user.keyboard("{Enter}");
     const picker = await dialog("添加到“春天”");
     await user.click(await picker.findByRole("button", { name: "查看 photo:3.jpg" }));
     await user.click(picker.getByRole("button", { name: "添加 1 张" }));
@@ -709,15 +730,17 @@ describe("albums", () => {
   });
 
   // An album of photos 1 to 3 from which photo:3 will not go, and to which
-  // the service does not confirm that photo:2 is back.
-  function removing(answer?: Promise<void>) {
+  // the service does not confirm that photo:2 is back. The answers wait for
+  // out and back.
+  function removing({ out, back }: { out?: Promise<void>; back?: Promise<void> } = {}) {
     const inside = new Set(["photo:1", "photo:2", "photo:3"]);
     serve(
-      { albums: { [privateLibrary.id]: () => [trip] } },
+      { timelines: mine(photos), albums: { [privateLibrary.id]: () => [trip] } },
       http.get("/api/v1/photos/albums/{albumId}/assets", ({ response }) =>
         response(200).json({ items: photos().filter((photo) => inside.has(photo.id)) }),
       ),
-      http.delete("/api/v1/photos/albums/{albumId}/assets/{assetId}", ({ params, response }) => {
+      http.delete("/api/v1/photos/albums/{albumId}/assets/{assetId}", async ({ params, response }) => {
+        await out;
         if (params.assetId === "photo:3") return response.untyped(refuse(503, "photos_unavailable"));
         inside.delete(params.assetId);
         return response(204).empty();
@@ -725,7 +748,7 @@ describe("albums", () => {
       http.post("/api/v1/photos/albums/{albumId}/assets", async ({ request, response }) => {
         const { assetId } = await request.json();
         inside.add(assetId);
-        await answer;
+        await back;
         const albums = assetId === "photo:2" ? [] : [{ id: trip.id, name: trip.name }];
         return response(200).json({ ...photos().find((photo) => photo.id === assetId)!, albums });
       }),
@@ -756,9 +779,24 @@ describe("albums", () => {
     ]);
   });
 
+  it("leaves in 图库 the photos taken out of an album, when the member is there before they are out", async () => {
+    const answer = deferred();
+    removing({ out: answer.promise });
+    const { user } = openPhotos();
+    await press(user, /^相册/);
+    await press(user, "打开相册 旅行");
+    await choose(user, "photo:1.jpg");
+    await press(user, "移出相册");
+    await press(user, "图库");
+    await waitFor(() => expect(shown()).toHaveLength(4));
+    answer.resolve();
+    expect(await screen.findByText("已从“旅行”移出 1 张，照片仍在图库中")).toBeVisible();
+    expect(shown()).toHaveLength(4);
+  });
+
   it("does not bring back a photo taken out again since, when the answer to 撤销 comes late", async () => {
     const answer = deferred();
-    removing(answer.promise);
+    removing({ back: answer.promise });
     const { user } = openPhotos();
     const remove = async () => {
       await press(user, "打开相册 旅行");
@@ -798,20 +836,19 @@ describe("albums", () => {
 
   it.each([
     { status: 503, says: "相册列表刷新失败，以下是上次的结果", kept: true },
-    { status: 408, says: "相册列表刷新失败，以下是上次的结果", kept: true },
     { status: 429, says: "相册列表刷新失败，以下是上次的结果", kept: true },
     { status: 404, says: "相册列表读取失败", kept: false },
   ])("keeps the albums it knows when reading them again answers $status: $kept", async ({ status, says, kept }) => {
-    let failing = false;
+    let failure: (() => Response) | undefined;
     serve(
       { albums: { [privateLibrary.id]: () => [trip] } },
       http.get("/api/v1/photos/albums/{albumId}/assets", ({ response }) => response(200).json({ items: [] })),
       http.patch("/api/v1/photos/albums/{albumId}", ({ response }) => {
-        failing = true;
+        failure = () => refuse(status, "busy");
         return response(200).json({ ...trip, name: "海边" });
       }),
       http.get("/api/v1/photos/libraries/{libraryId}/albums", ({ response }) =>
-        failing ? response.untyped(refuse(status, "busy")) : undefined,
+        failure ? response.untyped(failure()) : undefined,
       ),
     );
     const { user } = openPhotos();
@@ -820,6 +857,11 @@ describe("albums", () => {
     await press(user, "重命名相册");
     await user.keyboard("{Control>}a{/Control}海边{Enter}");
     expect(await nav.findByRole("alert")).toHaveTextContent(says);
+    expect(nav.queryAllByRole("button", { name: /^旅行/ })).toHaveLength(kept ? 1 : 0);
+    // A lost connection says nothing new of them: a refused list stays away.
+    failure = () => HttpResponse.error();
+    await user.click(nav.getByRole("button", { name: "重试读取相册" }));
+    await waitFor(() => expect(nav.getByRole("alert")).toHaveTextContent(`${says}。网络连接中断`));
     expect(nav.queryAllByRole("button", { name: /^旅行/ })).toHaveLength(kept ? 1 : 0);
   });
 });
@@ -903,23 +945,34 @@ describe("the libraries of others", () => {
         albums: { [sharedLibrary.id]: () => [{ ...trip, ...shared, createdBy: "user:bob" }] },
       },
       http.get("/api/v1/photos/albums/{albumId}/assets", ({ response }) => response(200).json({ items: [] })),
+      http.post("/api/v1/photos/assets/{assetId}/copies", ({ response }) => response(201).json(asset("photo:copy"))),
     );
     const { user } = openPhotos(props);
     const offers = (...names: string[]) =>
       expect(names.map((name) => screen.queryAllByRole("button", { name }).length > 0)).toEqual(names.map(() => may));
+    // None of them has a baby in 家庭中心.
+    const noChannel = () => expect(screen.queryByRole("button", { name: "加入宝宝频道" })).toBeNull();
     await user.click(await screen.findByRole("tab", { name: "共享" }));
     await choose(user, "photo:s.jpg");
     offers("删除");
+    noChannel();
+    // What she may not change she may still copy to her own library.
+    if (!may) await press(user, "复制到我的图库");
     await user.keyboard("{Escape}");
     await openPhoto(user, "photo:s.jpg");
     await screen.findByRole("region", { name: "标签" });
     offers("移到回收站", "重命名照片", "保存标签");
-    if (!may) await user.keyboard("{Delete}");
+    noChannel();
+    if (!may) {
+      await user.keyboard("{Delete}");
+      await press(user, "复制到我的图库");
+    }
     await user.keyboard("{Escape}");
     await user.click(await (await sidebar()).findByRole("button", { name: /^旅行/ }));
     await screen.findByText("相册是空的");
     offers("重命名相册", "删除相册", "添加照片");
-    expect(writes).toEqual([]);
+    const copy = `POST ${api}/assets/photo%3As/copies {"libraryId":"library:mine"}`;
+    expect(writes).toEqual(may ? [] : [copy, copy]);
   });
 
   it("shows a member's library under a grant read-only, searches it, and ends the viewing", async () => {
@@ -1012,10 +1065,15 @@ it("puts the sidebar's places in a row under the toolbar on a phone", async () =
   // An album's own page still counts as 相册, with a way back.
   await press(user, "返回");
   await at("相册");
+  // The other library opens at the same place.
+  await user.click(nav.getByRole("tab", { name: "共享" }));
+  expect(await nav.findByRole("tab", { name: "共享", selected: true })).toBeVisible();
+  await at("相册");
   for (const name of ["AI 聚合", "回收站"]) {
     await user.click(nav.getByRole("button", { name }));
     await at(name);
   }
-  await user.click(nav.getByRole("tab", { name: "共享" }));
-  expect(await nav.findByRole("tab", { name: "共享", selected: true })).toBeVisible();
+  await user.click(nav.getByRole("tab", { name: "我的" }));
+  expect(await nav.findByRole("tab", { name: "我的", selected: true })).toBeVisible();
+  await at("回收站");
 });

@@ -382,6 +382,8 @@ describe("uploads", () => {
     await says("正在上传 1/4 项");
     await send("c.jpg");
     await says("正在上传 2/4 项");
+    // Two of the first three are in, but the batch is not.
+    expect(screen.queryByText(/已保存到/)).toBeNull();
     await send("b.jpg");
     await says("正在上传 3/4 项");
     expect(await screen.findByText("照片已保存到相册“旅行”；其中 1 张照片的拍摄位置可能已在上传前移除")).toBeVisible();
@@ -562,6 +564,7 @@ describe("the upload tray", () => {
     ...change,
   });
   const half = item("a", { state: "uploading", progress: 0.5 });
+  const leftover = { video: true, state: "failed" } as const;
   const stay = "上传时请停留在这个页面，不要锁屏";
   const iCloud = "iCloud 里的照片要先下载到手机，照片多时要等一会儿";
 
@@ -584,7 +587,8 @@ describe("the upload tray", () => {
     },
     {
       when: "on a phone, which has to stay on the page",
-      items: [half, item("b", { state: "done", progress: 1 }), item("c"), item("d")],
+      // The video failed before; the count is of the photos sent since.
+      items: [half, item("b", { state: "done", progress: 1 }), item("c"), item("d"), item("v", leftover)],
       run: { total: 4, done: 1 },
       on: "Android",
       says: ["正在上传 1/4 张", "38%", stay],
@@ -594,12 +598,6 @@ describe("the upload tray", () => {
       items: [half],
       run: { total: 2, done: 1, video: true },
       says: ["正在上传 1/2 项", "75%"],
-    },
-    {
-      when: "with a video left over from before",
-      items: [item("v", { video: true, state: "failed" }), half],
-      run: { total: 1, done: 0 },
-      says: ["正在上传 0/1 张", "50%"],
     },
   ])("says how far the files are $when", ({ items, run, reading, on, says }) => {
     if (on) {

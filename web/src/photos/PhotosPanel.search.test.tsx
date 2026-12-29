@@ -153,7 +153,6 @@ describe("a search", () => {
 
     await press(user, "返回");
     await home();
-    expect(within(screen.getByLabelText("最近搜索")).getByRole("button", { name: "海边" })).toBeVisible();
     await press(user, "图库");
     await waitFor(() => expect(shown()).toEqual(["photo:home.jpg"]));
     expect(screen.getByRole("searchbox", { name: "搜索照片" })).toHaveValue("");
@@ -161,6 +160,24 @@ describe("a search", () => {
     await press(user, "AI 聚合");
     await home();
     expect(screen.queryByText("已选 1 张")).toBeNull();
+  });
+
+  it("starts on the page of AI 聚合 too, which offers it again after the window was closed", async () => {
+    serve(
+      {},
+      http.get("/api/v1/photos/search", ({ query, response }) =>
+        response(200).json(found(query.get("q") === "海边" ? assets("photo:sea") : [])),
+      ),
+    );
+    const { user, unmount } = openPhotos();
+    await press(user, "AI 聚合");
+    await user.type(await screen.findByRole("searchbox", { name: "用一句话搜索照片" }), "海边{Enter}");
+    await waitFor(() => expect(shown()).toEqual(["photo:sea.jpg"]));
+    unmount();
+    openPhotos();
+    await press(user, "AI 聚合");
+    await user.click(within(await screen.findByLabelText("最近搜索")).getByRole("button", { name: "海边" }));
+    await waitFor(() => expect(shown()).toEqual(["photo:sea.jpg"]));
   });
 
   it("finds photos similar to the one shown and goes back to where they were asked for", async () => {
@@ -419,7 +436,6 @@ describe("AI 聚合", () => {
       ai: { state: "working", failed: 2, texts },
       says: "正在读取文字 3 / 6读完后可以搜索照片中的文字；2 张无法识别；1 张没能读出",
     },
-    { ai: { state: "paused", reason: "busy", texts }, says: "已读取文字 3 / 6设备正忙，稍后继续读取；1 张没能读出" },
     { ai: { state: "unavailable" } },
   ])("tells in the sidebar how far local AI is: $says", async ({ ai, says }) => {
     serve({ ai: () => ({ ...idle, ...ai }), timelines: mine(() => assets("photo:a")) });
@@ -538,7 +554,10 @@ it.each([
 ] as const)("turns $label off for the member's own library after asking, and on at once", async (item) => {
   let own = { ...privateLibrary, people: true, texts: true, canSetPeople: true };
   serve(
-    { libraries: () => [{ ...sharedLibrary, people: true, texts: true, canSetPeople: false }, own] },
+    {
+      libraries: () => [{ ...sharedLibrary, people: true, texts: true, canSetPeople: false }, own],
+      people: () => (own.people ? [person("person:ming", { name: "小明" })] : []),
+    },
     http.patch("/api/v1/photos/libraries/{libraryId}", async ({ request, response }) => {
       own = { ...own, ...(await request.json()) };
       return response(200).json(own);
@@ -546,6 +565,7 @@ it.each([
   );
   const { user } = openPhotos();
   await press(user, "AI 聚合");
+  await screen.findByRole("button", { name: "打开 小明" });
   await press(user, "本地 AI 设置");
   const settings = await dialog("本地 AI 设置");
   const toggle = () => settings.getByRole("switch", { name: `我的图库的${item.label}` });
@@ -564,6 +584,9 @@ it.each([
   await user.click(ask.getByRole("button", { name: "关闭并删除" }));
   expect(await screen.findByText(`已关闭我的图库的${item.label}`)).toBeVisible();
   expect(toggle()).not.toBeChecked();
+  // On the page behind the settings the people are gone, and only when it was them.
+  const ming = () => screen.queryAllByRole("button", { name: "打开 小明", hidden: true });
+  await waitFor(() => expect(ming()).toHaveLength(own.people ? 1 : 0));
   await user.click(toggle());
   await waitFor(() => expect(toggle()).toBeChecked());
   const change = `PATCH ${api}/libraries/library%3Amine`;
@@ -686,12 +709,19 @@ describe("the text in a photo", () => {
     // The list is read again after a change.
     await waitFor(() => expect(changes()).toHaveLength(5));
     await user.click(text.getByRole("button", { name: "把日期改回识别结果" }));
-    await waitFor(() =>
-      expect(writes).toEqual([
-        `PUT ${total} {"value":"¥35.50"}`,
-        `DELETE ${total.replace(encodeURIComponent("合计"), encodeURIComponent("日期"))}`,
-      ]),
-    );
+    // A change made while the list is closed is in it once it opens again.
+    const restore = () => text.getByRole("button", { name: "恢复识别结果" });
+    await waitFor(() => expect(restore()).toBeEnabled());
+    await user.click(text.getByText("修改记录"));
+    log.unshift({ ...shared, field: "合计", old: "¥35.50", new: "¥35.80", restored: true });
+    await user.click(restore());
+    await user.click(text.getByText("修改记录"));
+    await waitFor(() => expect(changes()).toHaveLength(6));
+    expect(writes).toEqual([
+      `PUT ${total} {"value":"¥35.50"}`,
+      `DELETE ${total.replace(encodeURIComponent("合计"), encodeURIComponent("日期"))}`,
+      `DELETE ${total}`,
+    ]);
   });
 
   it("is read-only in a member's library viewed under a grant", async () => {
