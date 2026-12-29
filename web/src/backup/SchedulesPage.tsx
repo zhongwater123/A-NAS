@@ -1,7 +1,7 @@
 import { CalendarClock, CircleAlert, CircleCheck, Clock3, Info, SlidersHorizontal } from "lucide-react";
-import { Fragment, useRef, useState } from "react";
+import { Fragment, useState } from "react";
 
-import { watchSession } from "../api/client";
+import { rereadLabel } from "../api/unanswered";
 import type { Space } from "../api.generated";
 import { spaceLabel } from "../lib/spaces";
 import { Notice, Spinner } from "../ui/workspace";
@@ -9,14 +9,11 @@ import workspaceStyles from "../ui/workspace.module.css";
 import {
   type Frequency,
   maxKeep,
-  messageOf,
   type Retention,
   type RetentionTiers,
   type ScheduleSettings,
   type SnapshotSchedule,
   saveSchedule,
-  scheduleSaveUnconfirmed,
-  statedReason,
 } from "./api";
 import { SpaceReadRetry, useBackup } from "./BackupCenter";
 import styles from "./backup.module.css";
@@ -142,7 +139,7 @@ export function SchedulesPage() {
       </header>
       <div className={styles.bkScheduleList}>
         {spaces.map((space) => {
-          const { schedule, scheduleError } = detailData[space.id] ?? {};
+          const { schedule, scheduleError, saveHeld } = detailData[space.id] ?? {};
           return (
             <Fragment key={space.id}>
               {scheduleError && (
@@ -157,7 +154,7 @@ export function SchedulesPage() {
                 </section>
               )}
               {schedule ? (
-                <ScheduleCard space={space} schedule={schedule} />
+                <ScheduleCard space={space} schedule={schedule} held={saveHeld} />
               ) : !scheduleError ? (
                 <section className={`${styles.bkCard} ${styles.bkScheduleCard} ${styles.loading}`}>
                   <Spinner small />
@@ -195,15 +192,12 @@ const cleanEditor = (stored: ScheduleSettings, readOnly: boolean) => ({
   reviewed: false,
 });
 
-function ScheduleCard({ space, schedule }: { space: Space; schedule: SnapshotSchedule }) {
-  const { setSchedule, checkSchedule, toast, data } = useBackup();
+function ScheduleCard({ space, schedule, held }: { space: Space; schedule: SnapshotSchedule; held?: string }) {
+  const { setSchedule, holdSaving, explainFailure, refresh, toast, data } = useBackup();
   const stored = settingsOf(schedule);
   const readOnly = !schedule.canManage;
   const [editor, setEditor] = useState(() => cleanEditor(stored, readOnly));
   const [saving, setSaving] = useState(false);
-  const writing = useRef(false);
-  // Why the service said the save failed, or empty when it gave no reason.
-  const [unconfirmed, setUnconfirmed] = useState<string>();
   // custom shows the full editor; a schedule outside the plans starts there.
   const [custom, setCustom] = useState(() => !planOf(stored));
 
@@ -251,13 +245,9 @@ function ScheduleCard({ space, schedule }: { space: Space; schedule: SnapshotSch
   const minutes = fiveMinutes.includes(minute) ? fiveMinutes : [...fiveMinutes, minute].sort();
 
   const save = async () => {
-    if (writing.current) return;
-    writing.current = true;
     setSaving(true);
-    const sameSession = watchSession();
     try {
       const next = await saveSchedule(space.id, saved(draft));
-      if (!sameSession()) return;
       setSchedule(next);
       setEditor(cleanEditor(settingsOf(next), !next.canManage));
       toast(
@@ -265,27 +255,11 @@ function ScheduleCard({ space, schedule }: { space: Space; schedule: SnapshotSch
           ? `${spaceLabel(space)}将${describeSchedule(next)}拍摄快照`
           : `已关闭${spaceLabel(space)}的定时快照`,
       );
-    } catch (caught) {
-      if (!sameSession()) return;
-      if (scheduleSaveUnconfirmed(caught)) setUnconfirmed(statedReason(caught));
-      else toast(messageOf(caught), "error");
+    } catch (error) {
+      const { text, stale } = await explainFailure(error, space.id, "schedule");
+      if (stale) holdSaving(space.id, text);
+      else toast(text, "error");
     } finally {
-      writing.current = false;
-      setSaving(false);
-    }
-  };
-
-  const reread = async () => {
-    if (writing.current) return;
-    writing.current = true;
-    setSaving(true);
-    const sameSession = watchSession();
-    try {
-      if ((await checkSchedule(space.id)) && sameSession()) setUnconfirmed(undefined);
-    } catch (caught) {
-      if (sameSession()) toast(messageOf(caught), "error");
-    } finally {
-      writing.current = false;
       setSaving(false);
     }
   };
@@ -518,13 +492,11 @@ function ScheduleCard({ space, schedule }: { space: Space; schedule: SnapshotSch
       {readOnly && draft.enabled && (
         <p className={styles.bkReadonlyNote}>共享空间的定时快照由管理员设置，你可以浏览和恢复其中的文件。</p>
       )}
-      {unconfirmed !== undefined && (
+      {held && (
         <Notice>
-          <span>
-            无法确认保存结果，草稿仍在。{unconfirmed && `${unconfirmed}。`}先读取设备当前设置，再决定是否保存。
-          </span>
-          <button type="button" disabled={saving} onClick={() => void reread()}>
-            读取设备设置
+          <span>{held}</span>
+          <button type="button" className={workspaceStyles.bkLink} onClick={() => void refresh(space.id)}>
+            {rereadLabel}
           </button>
         </Notice>
       )}
@@ -567,7 +539,7 @@ function ScheduleCard({ space, schedule }: { space: Space; schedule: SnapshotSch
             <button
               type="button"
               className={`${workspaceStyles.bkPrimary} ${styles.small} ${workspaceStyles.small}`}
-              disabled={saving || unconfirmed !== undefined}
+              disabled={saving || Boolean(held)}
               onClick={() => void save()}
             >
               {saving ? (
