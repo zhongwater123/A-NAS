@@ -60,7 +60,7 @@ const (
 	// never runs the device out of memory. Searching comes before the
 	// reserve background work keeps (photoservice.MemoryReserve). A starting
 	// value, to be tuned on the demo machine
-	// (docs/decisions/2026-12-29-videocut-search-kept-warm.md).
+	// (2026-12-29-videocut-search-kept-warm.md, a decision on videocut-center).
 	SearchMemoryFloor = 512 << 20
 )
 
