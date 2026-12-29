@@ -2046,7 +2046,7 @@ describe("PhotosPanel text in photos", () => {
     expect(requests).toEqual([{ method: "PUT", path: fieldPath("合计"), body: { value: "¥35.50" } }]);
     expect(await within(panel).findByText(/alice 更正于/)).toBeTruthy();
     expect(within(panel).queryByText(/待核对/)).toBeNull();
-    expect(document.activeElement).toBe(pencil());
+    await waitFor(() => expect(pencil()).toHaveFocus());
     // Escape leaves the field and nothing else.
     await user.click(pencil());
     await user.keyboard("{Escape}");
