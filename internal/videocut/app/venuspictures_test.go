@@ -3,6 +3,7 @@ package app_test
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"image/draw"
 	"image/jpeg"
 	"maps"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -845,5 +847,33 @@ func TestARoundStartedWithoutAConversationIsNamedOnce(t *testing.T) {
 	}
 	if err := name("conversation:3"); !errors.Is(err, domain.ErrRoundOver) {
 		t.Fatalf("named once over: %v", err)
+	}
+}
+
+// A full request of the most detailed sheets there can be is within what the
+// model takes: noise, which JPEG hardly makes smaller.
+func TestASheetStaysWithinItsBytes(t *testing.T) {
+	noise := image.NewRGBA(image.Rect(0, 0, 512, 288))
+	r := rand.New(rand.NewPCG(1, 2))
+	for i := range noise.Pix {
+		noise.Pix[i] = uint8(r.Uint32())
+	}
+	ids, cells := make([]string, domain.VenusSheetPictures), make([]image.Image, domain.VenusSheetPictures)
+	for i := range ids {
+		ids[i], cells[i] = fmt.Sprintf("1/%d", i+1), noise
+	}
+	sheet, err := app.DrawSheet(ids, cells)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sheet) > domain.VenusSheetBytes {
+		t.Errorf("a sheet of %d bytes", len(sheet))
+	}
+	if _, err := jpeg.Decode(bytes.NewReader(sheet)); err != nil {
+		t.Error(err)
+	}
+	const taken = 28_000_000 // bytes of a request the model took
+	if most := domain.VenusBatchPictures / domain.VenusSheetPictures * base64.StdEncoding.EncodedLen(domain.VenusSheetBytes); most > taken {
+		t.Errorf("a request of up to %d bytes", most)
 	}
 }

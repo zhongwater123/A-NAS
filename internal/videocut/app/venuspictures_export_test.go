@@ -17,6 +17,7 @@ import (
 var (
 	Blurred   = blurred
 	Sharpness = sharpness
+	DrawSheet = drawSheet
 )
 
 // TakePictures runs the venus-pictures step of owner's job jobID from what

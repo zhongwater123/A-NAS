@@ -20,8 +20,12 @@ const (
 	// VenusSheetPictures is how many pictures one sheet shows.
 	VenusSheetPictures = 9
 	// VenusBatchPictures is how many pictures one request to the model may
-	// hold: a hundred sheets.
-	VenusBatchPictures = 100 * VenusSheetPictures
+	// hold: fifty sheets. The model took a request of 28 MB and refused one
+	// of 35, and base64 makes a sheet a third larger, so that fifty of
+	// VenusSheetBytes are some 27 MB.
+	VenusBatchPictures = 50 * VenusSheetPictures
+	// VenusSheetBytes is the most a sheet's JPEG may have.
+	VenusSheetBytes = 400_000
 	// VenusGoodScore is the least score a picture stays with. It is not
 	// lowered when few pictures reach it.
 	VenusGoodScore = 6.0

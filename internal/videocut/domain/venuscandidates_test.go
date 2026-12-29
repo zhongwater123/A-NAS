@@ -85,3 +85,52 @@ func TestRefinementFavorsBridgeAndDownranksNeighbour(t *testing.T) {
 		t.Fatalf("context order %v", order)
 	}
 }
+
+// A film that plays every beat still offers what its videos have left, so
+// that a shot can be replaced or removed; without any left it offers none.
+func TestAFilmOfEveryBeatOffersWhatIsNotPlayed(t *testing.T) {
+	film := func(seconds ...float64) (domain.VenusTimeline, []domain.VenusShot) {
+		in := fillInput(t, seconds...) // 6 slots, 6 beats
+		shots, err := domain.VenusFill(pickRest(in))
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := domain.NewVenusCandidates(in, shots, nil)
+		lists := make([][]domain.VenusShot, len(shots))
+		for n := range shots {
+			lists[n] = c.For(n)
+		}
+		timeline := domain.VenusTimelineWith(in.Music, shots, lists)
+		timeline.KeepCentre(in)
+		return timeline, shots
+	}
+	timeline, shots := film(100, 100, 100)
+	for n, list := range timeline.Candidates {
+		if len(list) != 5 {
+			t.Fatalf("slot %d: %d candidates, want one of each other beat", n+1, len(list))
+		}
+		for i, c := range list {
+			if c.Beat == shots[n].Beat || c.Around == nil || *c.Around < c.From || *c.Around > c.To ||
+				slices.ContainsFunc(append(slices.Clone(shots), list[:i]...), func(s domain.VenusShot) bool { return overlap(c, s) }) {
+				t.Errorf("slot %d is offered %+v", n+1, c)
+			}
+		}
+		slot, first := n+1, list[0]
+		for _, edit := range []domain.VenusEdit{{Kind: domain.VenusRemove, Slot: slot}, {Kind: domain.VenusReplace, Slot: slot, Beat: first.Beat}} {
+			edited, err := timeline.Edit(edit, domain.VenusSources{})
+			if err != nil {
+				t.Fatalf("%s of slot %d: %v", edit.Kind, slot, err)
+			}
+			if got := edited.Timeline.Shots[n]; got.AssetID != first.AssetID || got.From != first.From || got.To != first.To {
+				t.Errorf("%s of slot %d plays %+v, want %+v", edit.Kind, slot, got, first)
+			}
+		}
+	}
+	// Three videos of 5.4 s, which the film's 16 s all but fill.
+	timeline, _ = film(5.4, 5.4, 5.4)
+	for n, list := range timeline.Candidates {
+		if len(list) != 0 {
+			t.Errorf("slot %d is offered %+v", n+1, list)
+		}
+	}
+}

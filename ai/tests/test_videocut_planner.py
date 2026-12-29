@@ -845,6 +845,17 @@ class PlannerTests(unittest.TestCase):
         self.assertEqual((self.ended, self.abandoned), ([], []))
         self.assertEqual(sum(self.counts().values()), 0)
 
+    def test_a_round_whose_start_videocut_failed_to_record_is_abandoned(self):
+        self.member("alice")
+        self.instance()
+        self.started_status = 500
+        with patch.object(planner, "RATE_WAIT", 0):
+            planner.Planner().cycle(self.now)
+        self.assertEqual(len(self.started), planner.NAME_TRIES)
+        self.assertEqual(self.hermes.calls("prompt.submit"), [])
+        self.assertEqual((self.ended, [a["failure"] for a in self.abandoned]), ([], ["unreachable"]))
+        self.assertEqual(sum(self.counts().values()), 0)
+
     def test_a_turn_that_fails_before_the_model_called_a_videocut_tool_is_given_back(self):
         self.member("alice")
         self.instance()

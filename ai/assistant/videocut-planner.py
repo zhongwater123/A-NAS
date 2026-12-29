@@ -145,10 +145,11 @@ NEXT, SHEET, ANSWER = "/v1/pictures/next", "/v1/pictures/sheet", "/v1/pictures/a
 STEPS = {"score": "打分", "dedup": "去重"}  # those this process asks the model for
 TRIES = 3  # answers to one step before the round is over
 AGAIN = "上一次的回答不合格（{}），请重新回答，只输出 JSON。"
-MOST_SHEET = 8 << 20  # bytes of one sheet; nine pictures are some 400 KB
+MOST_SHEET = 8 << 20  # bytes of one sheet; VideoCut keeps them within 400 KB
 # VideoCut answers five requests a second for one member, twenty at once (assistantRate): seconds to wait at a 429, and
 # how often before it counts as not answering.
 RATE_WAIT, RATE_TRIES = 1, 60
+NAME_TRIES = 3  # how often a round's conversation is reported to a VideoCut that answers 429 or 500
 # Seconds the model may say nothing: the gateway gives up on DeepSeek after 300.
 SILENCE = 330
 # What Hermes calls an attached picture in its home's images folder (stage_image_bytes in tui_gateway), and the file in
@@ -1076,6 +1077,16 @@ def not_handed(account, key, round_id, messages, result, reason):
     end(account, round_id, result, reason)
 
 
+async def name_round(account, round_id, conversation):
+    """VideoCut's status to the round being held as the conversation, asked again while VideoCut is busy or failing: what
+    failed was not recorded."""
+    for left in reversed(range(NAME_TRIES)):
+        status, _ = await asyncio.to_thread(videocut, account, f"/v1/rounds/{round_id}/started", {"runRef": conversation})
+        if left == 0 or not (status == 429 or status >= 500):
+            return status
+        await asyncio.sleep(RATE_WAIT)
+
+
 async def converse(account, key, claim, messages, title):
     """Hand the claimed round to the member's planning instance and see it to its end. Reports it either way."""
     round_id = claim["roundId"]
@@ -1120,7 +1131,11 @@ async def converse(account, key, claim, messages, title):
             raise Broken(f"session.create answered {json.dumps(created, ensure_ascii=False)[:200]}")
         await hermes.call("session.title", {"session_id": session, "title": title})
         await hermes.attach(session, account, messages.sheets)
-        status, _ = await asyncio.to_thread(videocut, account, f"/v1/rounds/{round_id}/started", {"runRef": stored})
+        status = await name_round(account, round_id, stored)
+        if status not in (204, 404, 409):
+            # The round stands, and is ended or abandoned at once: left started, it would hold its job for the twenty
+            # minutes VideoCut gives a silent model.
+            raise Unreachable(f"VideoCut answered {status} to the round's start")
         if status != 204:
             # Abandoned or over meanwhile: no model call without a recorded start.
             say(f"{account}: round {round_id} was not recorded as started ({status}); its prompt is not sent")

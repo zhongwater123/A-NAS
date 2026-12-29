@@ -77,6 +77,7 @@ class PictureRoundTests(unittest.TestCase):
         self.steps = {step: json.loads(json.dumps(NEXT[step])) for step in ("score", "dedup", "film")}
         self.over = {}  # what next answers instead of a step
         self.verdicts, self.refusals = [], []  # VideoCut's next verdicts on an answer; statuses before a sheet
+        self.named = []  # statuses before a round's conversation is recorded
         self.order = []
         base.PlannerTests.setUp(self)
         self.claim = {"roundId": base.ROUND, **IDS, "template": SAMPLE["template"], "project": "海边"}
@@ -114,6 +115,8 @@ class PictureRoundTests(unittest.TestCase):
             return 200, [], verdict
         if path.endswith("/started"):
             self.order.append(f"started {body['runRef']}")
+            if body["runRef"] and self.named:
+                return self.named.pop(0), [], None
         return base.PlannerTests.videocut(self, method, path, headers, body)
 
     def model(self, method, path, headers, body):
@@ -292,6 +295,23 @@ class PictureRoundTests(unittest.TestCase):
         self.assertEqual([e["result"] for e in self.ended], ["error"])
         self.assertEqual(self.abandoned, [])
         self.assertEqual(list(self.counts().values()), [1], "the pictures were picked")
+
+    def test_a_conversation_videocut_failed_to_record_is_reported_again(self):
+        self.named = [500, 429]
+        self.cycle()
+        self.assertEqual([body["runRef"] != "" for body in self.asked(f"/v1/rounds/{base.ROUND}/started")], [False, True, True, True])
+        self.assertEqual([e["result"] for e in self.ended], ["complete"])
+
+    def test_a_started_round_whose_conversation_is_not_recorded_is_ended(self):
+        for status in (500, 429):
+            with self.subTest(status=status):
+                self.kept, self.named = set(), [status] * planner.NAME_TRIES
+                self.ended.clear()
+                self.cycle()
+                self.assertEqual(self.ended, [{"result": "interrupted",
+                                               "outcome": f"Unreachable: VideoCut answered {status} to the round's start"}])
+                self.assertEqual(self.hermes.calls("prompt.submit"), [])
+        self.assertEqual(self.abandoned, [])
 
     def test_a_round_no_longer_wanted_opens_no_conversation(self):
         for step, (over, said) in ((s, o) for s in ("score", "film") for o in zip(NEXT["over"], ("done", "任务已取消", "这一轮已结束"), strict=True)):

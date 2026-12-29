@@ -316,11 +316,14 @@ func TestAnyPickedFilmPlaysTheMomentsSeen(t *testing.T) {
 		}
 		for n, list := range film.Candidates {
 			others := false
+			// Beats the film plays are offered only as footage it does not,
+			// where no other picture can be (unplayed).
+			spare := slices.ContainsFunc(list, func(c domain.VenusShot) bool { return slices.Contains(played, c.Beat) })
 			for _, c := range list {
 				offered++
 				playsMoment(t, seed, c)
 				good := slices.Contains(in.Good, c.Beat)
-				if c.Around == nil || slices.Contains(played, c.Beat) || good && others ||
+				if c.Around == nil || !spare && good && others || c.Beat == film.Shots[n].Beat ||
 					slices.ContainsFunc(film.Shots, func(s domain.VenusShot) bool { return overlap(c, s) }) {
 					t.Fatalf("film %d: slot %d is offered %+v", seed, n+1, c)
 				}

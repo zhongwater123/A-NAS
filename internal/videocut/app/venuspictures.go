@@ -66,7 +66,10 @@ const (
 	cellHeight   = 288
 	cellStrip    = 32
 	sheetColumns = 3
-	sheetQuality = 78
+	// sheetQuality is a sheet's JPEG quality, lowered by steps of
+	// sheetQualityStep where the sheet is over domain.VenusSheetBytes.
+	sheetQuality     = 78
+	sheetQualityStep = 10
 	// frameEdge is the frames' longer side: what blurs shows at this size
 	// (blurred), and a cell shows it smaller.
 	frameEdge = 960
@@ -239,7 +242,7 @@ func (s *Store) venusPictureWork(ctx context.Context, owner string, call roundCa
 }
 
 // pictureStep is the next request to model about the project's pictures, or,
-// once it answered them all, what it picked. Up to a hundred sheets are
+// once it answered them all, what it picked. Up to fifty sheets are
 // scored at a time. The pictures that stayed are then compared at once: after
 // a single request the model is shown the same sheets, so that this goes on
 // from it; after several, only those that stayed. A video gone while jobID is
@@ -952,7 +955,7 @@ func decodeCell(frame []byte) (image.Image, error) {
 var sheetFont = sync.OnceValues(func() (*opentype.Font, error) { return opentype.Parse(gobold.TTF) })
 
 // drawSheet draws the pictures three a row from the left, each number above
-// its picture.
+// its picture, in at most domain.VenusSheetBytes.
 func drawSheet(ids []string, cells []image.Image) ([]byte, error) {
 	parsed, err := sheetFont()
 	if err != nil {
@@ -982,10 +985,15 @@ func drawSheet(ids []string, cells []image.Image) ([]byte, error) {
 		}
 	}
 	var out bytes.Buffer
-	if err := jpeg.Encode(&out, sheet, &jpeg.Options{Quality: sheetQuality}); err != nil {
-		return nil, err
+	for quality := sheetQuality; ; quality -= sheetQualityStep {
+		out.Reset()
+		if err := jpeg.Encode(&out, sheet, &jpeg.Options{Quality: quality}); err != nil {
+			return nil, err
+		}
+		if out.Len() <= domain.VenusSheetBytes || quality <= sheetQualityStep {
+			return out.Bytes(), nil
+		}
 	}
-	return out.Bytes(), nil
 }
 
 // fitted is the largest rectangle of picture's shape within cell, centred.

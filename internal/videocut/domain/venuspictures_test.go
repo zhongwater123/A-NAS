@@ -45,12 +45,12 @@ func numbered(n int) []VenusPicture {
 	return pictures
 }
 
-func TestPicturesAreScoredByTheHundredSheets(t *testing.T) {
-	for n, want := range map[int][]int{0: nil, 1: {1}, 900: {900}, 901: {900, 1}, 1900: {900, 900, 100}} {
+func TestPicturesAreScoredByTheFiftySheets(t *testing.T) {
+	for n, want := range map[int][]int{0: nil, 1: {1}, 450: {450}, 451: {450, 1}, 950: {450, 450, 50}} {
 		var got []int
 		for _, batch := range VenusPictureBatches(numbered(n)) {
 			got = append(got, len(batch))
-			if sheets := VenusPictureSheets(batch); len(sheets) > 100 || len(sheets) != (len(batch)+8)/9 {
+			if sheets := VenusPictureSheets(batch); len(sheets) > 50 || len(sheets) != (len(batch)+8)/9 {
 				t.Errorf("%d pictures on %d sheets", len(batch), len(sheets))
 			}
 		}
@@ -138,9 +138,9 @@ func idsOf(pictures []VenusPicture) []string {
 	return ids
 }
 
-// Past one request's worth, the best 900 are compared, in shooting order.
+// Past one request's worth, the best 450 are compared, in shooting order.
 func TestAtMostOneRequestOfPicturesIsCompared(t *testing.T) {
-	pictures := numbered(1000)
+	pictures := numbered(550)
 	scores := map[string]float64{}
 	for i, picture := range pictures {
 		scores[picture.ID] = 6
@@ -149,10 +149,10 @@ func TestAtMostOneRequestOfPicturesIsCompared(t *testing.T) {
 		}
 	}
 	kept := VenusKept(pictures, scores)
-	if len(kept) != 900 || kept[0].ID != "1/1" || kept[99].ID != "100/1" || kept[100].ID != "201/1" || kept[899].ID != "1000/1" {
+	if len(kept) != 450 || kept[0].ID != "1/1" || kept[99].ID != "100/1" || kept[100].ID != "201/1" || kept[449].ID != "550/1" {
 		t.Fatalf("kept %d from %s", len(kept), kept[0].ID)
 	}
-	if picked := VenusPickedOf(pictures, scores, kept, nil); len(picked.Good) != 900 || len(picked.Rest) != 0 {
+	if picked := VenusPickedOf(pictures, scores, kept, nil); len(picked.Good) != 450 || len(picked.Rest) != 0 {
 		t.Fatalf("good %d, rest %d", len(picked.Good), len(picked.Rest))
 	}
 }

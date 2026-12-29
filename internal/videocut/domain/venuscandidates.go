@@ -74,7 +74,9 @@ func NewVenusCandidates(in VenusFillInput, shots []VenusShot, means map[string][
 // pictures, those most like it first, then the nearest in shooting order.
 // The page shows six, so the others show only where fewer than six good ones
 // are left. Within each, those of another orientation go last. A picture
-// whose moment cannot be played clear of the film's shots is not offered.
+// whose moment cannot be played clear of the film's shots is not offered. Where
+// that leaves none, as when the film plays every beat, footage nobody plays
+// is offered instead (unplayed), so that the shot can be replaced or removed.
 func (c *VenusCandidates) For(n int) []VenusShot {
 	if n < 0 || n >= len(c.shots) {
 		return []VenusShot{}
@@ -113,6 +115,41 @@ func (c *VenusCandidates) For(n int) []VenusShot {
 		if candidate, ok := seenWindow(c.in.shot(shot.Part-1, n, clip), c.shots); ok {
 			out = append(out, candidate)
 		}
+	}
+	if len(out) == 0 {
+		return c.unplayed(n, others)
+	}
+	return out
+}
+
+// unplayed are windows of slot n from anywhere in the videos of beats, that
+// neither the film nor another of them plays: at most VenusMaxCandidates, one
+// a beat, each the nearest to its beat's moment. Each is taken around its own
+// middle, as a window the member chose. The slot's own beat gives none, for
+// removing the shot blocks it.
+func (c *VenusCandidates) unplayed(n int, beats []string) []VenusShot {
+	shot := c.shots[n]
+	seen := map[string]bool{shot.Beat: true}
+	var clips []venusClip
+	for _, beat := range beats {
+		if !seen[beat] {
+			seen[beat] = true
+			clips = append(clips, c.byBeat[beat])
+		}
+	}
+	out := []VenusShot{}
+	occupied := slices.Clone(c.shots)
+	for _, clip := range c.in.fittedLast(clips) {
+		if len(out) == VenusMaxCandidates {
+			break
+		}
+		window, ok := freeWindow(c.in.shot(shot.Part-1, n, clip), 0, c.in.Videos[clip.video].Duration, occupied)
+		if !ok {
+			continue
+		}
+		window.Around = new(venusRound3((window.From + window.To) / 2))
+		out = append(out, window)
+		occupied = append(occupied, window)
 	}
 	return out
 }
