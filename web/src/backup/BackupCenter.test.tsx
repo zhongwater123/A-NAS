@@ -596,12 +596,6 @@ describe("BackupCenter", () => {
     await user.click(dialog.getByRole("button", { name: "创建快照" }));
     await waitFor(() => expect(writes).toHaveLength(2));
     expect(await dialog.findByText("没有收到 NAS 的答复，请核对列表")).toBeVisible();
-    await user.click(dialog.getByRole("button", { name: "取消" }));
-    dialog = await open("共享空间");
-    expect(dialog.getByRole("textbox", { name: "快照名称" })).toHaveValue("手动快照 2026-10-12 12:02");
-    await user.click(dialog.getByRole("button", { name: "取消" }));
-    dialog = await open("个人空间");
-    expect(dialog.getByRole("textbox", { name: "快照名称" })).toHaveValue(name);
     await user.click(dialog.getByRole("button", { name: "创建快照" }));
     expect(await screen.findByText(`快照“${name}”已在列表中，没有重复创建`)).toBeVisible();
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -609,6 +603,36 @@ describe("BackupCenter", () => {
 
     dialog = await open("个人空间");
     expect(dialog.getByRole("textbox", { name: "快照名称" })).toHaveValue("手动快照 2026-10-12 12:02");
+    // The list was read after this failure: a dialog opened later is for another snapshot.
+    await user.click(dialog.getByRole("button", { name: "创建快照" }));
+    expect(await dialog.findByText("没有收到 NAS 的答复，请核对列表")).toBeVisible();
+    await user.click(dialog.getByRole("button", { name: "取消" }));
+    vi.setSystemTime(new Date(2026, 9, 13, 15, 0));
+    dialog = await open("个人空间");
+    expect(dialog.getByRole("textbox", { name: "快照名称" })).toHaveValue("手动快照 2026-10-13 15:00");
+  });
+
+  it("does not take an older snapshot of the same name for the one that got no answer", async () => {
+    let writes = 0;
+    serve({ snapshots: [{ ...manual, name: "交付前" }] });
+    server.use(
+      http.post("/api/v1/spaces/{spaceId}/snapshots", () =>
+        ++writes === 1 ? HttpResponse.error() : HttpResponse.json(apiError("name_conflict"), { status: 409 }),
+      ),
+    );
+    const user = userEvent.setup();
+    render(<BackupCenter userId={owner} isAdmin />);
+    const card = await screen.findByRole("region", { name: "个人空间" });
+    await user.click(within(card).getByRole("button", { name: "立即创建快照" }));
+    const dialog = within(screen.getByRole("dialog", { name: "创建快照" }));
+    const field = dialog.getByRole("textbox", { name: "快照名称" });
+    await user.clear(field);
+    await user.type(field, "交付前");
+    await user.click(dialog.getByRole("button", { name: "创建快照" }));
+    expect(await dialog.findByText("没有收到 NAS 的答复，请核对列表")).toBeVisible();
+    await user.click(dialog.getByRole("button", { name: "创建快照" }));
+    expect(await dialog.findByText(/这个空间已有同名快照/)).toBeVisible();
+    expect(writes).toBe(2);
   });
 
   it("offers to read the list in the dialog when it did not come after no answer", async () => {
@@ -621,21 +645,30 @@ describe("BackupCenter", () => {
         return HttpResponse.error();
       }),
       http.get("/api/v1/spaces/{spaceId}/snapshots", ({ params }) =>
-        writes && params.spaceId === personal.id && ++reads === 1 ? HttpResponse.error() : undefined,
+        writes && params.spaceId === personal.id && ++reads <= 2 ? HttpResponse.error() : undefined,
       ),
     );
     const user = userEvent.setup();
     render(<BackupCenter userId={owner} isAdmin />);
     const card = await screen.findByRole("region", { name: "个人空间" });
-    await user.click(within(card).getByRole("button", { name: "立即创建快照" }));
-    const dialog = within(screen.getByRole("dialog", { name: "创建快照" }));
+    const open = async () => {
+      await user.click(within(card).getByRole("button", { name: "立即创建快照" }));
+      return within(screen.getByRole("dialog", { name: "创建快照" }));
+    };
+    let dialog = await open();
+    await user.click(dialog.getByRole("button", { name: "创建快照" }));
+    expect(await dialog.findByText("没有收到 NAS 的答复，列表也没有更新")).toBeVisible();
+    await user.click(dialog.getByRole("button", { name: "取消" }));
+    vi.setSystemTime(new Date(2026, 9, 12, 12, 2));
+    dialog = await open();
+    expect(dialog.getByRole("textbox", { name: "快照名称" })).toHaveValue("手动快照 2026-10-12 12:00");
     await user.click(dialog.getByRole("button", { name: "创建快照" }));
     expect(await dialog.findByText("没有收到 NAS 的答复，列表也没有更新")).toBeVisible();
     expect(dialog.getByRole("button", { name: "创建快照" })).toBeEnabled();
     await user.click(dialog.getByRole("button", { name: "重新读取" }));
     expect(await dialog.findByText("没有收到 NAS 的答复，请核对列表")).toBeVisible();
     expect(dialog.queryByRole("button", { name: "重新读取" })).toBeNull();
-    expect([writes, reads]).toEqual([1, 2]);
+    expect([writes, reads]).toEqual([2, 3]);
   });
 
   it.each(["wrong-space", "wrong-name", "empty-id", "malformed-date", "malformed-size", "unexpected-status"] as const)(

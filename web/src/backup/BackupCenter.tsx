@@ -788,12 +788,12 @@ function CreateSnapshotDialog({
 }: {
   space: Space;
   unanswered?: string;
-  onUnanswered: (name: string) => void;
+  onUnanswered: (name?: string) => void;
   onClose: () => void;
   // Without an id, the snapshot of that name was already there.
   onCreated: (name: string, id?: string) => void;
 }) {
-  const { explainFailure } = useBackup();
+  const { detailData, explainFailure } = useBackup();
   // A name left as offered names the snapshot after the minute it is first
   // sent. It then stays: under a new name, a second try would make a second
   // snapshot when the first had only lost its answer.
@@ -810,10 +810,19 @@ function CreateSnapshotDialog({
     setBusy(false);
   };
 
+  // Once the list was read again the member can see what became of the first
+  // try: a dialog opened later is for another snapshot.
+  const close = () => {
+    if (failure && !failure.stale) onUnanswered();
+    onClose();
+  };
+
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (busy || !name.trim()) return;
     const chosen = !sent && name === offered ? defaultSnapshotName() : name.trim();
+    // A snapshot listed before the first try is not the one asked for.
+    const listed = detailData[space.id]?.snapshots?.some((snapshot) => snapshot.name === chosen);
     setSent(true);
     setName(chosen);
     setFailure(undefined);
@@ -825,7 +834,7 @@ function CreateSnapshotDialog({
         onCreated(chosen);
         return;
       }
-      if (!refusalReason(error, "backup")) onUnanswered(chosen);
+      if (!listed && !refusalReason(error, "backup")) onUnanswered(chosen);
       await explain(error);
     }
   };
@@ -835,10 +844,10 @@ function CreateSnapshotDialog({
       title="创建快照"
       icon={<Camera />}
       busy={busy}
-      onClose={onClose}
+      onClose={close}
       footer={
         <>
-          <button type="button" className={workspaceStyles.bkSecondary} disabled={busy} onClick={onClose}>
+          <button type="button" className={workspaceStyles.bkSecondary} disabled={busy} onClick={close}>
             取消
           </button>
           <button
