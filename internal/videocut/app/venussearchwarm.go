@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/photosapi"
@@ -66,7 +67,7 @@ type searchWarmth struct {
 	preparing bool
 	// libraryAsked is whether the photo library's side, which frees memory
 	// for the search and takes most of it, has had its turn.
-	libraryAsked bool
+	libraryAsked atomic.Bool
 }
 
 type warmFilm struct{ owner, id string }
@@ -79,7 +80,7 @@ func (w *searchWarmth) hold(grantID string) (start bool) {
 	w.grantID, w.until = grantID, time.Now().Add(searchWarmFor)
 	start, w.running = !w.running, true
 	if start {
-		w.libraryAsked = false
+		w.libraryAsked.Store(false)
 	}
 	return start
 }
@@ -177,14 +178,11 @@ func (s *Store) warmSearch(ctx context.Context) {
 		both.Go(func() {
 			s.warmSide(ctx, &worker, func(ctx context.Context) error { return s.prepareRetrieval(ctx, nil) })
 		})
+		both.Wait()
 		select {
 		case <-ctx.Done():
-		case <-turn.C:
-		}
-		// Both have ended by now (searchWarmTimeout).
-		both.Wait()
-		if ctx.Err() != nil {
 			return
+		case <-turn.C:
 		}
 	}
 }
@@ -218,18 +216,12 @@ func (s *Store) warmSide(ctx context.Context, side *warmSide, prepare func(conte
 
 // prepareLibrary starts the photo library's side and waits until it runs.
 func (s *Store) prepareLibrary(ctx context.Context, grantID string) error {
-	defer s.warmth.libraryDone()
+	defer s.warmth.libraryAsked.Store(true)
 	grants, ok := s.grants.(searchPreparer)
 	if !ok {
 		return nil
 	}
 	return grants.PrepareSearch(ctx, grantID)
-}
-
-func (w *searchWarmth) libraryDone() {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.libraryAsked = true
 }
 
 var errNoRetrievalRoom = errors.New("too little memory to load the search's text model ahead")
@@ -265,9 +257,7 @@ func (s *Store) retrievalRoom() bool {
 		return true
 	}
 	need := uint64(photosapi.SearchMemoryFloor + retrievalMemory)
-	s.warmth.mu.Lock()
-	defer s.warmth.mu.Unlock()
-	if !s.warmth.libraryAsked {
+	if !s.warmth.libraryAsked.Load() {
 		need += photosapi.SearchMemory
 	}
 	return free >= need
@@ -307,35 +297,18 @@ func (s *Store) prepareFilm(ctx context.Context, film warmFilm) error {
 	if err != nil || generated == nil || project.row.GrantID == "" {
 		return err
 	}
-	ids := make([]string, len(generated.videos))
-	for i, v := range generated.videos {
-		ids[i] = v.AssetID
-	}
-	assets, err := s.lookupAssets(ctx, project.row.GrantID, ids)
+	shown, err := s.searchableVideos(ctx, project.row.GrantID, generated.videos)
 	if err != nil {
 		return err
 	}
-	// As in a search, only words of videos still there, and the same, are
-	// given to the Worker.
-	objects := map[string]string{}
-	described := map[string]bool{}
-	for _, a := range assets {
-		if searchableAsset(a) {
-			objects[a.AssetID], described[a.AssetID] = a.ObjectID, allDone(a.Descriptions)
-		}
-	}
-	shown := map[string]bool{}
-	for _, v := range generated.videos {
-		object, ok := objects[v.AssetID]
-		shown[v.AssetID] = ok && (v.ObjectID == "" || v.ObjectID == object)
-	}
 	cards := s.describedCards(ctx, project.row.GrantID, generated.in, generated.videos, func(v videoHead) bool {
-		return shown[v.AssetID] && described[v.AssetID]
+		a, ok := shown[v.AssetID]
+		return ok && allDone(a.Descriptions)
 	})
 	var documents []videocutcompute.SearchDocument
 	for _, id := range generated.in.Catalog {
 		card, ok := cards[id]
-		if !ok || !shown[card.Video] || len(card.Answer) == 0 {
+		if _, there := shown[card.Video]; !ok || !there || len(card.Answer) == 0 {
 			continue
 		}
 		about := s.searchWords(ctx, card)

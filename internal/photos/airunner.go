@@ -627,14 +627,20 @@ func (r *aiRunner) releaseModels(ctx context.Context, detector Detector, reason 
 	if detector == nil || (reason != "" && reason != "foreground" && !all) {
 		return
 	}
-	r.mu.Lock()
-	loaded := r.detectorLoaded || r.readerLoaded
-	r.detectorLoaded, r.readerLoaded = false, false
-	r.mu.Unlock()
-	if loaded {
+	if detecting, reading := r.takeLoaded(); detecting || reading {
 		// A Worker that has gone has released everything already.
 		_ = detector.Release(ctx, all)
 	}
+}
+
+// takeLoaded is which background models the Worker may hold, recorded as
+// released from now on.
+func (r *aiRunner) takeLoaded() (detecting, reading bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	detecting, reading = r.detectorLoaded, r.readerLoaded
+	r.detectorLoaded, r.readerLoaded = false, false
+	return detecting, reading
 }
 
 // yieldModels releases the models background work loaded and keeps the text
@@ -642,10 +648,7 @@ func (r *aiRunner) releaseModels(ctx context.Context, detector Detector, reason 
 // Worker that did not get to it in time may still hold them, so they stay
 // recorded.
 func (r *aiRunner) yieldModels(ctx context.Context, detector Detector) (released bool, err error) {
-	r.mu.Lock()
-	detecting, reading := r.detectorLoaded, r.readerLoaded
-	r.detectorLoaded, r.readerLoaded = false, false
-	r.mu.Unlock()
+	detecting, reading := r.takeLoaded()
 	if !detecting && !reading {
 		return false, nil
 	}
@@ -687,9 +690,7 @@ func (r *aiRunner) endWorker(ctx context.Context, detector Detector) {
 	if detector == nil {
 		return
 	}
-	r.mu.Lock()
-	r.detectorLoaded, r.readerLoaded = false, false
-	r.mu.Unlock()
+	r.takeLoaded()
 	_ = detector.Release(ctx, true)
 }
 
