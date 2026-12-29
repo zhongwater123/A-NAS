@@ -699,9 +699,9 @@ describe("the tags above the candidates", () => {
     expect(screen.getByText(t.ofTag("人物"))).toBeVisible();
     expect(await offered()).toEqual([15, 16, 17, 18, 19, 1, 2, 3]);
     // The film uses the last three of them.
-    expect(screen.getAllByText(t.used)).toHaveLength(3);
+    expect(screen.getAllByText(m.footageUsed)).toHaveLength(3);
     expect(button(t.option(5))).not.toHaveAccessibleDescription();
-    expect(button(t.option(6))).toHaveAttribute("aria-description", t.used);
+    expect(button(t.option(6))).toHaveAttribute("aria-description", m.footageUsed);
     // Not the shot's own video, which has the tag too.
     await userEvent.click(tag("美食"));
     on("美食");

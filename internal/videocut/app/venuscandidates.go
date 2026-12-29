@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"maps"
 
 	"github.com/zhongwater123/A-NAS/internal/videocut/domain"
 )
@@ -16,20 +15,15 @@ import (
 // venusMeans reads each video's window vectors, once, and keeps each beat's
 // mean. A video gone from the library, or analysed again since the job
 // read it, is left out; the library not answering leaves the rest out.
-func (s *Store) venusMeans(ctx context.Context, run *jobRun, in domain.VenusFillInput, into map[string][]float32) error {
-	videos := make([]videoHead, len(run.analysis.Videos))
-	for i, video := range run.analysis.Videos {
-		videos[i] = video.videoHead
-	}
-	means, err := s.venusBeatMeans(ctx, run.id, run.grantID, in, videos)
+func (s *Store) venusMeans(ctx context.Context, run *jobRun, in domain.VenusFillInput) (map[string][]float32, error) {
+	means, err := s.venusBeatMeans(ctx, run.id, run.grantID, in, run.analysis.heads())
 	if ctx.Err() != nil {
-		return ctx.Err()
+		return nil, ctx.Err()
 	}
 	if err != nil {
 		s.logger.WarnContext(ctx, "a Venus film's candidates go without window vectors", "job", run.id, "project", run.venusProjectID, "error", err)
 	}
-	maps.Copy(into, means)
-	return nil
+	return means, nil
 }
 
 // venusVideoMeans reads one authorized asset once and only uses its vectors

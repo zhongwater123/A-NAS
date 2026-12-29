@@ -656,6 +656,15 @@ type analysisResult struct {
 	Videos []analysedVideo `json:"videos"`
 }
 
+// heads are the videos without their cards.
+func (r analysisResult) heads() []videoHead {
+	heads := make([]videoHead, len(r.Videos))
+	for i, video := range r.Videos {
+		heads[i] = video.videoHead
+	}
+	return heads
+}
+
 // allDone reports whether every stage of a video's analysis is done: the
 // one rule for the lookup's states and for the analysis read after it.
 func allDone(states ...photos.AnalysisState) bool {

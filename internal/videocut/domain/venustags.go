@@ -4,7 +4,7 @@ import (
 	"cmp"
 	_ "embed"
 	"encoding/json"
-	"math"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -48,9 +48,6 @@ const (
 	VenusFreshVideos = 3
 	// VenusFirstTags is how many tags show beside 精选 before 更多.
 	VenusFirstTags = 4
-	// VenusProjectVideos is how many videos a project holds, and so the most
-	// a tag offers, one picture of each.
-	VenusProjectVideos = 200
 )
 
 var (
@@ -118,8 +115,7 @@ func VenusTagHits(input VenusSearchInput, found map[string][]VenusWindowHit) map
 	of := map[string][]SearchBeat{}
 	for phrase, windows := range found {
 		of[phrase] = slices.DeleteFunc(SearchFootage(input, windows), func(b SearchBeat) bool {
-			b.Undescribed = true // its words are not looked at
-			return b.Visual == nil || !b.KeepSegment()
+			return b.Visual == nil || !KeepByPicture(*b.Visual)
 		})
 	}
 	hits := map[string][]VenusTagHit{}
@@ -135,14 +131,9 @@ func VenusTagHits(input VenusSearchInput, found map[string][]VenusWindowHit) map
 		if len(best) == 0 {
 			continue
 		}
-		list := make([]VenusTagHit, 0, len(best))
-		for _, hit := range best {
-			list = append(list, hit)
-		}
-		slices.SortFunc(list, func(a, b VenusTagHit) int {
+		hits[tag.Name] = slices.SortedFunc(maps.Values(best), func(a, b VenusTagHit) int {
 			return cmp.Or(cmp.Compare(b.Score, a.Score), cmp.Compare(a.Beat, b.Beat))
 		})
-		hits[tag.Name] = list
 	}
 	return hits
 }
@@ -174,8 +165,8 @@ type venusOffer struct {
 	at      *float64
 }
 
-// compareVenusOffers is the order the offers show in; equal ones are left as
-// they were shot.
+// compareVenusOffers is the order the offers show in; equal ones as they were
+// shot.
 func compareVenusOffers(a, b venusOffer) int {
 	last := func(x, y bool) int {
 		switch {
@@ -186,15 +177,14 @@ func compareVenusOffers(a, b venusOffer) int {
 		}
 		return -1
 	}
-	return cmp.Or(a.group-b.group, last(a.used, b.used), last(a.fitted, b.fitted), cmp.Compare(b.score, a.score), cmp.Compare(b.like, a.like))
+	return cmp.Or(a.group-b.group, last(a.used, b.used), last(a.fitted, b.fitted), cmp.Compare(b.score, a.score), cmp.Compare(b.like, a.like),
+		a.clip.order-b.clip.order)
 }
 
 // onePerVideo is offers in order, one of each video: its first, a beat the
 // film plays only where the video has no other.
 func onePerVideo(offers []venusOffer) []venusOffer {
-	slices.SortStableFunc(offers, func(a, b venusOffer) int {
-		return cmp.Or(compareVenusOffers(a, b), a.clip.order-b.clip.order)
-	})
+	slices.SortFunc(offers, compareVenusOffers)
 	at := map[string]int{}
 	var out []venusOffer
 	for _, offer := range offers {
@@ -207,9 +197,7 @@ func onePerVideo(offers []venusOffer) []venusOffer {
 			out[i] = offer
 		}
 	}
-	slices.SortStableFunc(out, func(a, b venusOffer) int {
-		return cmp.Or(compareVenusOffers(a, b), a.clip.order-b.clip.order)
-	})
+	slices.SortFunc(out, compareVenusOffers)
 	return out
 }
 
@@ -364,8 +352,8 @@ func (f *VenusFootage) Tagged(slot int, tag string, hits map[string][]VenusTagHi
 // videos it does not use, those of its orientation, and the most alike.
 // False when how alike they are is not known.
 func (f *VenusFootage) Alike(slot int) ([]VenusCandidate, bool) {
-	base := f.Means[f.beatPlayed(slot)]
-	if _, ok := likeness(base, base); !ok {
+	base := unitOf(f.Means[f.beatPlayed(slot)])
+	if base == nil {
 		return nil, false
 	}
 	good := f.Film.goodFirst()
@@ -376,9 +364,9 @@ func (f *VenusFootage) Alike(slot int) ([]VenusCandidate, bool) {
 				offer.group++
 			}
 		}
-		like, ok := likeness(base, f.Means[beat])
-		if offer.like = like; !ok {
-			offer.like = -2 // after every one that can be compared
+		offer.like = -2 // after every one that can be compared
+		if mean := unitOf(f.Means[beat]); len(mean) == len(base) {
+			offer.like = dot(base, mean)
 		}
 		return true
 	}))
@@ -406,20 +394,6 @@ func (f *VenusFootage) beatPlayed(slot int) string {
 	return shot.Beat
 }
 
-// likeness is the cosine of two vectors; false when they have none.
-func likeness(a, b []float32) (float64, bool) {
-	if len(a) == 0 || len(a) != len(b) {
-		return 0, false
-	}
-	var ab, aa, bb float64
-	for i := range a {
-		x, y := float64(a[i]), float64(b[i])
-		ab, aa, bb = ab+x*y, aa+x*x, bb+y*y
-	}
-	cos := ab / math.Sqrt(aa*bb)
-	return cos, !math.IsNaN(cos) && !math.IsInf(cos, 0)
-}
-
 // candidates are offers as slot would play them: around the frame a tag was
 // found at, else as an edit takes the beat, clear of the film's other shots
 // where it can be.
@@ -429,23 +403,20 @@ func (f *VenusFootage) candidates(slot int, offers []venusOffer) []VenusCandidat
 		return items
 	}
 	shot, sources := f.Film.Shots[slot-1], SourcesOf(f.In)
+	search := VenusSearchInput{In: f.In, Length: shot.End - shot.Start}
 	for _, offer := range offers {
-		video := f.In.Videos[offer.clip.video]
-		item := VenusCandidate{Beat: offer.clip.beat, AssetID: offer.clip.video, Fitted: offer.fitted, TakenAt: video.TakenAt}
+		beat, video := offer.clip.beat, offer.clip.video
 		if offer.at != nil {
-			at := venusRound3(min(max(*offer.at, 0), video.Duration))
-			item.At = &at
-			item.From, item.To, _ = venusTake(video.Duration, at, shot.End-shot.Start)
-		} else {
-			source, ok := sources.Beat(offer.clip.beat)
-			if !ok {
-				continue
-			}
-			taken := f.Film.clearOfOthers(slot-1, f.Film.fromSource(shot, f.Film.centred(source)))
-			item.From, item.To = taken.From, taken.To
+			items = append(items, search.searchCandidate(SearchBeat{Beat: beat, Video: video, At: *offer.at}))
+			continue
 		}
-		item.Duration = venusRound3(item.To - item.From)
-		items = append(items, item)
+		source, ok := sources.Beat(beat)
+		if !ok {
+			continue
+		}
+		taken := f.Film.clearOfOthers(slot-1, f.Film.fromSource(shot, f.Film.centred(source)))
+		items = append(items, VenusCandidate{Beat: beat, AssetID: video, From: taken.From, To: taken.To,
+			Duration: venusRound3(taken.To - taken.From), Fitted: offer.fitted, TakenAt: f.In.Videos[video].TakenAt})
 	}
 	return items
 }

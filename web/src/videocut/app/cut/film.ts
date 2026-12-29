@@ -1,7 +1,7 @@
 // The made film as the film page reads it (model/timeline.ts,
 // model/prepare.ts): the timeline, the song's parts and slots, a slot's
 // candidates and the project's imported videos.
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 
 import { songQuery } from "../../model/prepare";
 import { candidatesQuery, importedQuery, tagsQuery, timelineQuery } from "../../model/timeline";
@@ -18,10 +18,13 @@ export const useCandidates = (workId: string, slot: number | null, distinctAsset
   useQuery({ ...candidatesQuery(workId, slot ?? 0, distinctAssets, tag), enabled: slot !== null });
 
 /** The tags above the candidates, the same for as long as the page is open. */
-export function useTags(workId: string) {
-  const opening = useCut((state) => state.opening);
-  return useQuery(tagsQuery(useQueryClient(), workId, opening));
-}
+export const useTags = (workId: string) =>
+  useQuery(
+    tagsQuery(
+      workId,
+      useCut((state) => state.opening),
+    ),
+  );
 
 /**
  * 添加素材 · 已导入素材 (M7-4): the project's uploaded and analysed videos,

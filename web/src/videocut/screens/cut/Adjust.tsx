@@ -68,14 +68,18 @@ export function Adjust({
   };
   // The candidates' pictures that came: a shot turned back to shows them at once.
   const [pictures] = useState(() => new Set<string>());
-  const [slot, setSlot] = useState(shot.slot);
-  if (slot !== shot.slot) {
-    setSlot(shot.slot);
+  // Shows a tag's pictures, or the shot's own candidates, in the place of a search.
+  const show = (name?: string) => {
     setTyped("");
     setQuery("");
     setComposing(false);
     setApplied("");
-    setTag(undefined);
+    setTag(name);
+  };
+  const [slot, setSlot] = useState(shot.slot);
+  if (slot !== shot.slot) {
+    setSlot(shot.slot);
+    show();
   }
   const memory = useRef(new Map<string, number>());
   const recommendation = useCandidates(workId, typed.trim() ? null : shot.slot, true, tag);
@@ -113,11 +117,7 @@ export function Adjust({
     field.current?.focus();
   };
   const pick = (name: string) => {
-    setTyped("");
-    setQuery("");
-    setComposing(false);
-    setApplied("");
-    setTag(name === named ? undefined : name);
+    show(name === named ? undefined : name);
     // Scrolled on, the other list starts at its top, right under the tags.
     if (body.current && choosing.current && results.current)
       body.current.scrollTop = Math.min(
@@ -499,7 +499,7 @@ function Choices({
                 disabled={!available(c)}
                 aria-label={t.option(i + 1)}
                 aria-pressed={c.assetId === selected}
-                aria-description={used(c) ? t.used : undefined}
+                aria-description={used(c) ? m.footageUsed : undefined}
                 onPointerDown={(event) => drag.begin(event, { replace: (target) => void replace(c, target) })}
                 onClick={(event) => {
                   if (!drag.ignoreClick(event)) choose(c);
@@ -519,7 +519,7 @@ function Choices({
                     setStatus((prev) => ({ ...prev, [c.assetId]: "failed" }));
                   }}
                 />
-                {used(c) && <small aria-hidden="true">{t.used}</small>}
+                {used(c) && <small aria-hidden="true">{m.footageUsed}</small>}
                 {selected === c.assetId && <Check />}
               </ActionButton>
             )}

@@ -175,11 +175,7 @@ func (s *Store) venusPicturesWanted(ctx context.Context, run *jobRun) ([]domain.
 // from, and what filling reads of the run.
 func venusPicturesOf(run *jobRun) (domain.VenusFillInput, []domain.VenusPicture) {
 	in := venusMaterial(run)
-	videos := make([]videoHead, len(run.analysis.Videos))
-	for i, video := range run.analysis.Videos {
-		videos[i] = video.videoHead
-	}
-	return in, picturesOf(in, videos)
+	return in, picturesOf(in, run.analysis.heads())
 }
 
 func picturesOf(in domain.VenusFillInput, videos []videoHead) []domain.VenusPicture {

@@ -23,10 +23,21 @@ import (
 // How many there are, which are used and their order is worked out as the
 // page asks, from the film as it is then.
 
-var (
+const (
 	// venusTagsTimeout is how long making a work's tags may take: some eleven
 	// requests of the photo library, and more where a phrase fills its places.
 	venusTagsTimeout = 3 * time.Minute
+	// venusMeansWait is how long a shot's candidates wait for the footage's
+	// vectors to be read. 200 videos of a minute are read within half a
+	// second; what is read stays, so the next shot goes on from there.
+	venusMeansWait = 3 * time.Second
+	// venusMeansVideos is how many videos' mean vectors are kept in memory:
+	// two of the largest projects, some 3 KB a beat.
+	venusMeansVideos = 2 * domain.MaxVenusFiles
+)
+
+// Tests make these short.
+var (
 	// venusTagsRest is how long a work whose tags could not be made is left
 	// before a page's opening tries again: longer than a page goes on asking.
 	venusTagsRest = 30 * time.Second
@@ -34,15 +45,7 @@ var (
 	// that names a tag waits for tags being made. The rest is left for
 	// searching for it as for any other text.
 	venusTagsSearchWait = 5 * time.Second
-	// venusMeansWait is how long a shot's candidates wait for the footage's
-	// vectors to be read. 200 videos of a minute are read within half a
-	// second; what is read stays, so the next shot goes on from there.
-	venusMeansWait = 3 * time.Second
 )
-
-// venusMeansVideos is how many videos' mean vectors are kept in memory: two
-// of the largest projects, some 3 KB a beat.
-const venusMeansVideos = 2 * domain.VenusProjectVideos
 
 // venusTagsKept are a work's tags as kept.
 type venusTagsKept struct {
@@ -258,7 +261,7 @@ func (t *tagSearch) all(ctx context.Context, phrases []string, videos []videoHea
 	found := map[string][]domain.VenusWindowHit{}
 	peaks := make([]float64, 0, len(phrases))
 	var heard []int
-	for i, phrase := range phrases {
+	for i := range phrases {
 		windows, peak := t.spans.read(hits[i])
 		if len(windows) == 0 {
 			if !mayHaveMore(hits[i]) {
@@ -266,7 +269,6 @@ func (t *tagSearch) all(ctx context.Context, phrases []string, videos []videoHea
 			}
 			peak = hits[i][0].Score
 		}
-		found[phrase] = windows
 		heard, peaks = append(heard, i), append(peaks, peak)
 	}
 	if len(heard) == 0 {
@@ -280,29 +282,25 @@ func (t *tagSearch) all(ctx context.Context, phrases []string, videos []videoHea
 	for n, i := range heard {
 		switch {
 		case !passes[n]:
-			delete(found, phrases[i])
-		case mayHaveMore(hits[i]):
-			delete(found, phrases[i])
+		case len(videos) > 1 && mayHaveMore(hits[i]):
 			short = append(short, phrases[i])
+		default:
+			found[phrases[i]], _ = t.spans.read(hits[i])
 		}
 	}
 	return found, t.apart(ctx, short, videos, found)
 }
 
-// apart adds to found the windows of phrases among videos, whose places were
-// all taken: among either half of them, and halves of those, until none is
-// full. A single video that fills them all is kept as answered: it has the
-// tag, however many more of its windows do.
+// apart adds to found the windows of phrases among videos, two or more, whose
+// places were all taken: among either half of them, and halves of those, until
+// none is full. A single video that fills them all is kept as answered: it has
+// the tag, however many more of its windows do.
 func (t *tagSearch) apart(ctx context.Context, phrases []string, videos []videoHead, found map[string][]domain.VenusWindowHit) error {
 	if len(phrases) == 0 {
 		return nil
 	}
-	parts := [][]videoHead{videos}
-	if len(videos) > 1 {
-		half := halfOfWindows(videos)
-		parts = [][]videoHead{videos[:half], videos[half:]}
-	}
-	for _, part := range parts {
+	half := halfOfWindows(videos)
+	for _, part := range [][]videoHead{videos[:half], videos[half:]} {
 		hits, err := t.ask(ctx, phrases, part)
 		if err != nil {
 			return err
@@ -343,10 +341,7 @@ func (t *tagSearch) ask(ctx context.Context, phrases []string, videos []videoHea
 // them, most alike first, took every place it has and the last of them still
 // passes. Windows the film's analysis does not have take places too.
 func mayHaveMore(hits []photoWindowMatch) bool {
-	if len(hits) < searchWindows {
-		return false
-	}
-	return domain.SearchBeat{Visual: &hits[len(hits)-1].Score, Undescribed: true}.KeepSegment()
+	return len(hits) >= searchWindows && domain.KeepByPicture(hits[len(hits)-1].Score)
 }
 
 // halfOfWindows is where to part videos, two or more, for either side to have
@@ -505,7 +500,7 @@ func (s *Store) VenusTagCandidates(ctx context.Context, owner, id string, slot i
 func (s *Store) searchTag(ctx context.Context, film keptTimeline, slot int, tag string) []domain.VenusCandidate {
 	id := film.project.row.ID
 	give := func(problem string, err error) []domain.VenusCandidate {
-		if err != nil && ctx.Err() == nil {
+		if ctx.Err() == nil {
 			s.logger.WarnContext(ctx, "a tag searched for by name is searched for as a text", "project", id, "tag", tag, "step", problem, "error", err)
 		}
 		return nil

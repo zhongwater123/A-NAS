@@ -48,12 +48,12 @@ const TAGS_AGAIN = 2_000;
  * with an edit. Only those still being made then come once they are, after
  * those shown.
  */
-export const tagsQuery = (client: QueryClient, workId: string, opening: string) =>
+export const tagsQuery = (workId: string, opening: string) =>
   queryOptions({
     queryKey: keys.tags(workId, opening),
-    queryFn: async ({ signal }): Promise<Tags> => {
+    queryFn: async ({ client, queryKey, signal }): Promise<Tags> => {
       const { pending, items } = await listTags(workId, timed(signal));
-      const shown = client.getQueryData<Tags>(keys.tags(workId, opening))?.items ?? [];
+      const shown = client.getQueryData<Tags>(queryKey)?.items ?? [];
       return { pending, items: [...shown, ...items.filter((tag) => !shown.some(({ name }) => name === tag.name))] };
     },
     staleTime: Infinity,

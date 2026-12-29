@@ -93,18 +93,15 @@ func at(n int, score float64, names ...string) []photos.WindowMatch {
 // tagsOf are the tags of project, read as a page does until they are made.
 func (e *uploadEnv) tagsOf(project string) string {
 	e.t.Helper()
-	for range 5000 {
-		tags, err := e.store.VenusTags(e.t.Context(), alice, project)
-		if err != nil {
+	var tags domain.VenusFootageTags
+	eventually(e.t, "the tags are never made", func() bool {
+		var err error
+		if tags, err = e.store.VenusTags(e.t.Context(), alice, project); err != nil {
 			e.t.Fatal(err)
 		}
-		if !tags.Pending {
-			return shown(tags)
-		}
-		time.Sleep(2 * time.Millisecond)
-	}
-	e.t.Fatal("the tags are never made")
-	return ""
+		return !tags.Pending
+	})
+	return shown(tags)
 }
 
 func shown(tags domain.VenusFootageTags) string {
@@ -180,15 +177,7 @@ func TestTheTagsAreMadeWhileTheFilmIs(t *testing.T) {
 	e.project = e.generating("k", "a.mov", "b.mov", "c.mov", "d.mov", "e.mov")
 	e.sweepAfter(time.Second)
 	e.round()
-	for range 5000 {
-		if e.store.Count(t, "SELECT COUNT(*) FROM venus_tags") == 1 {
-			break
-		}
-		time.Sleep(2 * time.Millisecond)
-	}
-	if e.store.Count(t, "SELECT COUNT(*) FROM venus_tags") != 1 {
-		t.Fatal("the tags wait for the scores")
-	}
+	eventually(t, "the tags wait for the scores", func() bool { return e.store.Count(t, "SELECT COUNT(*) FROM venus_tags") == 1 })
 	if _, err := e.store.VenusTags(t.Context(), alice, e.project.ID); !errors.Is(err, domain.ErrProjectState) {
 		t.Fatalf("the tags of a film being made = %v", err)
 	}

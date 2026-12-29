@@ -189,6 +189,12 @@ func (b SearchBeat) SegmentProbability() float64 {
 // KeepSegment only decides inclusion. Never use this score for ordering.
 func (b SearchBeat) KeepSegment() bool { return b.SegmentProbability() >= 0.3 }
 
+// KeepByPicture is KeepSegment of a beat by its picture's score alone, its
+// words not looked at.
+func KeepByPicture(score float64) bool {
+	return SearchBeat{Visual: &score, Undescribed: true}.KeepSegment()
+}
+
 // VenusSearchHits filters the ranked beats before taking VenusSearchMax.
 // The assistant promotes orientation matches. The refinement panel instead
 // keeps the highest-ranked usable window from each other video.
