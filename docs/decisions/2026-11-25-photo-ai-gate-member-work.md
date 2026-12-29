@@ -47,6 +47,10 @@
 
 按[与 ADR 的分界](README.md#与-adr-的分界)第 2 条，规则只写在 [ADR 0038](../adr/0038-keep-montage-media-in-the-photo-library.md) 的决定 4 与后果，本记录标为 `superseded`；代码不变（[PR #649](https://github.com/zhongwater123/A-NAS/pull/649) 只改文档）。
 
+## 后来的修订
+
+2026-12-29 用户改了其中一点：剪辑中心的文字搜索不再排在卡片描述后面，改为挂断描述。当时接受排队，是因为剪辑要等描述写完才能开始；2026-12-25 起 Venus 按画面选片，成片不等描述（[决定](2026-12-25-venus-pick-by-pictures.md)第 11 条），这个理由不再成立。窗口、卡片与画质仍是成片要等的，选项 A 对它们不变。规则写在 ADR 0038 决定 4，经过见[搜索的决定记录](2026-12-29-videocut-search-kept-warm.md)。
+
 ## 关联
 
 - 定义：[门控与三类工作](../architecture/photo-ai.md#门控与三类工作)

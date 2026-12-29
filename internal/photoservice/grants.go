@@ -33,6 +33,11 @@ type ActiveAccounts interface {
 // included.
 const grantDeadline = 2 * time.Minute
 
+// releaseDeadline bounds unloading background models for a search started
+// ahead. The AI Worker does one thing at a time: one describing a card, which
+// takes over a minute, is not waited for.
+const releaseDeadline = 5 * time.Second
+
 // grantServer answers the grant socket with the store open now.
 type grantServer struct {
 	listener net.Listener
@@ -194,7 +199,7 @@ func (g *grantServer) handleWith(ctx context.Context, request photosapi.GrantReq
 			response.Grant = &grant
 		}
 	case photosapi.GrantLookup, photosapi.GrantOpen, photosapi.GrantRemove, photosapi.GrantAnalyze, photosapi.GrantAnalysis, photosapi.GrantSaveFilm,
-		photosapi.GrantSearchWindows:
+		photosapi.GrantSearchWindows, photosapi.GrantPrepareSearch:
 		if request.Op == photosapi.GrantSearchWindows && g.gate != nil {
 			// As a photo search: someone is using the library until it is answered.
 			defer g.gate.Use()()
@@ -225,6 +230,15 @@ func (g *grantServer) handleWith(ctx context.Context, request photosapi.GrantReq
 			err = service.AnalyzeGrant(ctx, owner, request.GrantID, request.AssetIDs, request.Retry)
 		case photosapi.GrantSearchWindows:
 			response.Matches, err = service.SearchWindows(ctx, owner, request.GrantID, request.Texts, request.K)
+		case photosapi.GrantPrepareSearch:
+			// Nobody waits for it, so it holds no background work back.
+			if !g.roomForSearch(ctx, service) {
+				return refused(photosapi.GrantAIUnavailable, "too little memory to load the search's model ahead"), nil
+			}
+			if err = service.PrepareWindowSearch(ctx, owner, request.GrantID); errors.Is(err, photos.ErrAIUnavailable) {
+				// Asked for over and over: the asker logs it, once.
+				return refused(photosapi.GrantAIUnavailable, "local AI is not available"), nil
+			}
 		case photosapi.GrantAnalysis:
 			var analysis photos.GrantAnalysis
 			if analysis, opened, err = service.AnalysisOfGrant(ctx, owner, request.GrantID, request.AssetID); err == nil {
@@ -272,6 +286,36 @@ func (g *grantServer) handleWith(ctx context.Context, request photosapi.GrantReq
 	}
 	g.logger.Error("grant request failed", "op", request.Op, "error", err)
 	return refused(photosapi.GrantUnavailable, "the photo library could not answer"), nil
+}
+
+// modelReleaser unloads the models of background AI work (photos.Service).
+type modelReleaser interface {
+	ReleaseBackgroundModels(context.Context) (bool, error)
+}
+
+// roomForSearch reports whether a search's model may be loaded ahead.
+// Searching comes first: when that would eat into the reserve, the models of
+// background work make room for it, and only the floor is then kept free.
+func (g *grantServer) roomForSearch(ctx context.Context, background modelReleaser) bool {
+	if g.gate == nil || g.gate.HasRoom(photosapi.SearchMemory, MemoryReserve) {
+		return true
+	}
+	g.releaseBackgroundModels(ctx, background)
+	return g.gate.HasRoom(photosapi.SearchMemory, photosapi.SearchMemoryFloor)
+}
+
+// releaseBackgroundModels unloads what background AI work loaded, if the
+// Worker gets to it in time; the next request tries again.
+func (g *grantServer) releaseBackgroundModels(ctx context.Context, background modelReleaser) {
+	ctx, cancel := context.WithTimeout(ctx, releaseDeadline)
+	defer cancel()
+	released, err := background.ReleaseBackgroundModels(ctx)
+	switch {
+	case err != nil:
+		g.logger.Info("background AI models still loaded; the AI worker did not answer in time", "error", err)
+	case released:
+		g.logger.Info("background AI models unloaded to make room for a search")
+	}
 }
 
 // SessionsAndAccounts confirms sessions and lists the accounts in use, as

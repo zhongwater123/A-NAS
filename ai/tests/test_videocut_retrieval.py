@@ -35,6 +35,29 @@ class Retrieval(unittest.TestCase):
         self.assertEqual(jd.fuse([0], [0], [0])[0]["score"], 3 / 61)
 
     @unittest.skipUnless(importlib.util.find_spec("numpy"), "needs numpy")
+    def test_prepared_documents_are_not_encoded_again(self):
+        import numpy as np
+
+        encoded = []
+
+        def encode(texts):
+            encoded.append(texts)
+            return np.array([[1, 0] if "鲸鱼" in t else [0, 1] for t in texts])
+
+        request = json.loads(Path(__file__).with_name("jd.json").read_text("utf8"))
+        self.addCleanup(jd.index.cache_clear)
+        self.addCleanup(jd._vectors.clear)
+        with patch.object(jd, "providers", return_value=(encode, list)) as providers:
+            self.assertEqual(jd.prepare({"documents": []}, {}), {})
+            providers.assert_called_once_with()
+            self.assertEqual(encoded, [])
+            self.assertEqual(jd.prepare({"documents": request["documents"]}, {}), {})
+            jd.prepare({"documents": request["documents"]}, {})
+            self.assertEqual(len(encoded), 1)
+            self.assertEqual(len(jd.retrieve(request, {})["matches"]), 3)
+            self.assertEqual(encoded[1:], [["为这个句子生成表示以用于检索相关文章：鲸鱼"]])
+
+    @unittest.skipUnless(importlib.util.find_spec("numpy"), "needs numpy")
     def test_retrieve(self):
         import numpy as np
 

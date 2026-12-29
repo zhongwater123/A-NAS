@@ -154,16 +154,28 @@ func (h *handler) rateAssistantReply(w http.ResponseWriter, r *http.Request, use
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// leaveAssistant is the page leaving the film page, or connecting ahead for
-// it: VideoCut holds no conversation of the assistant's (anas-api does,
-// LeaveAssistant and WarmAssistant), so there is nothing to do once the name
-// is checked. A project that is gone answers the same: the conversation was
-// the member's, not the project's.
+// leaveAssistant is the page leaving the film page: VideoCut holds no
+// conversation of the assistant's (anas-api does, LeaveAssistant), so there
+// is nothing to do once the name is checked. A project that is gone answers
+// the same: the conversation was the member's, not the project's.
 func (h *handler) leaveAssistant(w http.ResponseWriter, r *http.Request, _ accounts.User) {
 	if !conversationPattern.MatchString(r.PathValue("conversationID")) {
 		httpjson.WriteError(w, http.StatusBadRequest, "validation_failed", "the request is not valid")
 		return
 	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// warmAssistant is the film page being shown, once a minute, or about to ask:
+// anas-api connects to the member's model (WarmAssistant), and VideoCut keeps
+// the page's search ready. Answered at once and, as leaveAssistant, for a
+// project that is gone too.
+func (h *handler) warmAssistant(w http.ResponseWriter, r *http.Request, user accounts.User) {
+	if !conversationPattern.MatchString(r.PathValue("conversationID")) {
+		httpjson.WriteError(w, http.StatusBadRequest, "validation_failed", "the request is not valid")
+		return
+	}
+	h.store.KeepSearchWarm(r.Context(), user.ID, r.PathValue("projectID"))
 	w.WriteHeader(http.StatusNoContent)
 }
 

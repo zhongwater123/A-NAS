@@ -33,6 +33,8 @@ Operations:
                 in order, each with the beat that leads it, for a film edited
                 after it was made.
   retrieve      local JD ranking of the supplied catalogue descriptions and visual scores.
+  prepare_retrieval  loads what retrieve needs ahead of a search, and keeps
+                the vectors of the documents given; answers nothing more.
   likeness      how alike two beats look: arrays a and b (float32, n × d),
                 the window vectors each beat covers; answers the cosine of
                 their means (#596: which neighbour a deleted shot's slot goes
@@ -67,7 +69,7 @@ from .algo import (
     quality as qualityrules,
 )
 from .ops import brief, music as music_ops
-from .retrieval import retrieve
+from .retrieval import prepare, retrieve
 
 log = logging.getLogger("anas_videocut")
 
@@ -326,7 +328,8 @@ def op_shots_answer(request, _arrays):
     return {"raw": raw, "answer": answer}
 
 
-OPS = {"retrieve": retrieve, "cards": op_cards, "quality_part": op_quality_part, "quality": op_quality, "catalog": op_catalog,
+OPS = {"retrieve": retrieve, "prepare_retrieval": prepare, "cards": op_cards, "quality_part": op_quality_part,
+       "quality": op_quality, "catalog": op_catalog,
        "clear": op_clear, "fill": op_fill, "shots_answer": op_shots_answer, "music": music_ops.op_music,
        "plan_brief": op_plan_brief, "likeness": op_likeness}
 

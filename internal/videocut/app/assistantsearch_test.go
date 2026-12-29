@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -23,6 +24,8 @@ type assistantSearch struct {
 	hits  []photos.WindowMatch
 	err   error
 	stuck bool
+	// takes is how long an answer takes, as while the models start.
+	takes time.Duration
 	asked int
 }
 
@@ -42,6 +45,15 @@ func (s *assistantSearch) hang() {
 func (s *assistantSearch) SearchWindows(ctx context.Context, _ string, texts []string, _ int) ([][]photos.WindowMatch, error) {
 	s.mu.Lock()
 	s.asked++
+	if takes := s.takes; takes > 0 {
+		s.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(takes):
+		}
+		s.mu.Lock()
+	}
 	if s.stuck {
 		s.mu.Unlock()
 		<-ctx.Done()
@@ -405,6 +417,147 @@ func TestTheSampleCannotBeSearchedYet(t *testing.T) {
 	// Searching still works for the member's own projects.
 	if !e.store.AssistantStatus(t.Context()).Search {
 		t.Fatal("the sample turned searching off")
+	}
+}
+
+// The refinement panel's search waits for models that are starting past what a
+// round of the assistant can wait, though not without end.
+func TestTheRefinementSearchWaitsForTheModelsToStart(t *testing.T) {
+	app.ShortenAssistantSearch(t, 20*time.Millisecond)
+	e := newSearchEnv(t)
+	ctx := t.Context()
+	e.search.set(hot(e.assets, 4), nil)
+	e.search.takes = 200 * time.Millisecond
+	reply, err := e.store.SearchVenusCandidates(ctx, alice, e.project, "鲸鱼", new(2))
+	if err != nil || reply.Kind == domain.AssistantSearchUnavailable {
+		t.Fatalf("the panel's search: %+v, %v", reply, err)
+	}
+	if _, reply, _ := e.ask(new(2)); reply.Kind != domain.AssistantSearchUnavailable {
+		t.Fatalf("the assistant's search: %+v", reply)
+	}
+	app.ShortenRefineSearch(t, 20*time.Millisecond)
+	reply, err = e.store.SearchVenusCandidates(ctx, alice, e.project, "鲸鱼", new(2))
+	if err != nil || reply.Kind != domain.AssistantSearchUnavailable {
+		t.Fatalf("past the panel's limit: %+v, %v", reply, err)
+	}
+}
+
+// A film page starts its search ahead through its own project's grant; a
+// project not the member's, or gone, and the sample start nothing.
+func TestAFilmPageStartsItsSearchAhead(t *testing.T) {
+	e := newSearchEnv(t)
+	ctx := t.Context()
+	e.store.KeepSearchWarm(ctx, "user:bob", e.project)
+	e.store.KeepSearchWarm(ctx, alice, "venus:NOSUCHPROJECT")
+	e.store.KeepSearchWarm(ctx, alice, app.VenusSampleID)
+	if n := e.store.SearchHeld(); n != "" {
+		t.Fatalf("kept ready through %q", n)
+	}
+	e.store.KeepSearchWarm(ctx, alice, e.project)
+	grant := e.store.Text(t, "SELECT grant_id FROM venus_projects WHERE id = ?", e.project)
+	if grant == "" || e.store.SearchHeld() != grant {
+		t.Fatalf("kept ready through %q, want %q", e.store.SearchHeld(), grant)
+	}
+	// Closing the store ends the round and waits for it.
+	if err := e.store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(e.lib.prepared, []string{grant}) {
+		t.Fatalf("started through %v", e.lib.prepared)
+	}
+}
+
+// preparedRetrieval keeps the documents prepared, by request, and those of
+// the last search.
+type preparedRetrieval struct {
+	compute
+	mu       sync.Mutex
+	prepared [][]videocutcompute.SearchDocument
+	searched []videocutcompute.SearchDocument
+}
+
+func (p *preparedRetrieval) PrepareRetrieval(_ context.Context, documents []videocutcompute.SearchDocument) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.prepared = append(p.prepared, documents)
+	return nil
+}
+
+func (p *preparedRetrieval) Retrieve(ctx context.Context, request videocutcompute.RetrievalRequest) ([]videocutcompute.SearchMatch, error) {
+	p.mu.Lock()
+	p.searched = request.Documents
+	p.mu.Unlock()
+	return p.compute.Retrieve(ctx, request)
+}
+
+// searchedWords are documents without what a search adds to their words.
+func searchedWords(documents []videocutcompute.SearchDocument) []videocutcompute.SearchDocument {
+	var out []videocutcompute.SearchDocument
+	for _, d := range documents {
+		if !d.Undescribed {
+			out = append(out, videocutcompute.SearchDocument{Scene: d.Scene, Summary: d.Summary, What: d.What})
+		}
+	}
+	return out
+}
+
+// What is prepared of a film shown is what its search then compares, word for
+// word, given a little at a time; not what is not described yet, nor of a
+// video that is gone.
+func TestAFilmsDescriptionsArePreparedAsItsSearchReadsThem(t *testing.T) {
+	worker, search := &preparedRetrieval{}, &assistantSearch{}
+	e := newVenusJobEnvSearching(t, &planner{}, worker, search)
+	var names []string
+	for i := range 15 {
+		names = append(names, fmt.Sprintf("%d.mov", i))
+	}
+	e.write(photos.AnalysisQueued, names...)
+	e.lib.described = func(asset string, analysis *photos.GrantAnalysis) {
+		for i := range analysis.Descriptions {
+			analysis.Descriptions[i].Description = json.RawMessage(fmt.Sprintf(
+				`{"scene":"海边","summary":%q,"beats":[{"frames":[1,1],"what":"远处"},{"frames":[2,2],"what":"近处"}]}`, fmt.Sprint(asset, i)))
+		}
+	}
+	project := e.generating("k", names...)
+	e.sweepAfter(time.Second)
+	if made := e.runVenus(project.ID); made.State != domain.VenusReady {
+		t.Fatalf("made: %s", made.State)
+	}
+	ctx := t.Context()
+	prepare := func() []videocutcompute.SearchDocument {
+		t.Helper()
+		worker.prepared = nil
+		if err := e.store.PrepareFilm(ctx, alice, project.ID); err != nil {
+			t.Fatal(err)
+		}
+		return slices.Concat(worker.prepared...)
+	}
+	if got := prepare(); len(got) != 0 {
+		t.Fatalf("prepared %d before they are described", len(got))
+	}
+	e.write(photos.AnalysisDone, names...)
+	e.write(photos.AnalysisQueued, names[0])
+	e.lib.set(func() {
+		gone := e.lib.videos["asset:k:"+names[1]]
+		gone.trashed = true
+		e.lib.videos["asset:k:"+names[1]] = gone
+	})
+	got := prepare()
+	// Thirteen videos of two cards of two beats, 48 to a request.
+	if len(got) != 52 || len(worker.prepared) != 2 || len(worker.prepared[0]) != 48 {
+		t.Fatalf("prepared %d in %d requests", len(got), len(worker.prepared))
+	}
+	search.set(hot([]string{"asset:k:" + names[2]}, 4), nil)
+	if _, err := e.store.SearchVenusCandidates(ctx, alice, project.ID, "鲸鱼", new(1)); err != nil {
+		t.Fatal(err)
+	}
+	if want := searchedWords(worker.searched); !slices.Equal(got, want) {
+		t.Fatalf("prepared %v, the search compares %v", got, want)
+	}
+	// Another member's request prepares nothing of it.
+	worker.prepared = nil
+	if err := e.store.PrepareFilm(ctx, "user:bob", project.ID); err != nil || len(worker.prepared) != 0 {
+		t.Fatalf("for another member: %v, %v", worker.prepared, err)
 	}
 }
 
