@@ -5,10 +5,12 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import type { FileEntry, Snapshot, SnapshotEntry, SnapshotMatch } from "../api.generated";
 import { onRestored } from "../files/changes";
+import { nameProblem } from "../lib/fileNames";
 import { backupHandlers, type Restore, schedule } from "../test/handlers/backup";
 import { entry, filesHandlers, folder, sharedSpace } from "../test/handlers/files";
 import { apiError, http, server } from "../test/server";
 import { BackupCenter } from "./BackupCenter";
+import { defaultSnapshotName } from "./format";
 import { RestoreDialog } from "./RestoreDialog";
 import { RestoreUnconfirmed, restoreCopy } from "./restoreCopy";
 import { VersionsDialog } from "./VersionsDialog";
@@ -17,7 +19,7 @@ const instant = "2026-10-15T08:00:00Z";
 const snapshot: Snapshot = {
   id: "snapshot:1",
   spaceId: sharedSpace.id,
-  name: "十月归档",
+  name: defaultSnapshotName(new Date(instant)),
   origin: "manual",
   createdBy: "user:owner",
   createdAt: instant,
@@ -143,6 +145,13 @@ describe("ordinary snapshot restore receipts", () => {
       expect(sent).toHaveLength(1);
     },
   );
+
+  it("offers a folder name the server accepts for a whole snapshot", async () => {
+    setup(() => HttpResponse.error());
+    const { targetName } = await start("whole");
+    expect(targetName).toMatch(/^手动快照 2026-10-15 /);
+    expect(nameProblem(targetName)).toBeUndefined();
+  });
 
   it("keeps a background result and its destination after changing pages", async () => {
     let release!: () => void;

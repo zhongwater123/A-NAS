@@ -117,8 +117,10 @@ const stamp = (value: string | Date) => {
 };
 
 // restoredSnapshotName names the folder a whole snapshot is restored into:
-// 定时快照 10-12 03.00. Like restoredName it avoids ":".
-export const restoredSnapshotName = (title: string, createdAt: string) => `${title} ${stamp(createdAt)}`;
+// 定时快照 10-12 03.00. A snapshot's name may hold characters a new folder's
+// may not (nameProblem), such as the ":" of the name it is offered.
+export const restoredSnapshotName = (title: string, createdAt: string) =>
+  `${title.replace(/[:*?"<>|]/g, ".")} ${stamp(createdAt)}`;
 
 // restoredName suggests a name beside an existing one: 报告 (恢复 10-12 14.30).docx.
 // It avoids ":", which Windows cannot show over SMB.
