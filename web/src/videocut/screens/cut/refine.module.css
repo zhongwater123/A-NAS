@@ -428,9 +428,21 @@
   grid-area: adjust;
   display: flex;
   flex-direction: column;
-  gap: 0;
-  padding: 0 16px 12px;
-  overflow: auto;
+  container-type: inline-size;
+  --side: 16px;
+}
+/* As wide with a scrollbar as without: it takes the margin's place, so that
+ * nothing moves sideways when the panel's content grows or shrinks. */
+.adjustBody {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden auto;
+  padding: 0 0 12px var(--side);
+}
+.adjustBody > * {
+  width: calc(100cqw - 2 * var(--side));
 }
 .adjust h2,
 .adjust h3 {
@@ -444,8 +456,7 @@
 .adjust h2 {
   height: 46px;
   flex: none;
-  margin-inline: -16px;
-  padding-inline: 16px;
+  padding-inline: var(--side);
   justify-content: flex-start;
   border-bottom: 1px solid var(--vn-line);
 }
@@ -627,14 +638,6 @@
 .results > span button {
   color: var(--vn-brand);
 }
-.spin {
-  animation: spin 0.9s linear infinite;
-}
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
 .choices {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -656,6 +659,18 @@
   aspect-ratio: 1.4;
   padding: 0;
   overflow: hidden;
+}
+.blank {
+  max-height: 168px;
+  aspect-ratio: 1.4;
+  border-radius: 8px;
+  background: #ffffff0d;
+  animation: wait 1.2s ease-in-out 0.5s infinite alternate;
+}
+@keyframes wait {
+  to {
+    background: #ffffff1c;
+  }
 }
 .choices img,
 .shots img {
@@ -1165,11 +1180,7 @@
     display: inline-block;
   }
   .adjust {
-    padding-inline: 12px;
-  }
-  .adjust h2 {
-    margin-inline: -12px;
-    padding-inline: 12px;
+    --side: 12px;
   }
   .trimActions small {
     display: none;
@@ -1340,7 +1351,8 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .film *,
-  .generation * {
+  .generation *,
+  .blank {
     animation: none !important;
     transition: none !important;
   }

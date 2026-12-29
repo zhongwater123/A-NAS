@@ -589,6 +589,32 @@ describe("the chosen shot and the shot playing", () => {
     await userEvent.click(button(t.next));
     await waitFor(() => expect(asked).toHaveBeenCalledWith(work.id, 2, true));
   });
+  it("changes only the pictures when another shot is chosen", async () => {
+    await openFilm(60_000, clips);
+    await loadAll();
+    const panel = screen.getByRole("complementary", { name: t.adjust });
+    const axis = () => screen.getByRole("slider", { name: t.start });
+    const frames = () => [...(axis().parentElement?.querySelectorAll("img") ?? [])];
+    // The places the candidates take: a picture's, or a blank one until it comes.
+    const places = () =>
+      [...(panel.querySelector("[data-count]")?.children ?? [])].filter((node) => !node.matches("[hidden]"));
+    const before = [field(), axis(), ...frames()];
+    fireEvent.change(field(), { target: { value: "lake" } });
+    fireEvent.change(field(), { target: { value: "" } });
+    const count = places().length;
+    fireEvent.click(button(t.next));
+    expect(within(panel).getByText(`${m.shots} 02`)).toBeVisible();
+    expect([field(), axis(), ...frames()]).toEqual(before);
+    for (const [i, node] of [field(), axis(), ...frames()].entries()) expect(node).toBe(before[i]);
+    expect(panel.querySelector("[aria-busy=true]")).not.toBeNull();
+    expect(places().length).toBeGreaterThanOrEqual(count);
+    // Each picture comes into its own place; none moves.
+    await screen.findByLabelText(t.option(1));
+    expect(places()).toHaveLength(count);
+    fireEvent.load(within(screen.getByLabelText(t.option(1))).getByRole("presentation", { hidden: true }));
+    expect(places()).toHaveLength(count);
+    expect(panel.querySelector("[data-count]")).toHaveAttribute("data-count", String(count));
+  });
   it("shows the search box at once, and clearing it goes back to the recommended", async () => {
     await openFilm(60_000, clips);
     expect(field()).toBeVisible();

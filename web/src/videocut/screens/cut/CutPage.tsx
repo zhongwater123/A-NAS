@@ -88,8 +88,6 @@ function Studio({ work, timeline, waiting }: Props & { timeline: Timeline; waiti
   const selection = useSelection(work.id, timeline);
   const { selected, showing } = selection;
   const drag = useTrackDrag(timeline, selection.stay);
-  // The candidates' pictures that came: a shot turned back to shows them at once.
-  const [pictures] = useState(() => new Set<string>());
   const trial = useCut((state) => state.trial);
   const audioFailed = useCut((state) => state.audioFailed);
   const toggle = useRef<() => void>(() => {});
@@ -128,15 +126,7 @@ function Studio({ work, timeline, waiting }: Props & { timeline: Timeline; waiti
           </button>
         </StudioHeader>
         <Viewer work={work} timeline={timeline} current={showing} toggleRef={toggle} />
-        <Adjust
-          key={selected.slot}
-          workId={work.id}
-          shot={selected}
-          timeline={timeline}
-          drag={drag}
-          stay={selection.stay}
-          pictures={pictures}
-        />
+        <Adjust workId={work.id} shot={selected} timeline={timeline} drag={drag} stay={selection.stay} />
         <Composition workId={work.id} timeline={timeline} selected={selected} showing={showing} drag={drag} />
         {drag.overlay}
       </div>
