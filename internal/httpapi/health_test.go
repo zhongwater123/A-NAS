@@ -42,6 +42,7 @@ func TestHostStateAssessesTheSystemHealth(t *testing.T) {
 			state.ReconcileFailed = true
 		}
 	}
+	h := openHousehold(t, httpapi.ProductDependencies{})
 	for _, test := range []struct {
 		name string
 		// receipt is the UUID recorded when the volume was created.
@@ -80,16 +81,16 @@ func TestHostStateAssessesTheSystemHealth(t *testing.T) {
 			}
 			t.Cleanup(volumes.Close)
 			family := &screenFamily{}
-			h := openHousehold(t, httpapi.ProductDependencies{Storage: volumes})
-			if !test.neverCreated {
-				admin := volumeAdmin{h.owner}
-				plan := admin.plan(`["disk:fake-data-01"]`)
-				admin.confirm(plan)
-				admin.do(http.MethodPost, plan.path("execute"), `{}`, nil, http.StatusOK)
-			}
 			product := httpapi.NewProduct(householdDependencies(h.accounts, httpapi.ProductDependencies{
 				Reader: observedHost{fake.NewHealthy(), test.observe}, Storage: volumes, Family: serviceproxy.Local(family),
 			}))
+			owner := volumeAdmin{h.owner.at(product)}
+			owner.t = t
+			if !test.neverCreated {
+				plan := owner.plan(`["disk:fake-data-01"]`)
+				owner.confirm(plan)
+				owner.do(http.MethodPost, plan.path("execute"), `{}`, nil, http.StatusOK)
+			}
 
 			type assessed struct {
 				Health   hoststate.Health
@@ -100,7 +101,6 @@ func TestHostStateAssessesTheSystemHealth(t *testing.T) {
 			}
 			var alone assessed
 			var within struct{ System assessed }
-			owner := h.owner.at(product)
 			owner.read("/api/v1/system", &alone)
 			owner.read("/api/v1/host-state", &within)
 			for path, got := range map[string]assessed{"/api/v1/system": alone, "/api/v1/host-state": within.System} {

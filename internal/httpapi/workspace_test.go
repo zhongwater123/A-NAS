@@ -94,7 +94,6 @@ func TestTheWorkspaceKeepsToTheContract(t *testing.T) {
 	if h.owner.read(workspacePath, &self); !self.Admin {
 		t.Fatal("the administrator is no administrator of the workspace")
 	}
-	h.alice.refused(http.MethodGet, workspacePath+"/admin/members", "", http.StatusForbidden, "forbidden")
 	var members struct {
 		Items []struct {
 			Username string

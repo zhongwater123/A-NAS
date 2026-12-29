@@ -33,7 +33,7 @@ func (u *hostUpdater) SystemUpdate(ctx context.Context) (systemupdate.Status, er
 	return status, err
 }
 
-func TestSystemUpdateFollowsTheContractForAdministratorsAlone(t *testing.T) {
+func TestSystemUpdateFollowsTheContract(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const path, actions, settings = "/api/v1/system/update", "/api/v1/system/update/actions", "/api/v1/system/update/settings"
 		var waiting []string
@@ -47,8 +47,6 @@ func TestSystemUpdateFollowsTheContractForAdministratorsAlone(t *testing.T) {
 			h.owner.read(path, &status)
 			return status
 		}
-		h.alice.refused(http.MethodGet, path, "", http.StatusForbidden, "forbidden")
-		h.alice.refused(http.MethodPost, actions, `{"action":"install"}`, http.StatusForbidden, "forbidden")
 		if got := status(); got.Phase != systemupdate.PhaseReady || got.Candidate != "1.0.2" || got.Running || !got.SpaceEstimateIncomplete {
 			t.Fatalf("status = %+v, want 1.0.2 ready", got)
 		}

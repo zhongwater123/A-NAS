@@ -50,7 +50,7 @@ func TestMissingStorageResourcesFollowTheContract(t *testing.T) {
 		{http.MethodPost, "/api/v1/storage/plans", `{"diskIds":["disk:missing"]}`},
 		{http.MethodPost, "/api/v1/storage/plans/plan:missing/confirm", `{"confirmationPhrase":"确认"}`},
 		{http.MethodPost, "/api/v1/storage/plans/plan:missing/execute", "{}"},
-		{http.MethodPost, "/api/v1/volumes/volume:other/conversion", ""},
+		{http.MethodPost, "/api/v1/volumes/volume:data/conversion", ""},
 		{http.MethodGet, "/api/v1/operations/plan:missing", ""},
 	} {
 		admin.refused(request.method, request.path, request.body, http.StatusNotFound, "not_found")

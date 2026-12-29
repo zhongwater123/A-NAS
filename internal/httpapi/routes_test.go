@@ -82,7 +82,7 @@ var openDuringPasswordChange = map[string]bool{
 
 // Every operation in the specification has a route, also beneath the prefix
 // of a mounted API (#273), and the guard answers for its posture before any
-// handler runs: 401 without a session, 403 without the CSRF token for
+// handler runs: 401 without a session, 403 without its CSRF token for
 // anything but a read (#192), for a member on an administrator's operation
 // (#270), whatever the service behind it checks, and for someone who must
 // first choose a password.
@@ -96,8 +96,7 @@ func TestEveryOperationIsRoutedBehindItsPosture(t *testing.T) {
 		t.Fatal(err)
 	}
 	newcomer := h.visitor.signIn("bob", "chosen by the administrator", "192.0.2.30")
-	withoutToken := h.owner.at(h.handler)
-	withoutToken.csrf = ""
+	forged := h.owner.at(h.handler)
 	routed := map[string]bool{}
 	for _, route := range httpapi.Routes(h.handler) {
 		routed[routeKey(route.Method, route.Pattern)] = true
@@ -123,7 +122,10 @@ func TestEveryOperationIsRoutedBehindItsPosture(t *testing.T) {
 				continue
 			}
 			if !apiroute.Safe(method) {
-				withoutToken.refused(method, target, "{}", http.StatusForbidden, "csrf_failed")
+				for _, token := range []string{"", "not-the-token"} {
+					forged.csrf = token
+					forged.refused(method, target, "{}", http.StatusForbidden, "csrf_failed")
+				}
 			}
 			if posture == apiroute.Admin {
 				h.alice.refused(method, target, "{}", http.StatusForbidden, "forbidden")

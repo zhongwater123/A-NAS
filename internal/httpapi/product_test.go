@@ -40,7 +40,7 @@ func places(t *testing.T, options accounts.Options) (console, laptop, phone plac
 	service, _ := householdAccounts(t, options)
 	product := checkedProduct(t, householdDependencies(service, httpapi.ProductDependencies{}))
 	const local, domain = "127.0.0.1:8080", "nas.example.com"
-	return place{t: t, handler: product, host: local}, place{t: t, handler: product, host: local, address: "192.0.2.10"},
+	return place{t: t, handler: product, host: local}, place{t: t, handler: product, host: local, address: "192.0.2.10", scheme: "http"},
 		place{t: t, handler: webentry.InternetHandler(domain, product), host: domain, address: "198.51.100.7"}
 }
 
@@ -352,23 +352,13 @@ func TestAMemberKeepsFilesInTheirSpaces(t *testing.T) {
 	}
 }
 
-// The terminal is a root shell to be: a request reaches it only from an
-// administrator.
-func TestOnlyAnAdministratorReachesTheTerminal(t *testing.T) {
-	calls := 0
+func TestAnAdministratorReachesTheTerminal(t *testing.T) {
 	h := openHousehold(t, httpapi.ProductDependencies{Terminal: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		calls++
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"enabled":true}`))
 	})})
-	h.visitor.refused(http.MethodGet, "/api/v1/terminal", "", http.StatusUnauthorized, "authentication_required")
-	h.alice.refused(http.MethodGet, "/api/v1/terminal", "", http.StatusForbidden, "forbidden")
-	if calls != 0 {
-		t.Fatalf("%d refused requests reached the terminal", calls)
-	}
-	h.owner.do(http.MethodGet, "/api/v1/terminal", "", nil, http.StatusOK)
-	if calls != 1 {
-		t.Fatalf("the terminal was called %d times, want once", calls)
+	if got := h.owner.do(http.MethodGet, "/api/v1/terminal", "", nil, http.StatusOK).Body.String(); got != `{"enabled":true}` {
+		t.Fatalf("the terminal's answer arrived as %s", got)
 	}
 }
 

@@ -22,11 +22,13 @@ func TestTaskManagerSchemaPreservesUnknownsAndRejectsHostMetadata(t *testing.T) 
 		valid               bool
 	}{
 		{"unknown CPU usage", device, "cpu.usagePercent", nil, true},
+		{"missing GPU usage", device, "gpu.items.usagePercent", absent{}, false},
 		{"null array", device, "npu.items", nil, false},
 		{"invalid availability", device, "gpu.status", "healthy", false},
 		{"host device path", device, "disks.items.path", "/dev/sda", false},
 		{"zero sample window", device, "sampleSeconds", 0.0, false},
 		{"unknown task metric", tasks, "processes.items.memoryBytes", nil, true},
+		{"unknown I/O rate", tasks, "processes.items.readBytesPerSecond", nil, true},
 		{"missing task metric", tasks, "processes.items.cpuPercent", absent{}, false},
 		{"negative I/O rate", tasks, "processes.items.readBytesPerSecond", -1.0, false},
 		{"per-core CPU percentage", tasks, "processes.items.cpuPercent", 101.0, false},

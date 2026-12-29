@@ -6,8 +6,8 @@ import (
 )
 
 // The sign-in page on the device's own screen reads when it sleeps before
-// anyone signs in; only an administrator chooses it.
-func TestOnlyAdministratorsChooseWhenTheLocalScreenSleeps(t *testing.T) {
+// anyone signs in.
+func TestAnAdministratorChoosesWhenTheLocalScreenSleeps(t *testing.T) {
 	h := openHousehold(t, personalizedProduct(t))
 	const path = "/api/v1/local-display"
 	sleepsAfter := func(want int) {
@@ -20,7 +20,6 @@ func TestOnlyAdministratorsChooseWhenTheLocalScreenSleeps(t *testing.T) {
 	sleepsAfter(30)
 	h.owner.do(http.MethodPut, path, `{"sleepAfterMinutes":10}`, nil, http.StatusOK)
 	sleepsAfter(10)
-	h.alice.refused(http.MethodPut, path, `{"sleepAfterMinutes":0}`, http.StatusForbidden, "forbidden")
 	for body, status := range map[string]int{
 		`{"sleepAfterMinutes":15}`: http.StatusUnprocessableEntity,
 		`{"sleepAfterMinutes":-1}`: http.StatusUnprocessableEntity,

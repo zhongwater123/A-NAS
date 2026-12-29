@@ -24,7 +24,6 @@ func TestAdministratorsOpenAndSetUpThePhoneHotspot(t *testing.T) {
 		decode(t, answer.Body, &state)
 		return state
 	}
-	h.alice.refused(http.MethodGet, path, "", http.StatusForbidden, "forbidden")
 	h.owner.do(http.MethodPut, path, `{"enabled":true}`, nil, http.StatusOK)
 	first := state(h.owner.do(http.MethodGet, path, "", nil, http.StatusOK))
 	if first.State != phonehotspot.On || first.Connection == nil || first.Connection.Password == "" {
