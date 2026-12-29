@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/go-audio/audio"
@@ -74,11 +75,12 @@ func WriteDemoCatalog(dir string) error {
 	for _, song := range demoSongs {
 		structure, duration := demoStructure(song.bpm)
 		file := song.id + ".wav"
-		if err := writeDemoWAV(filepath.Join(dir, file), structure, duration); err != nil {
+		samples := demoSamples(structure, duration)
+		if err := writeDemoWAV(filepath.Join(dir, file), samples); err != nil {
 			return err
 		}
 		catalog.Songs = append(catalog.Songs, domain.VenusCatalogEntry{ID: song.id, Title: song.title, File: file,
-			Duration: duration, Mood: song.mood, Tempo: song.tempo, Pinned: song.pinned, Structure: structure})
+			Duration: duration, Mood: song.mood, Tempo: song.tempo, Pinned: song.pinned, Structure: structure, Energy: demoEnergy(samples)})
 	}
 	data, err := json.MarshalIndent(catalog, "", " ")
 	if err != nil {
@@ -121,9 +123,8 @@ func demoStructure(bpm float64) (videocutcompute.Structure, float64) {
 	return structure, round(float64(at) * beat)
 }
 
-// writeDemoWAV writes the clicks at path as a mono 16-bit WAV, in place
-// of the file there once it is whole.
-func writeDemoWAV(path string, structure videocutcompute.Structure, duration float64) error {
+// demoSamples are the clicks of a song of structure, at demoRate.
+func demoSamples(structure videocutcompute.Structure, duration float64) []int {
 	samples := make([]int, int(duration*demoRate))
 	click := func(at, pitch float64) {
 		first := int(at * demoRate)
@@ -139,6 +140,31 @@ func writeDemoWAV(path string, structure videocutcompute.Structure, duration flo
 		}
 		click(beat, pitch)
 	}
+	return samples
+}
+
+// demoEnergy is how loud samples are every tenth of a second, 1 the loudest
+// (VenusCatalogEntry.Energy), as scripts/videocut-catalog.py measures the
+// licensed songs.
+func demoEnergy(samples []int) []float64 {
+	var energy []float64
+	for window := range slices.Chunk(samples, demoRate/10) {
+		sum := 0.0
+		for _, sample := range window {
+			sum += float64(sample) * float64(sample)
+		}
+		energy = append(energy, math.Sqrt(sum/float64(len(window))))
+	}
+	loudest := slices.Max(energy)
+	for i := range energy {
+		energy[i] = math.Round(energy[i]/loudest*1000) / 1000
+	}
+	return energy
+}
+
+// writeDemoWAV writes samples at path as a mono 16-bit WAV, in place of the
+// file there once it is whole.
+func writeDemoWAV(path string, samples []int) error {
 	// renameio, as atomicfile uses, fills a temporary file beside path and
 	// renames it into place; the encoder seeks back to write the header, so
 	// it takes the file rather than bytes. The demo catalog is made again
