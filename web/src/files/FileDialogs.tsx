@@ -1,6 +1,7 @@
 import { Pencil, Trash2 } from "lucide-react";
 import { FormEvent, useEffect, useRef } from "react";
 
+import { rereadLabel } from "../api/unanswered";
 import type { FileEntry } from "../api.generated";
 import styles from "./files.module.css";
 
@@ -61,6 +62,8 @@ function renameSelection(entry: FileEntry): [number, number] {
 export interface RenameError {
   text: string;
   invalidName: boolean;
+  // The folder could not be read again after it.
+  stale?: boolean;
 }
 
 // RenameDialog asks for an item's new name. Its error shows in the dialog:
@@ -72,6 +75,7 @@ export function RenameDialog({
   error,
   onCancel,
   onEdit,
+  onReread,
   onSubmit,
 }: {
   entry: FileEntry;
@@ -80,6 +84,7 @@ export function RenameDialog({
   onCancel: () => void;
   // The name changed after an error.
   onEdit: () => void;
+  onReread: () => void;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
 }) {
   const input = useRef<HTMLInputElement>(null);
@@ -117,6 +122,11 @@ export function RenameDialog({
           {error && (
             <p className={styles.fileRenameError} id="file-rename-error" role="alert">
               {error.text}
+              {error.stale && (
+                <button type="button" disabled={busy} onClick={onReread}>
+                  {rereadLabel}
+                </button>
+              )}
             </p>
           )}
         </div>

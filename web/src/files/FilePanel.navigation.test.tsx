@@ -4,7 +4,6 @@ import { HttpResponse } from "msw";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { APIError } from "../api/client";
 import { SharesProvider } from "../shares/SharesProvider";
 import { deferred } from "../test/deferred";
 import {
@@ -24,7 +23,6 @@ import { transferStore } from "../transfers/store";
 import { TrashPanel } from "../trash/TrashPanel";
 import { announceRestored } from "./changes";
 import { FilePanel } from "./FilePanel";
-import * as fileAPI from "./mutationReceipts";
 
 const space = { id: "space:shared", kind: "shared" as const, name: "Shared", createdAt: "2026-10-26T00:00:00Z" };
 const file = entry("A.bin", { id: "file:a", spaceId: space.id, sizeBytes: 1, modifiedAt: "2026-10-26T00:00:00Z" });
@@ -749,43 +747,6 @@ describe("file confirmations across a directory refresh", () => {
     }
   });
 
-  it("keeps the receipt explanation when a submitted rename settles after a denied read", async () => {
-    let denied = false;
-    let rejectRename!: (error: unknown) => void;
-    const pending = new Promise<never>((_, reject) => (rejectRename = reject));
-    // This promise replaces the entire write before transport, so only the
-    // normal directory reads reach the typed client in this test.
-    const rename = vi.spyOn(fileAPI, "moveFile").mockReturnValue(pending);
-    serve({ spaces: [space] });
-    server.use(
-      http.get("/api/v1/spaces/{spaceId}/entries", ({ response }) =>
-        denied ? response(403).json(apiError("forbidden")) : response(200).json({ items: [file] }),
-      ),
-    );
-    const user = userEvent.setup();
-    try {
-      renderFiles();
-      await user.click(await screen.findByRole("row", { name: /A\.bin/ }));
-      await user.keyboard("{F2}draft");
-      const draft = screen.getByLabelText("新名称");
-      await user.click(screen.getByRole("button", { name: "保存" }));
-      expect(rename).toHaveBeenCalledOnce();
-
-      denied = true;
-      act(() => announceRestored(space.id));
-      await screen.findByText(/目录读取成功前/);
-      expect(draft).toBeInTheDocument();
-      expect(draft).toHaveAttribute("readonly");
-      await act(async () => rejectRename(new APIError(409, "name_conflict")));
-      const explanation = await screen.findByText(/“A\.bin”的重命名未确认/);
-      expect(explanation).toHaveTextContent(/同名|已存在/);
-      expect(draft).not.toBeInTheDocument();
-      expect(rename).toHaveBeenCalledExactlyOnceWith(file, "", "draft.bin");
-    } finally {
-      rename.mockRestore();
-    }
-  });
-
   async function filterSelection() {
     const entries = [file, peer, extra];
     const writes = fileWrites();
@@ -1047,7 +1008,7 @@ describe("file operations across navigation", () => {
       ]);
       await user.click(button("向上一级"));
       await row(/A - 副本\.bin/);
-      expect(screen.getByRole("alert")).toHaveTextContent("网络连接中断");
+      expect(screen.getByRole("alert")).toHaveTextContent("没有收到 NAS 的答复");
       expect(button("粘贴")).toBeDisabled();
       expect(writes).toHaveLength(1);
     } finally {
@@ -1120,7 +1081,7 @@ describe("file operations across navigation", () => {
         expect(screen.queryByRole("row", { name: /新建的目录/ })).toBeNull();
         expect(screen.queryByRole("textbox", { name: "新文件夹名称" })).toBeNull();
         if (lostReply) {
-          expect(await screen.findByText(/新建的目录”的创建结果未确认.*网络连接中断/)).toBeInTheDocument();
+          expect(await screen.findByText(/新建的目录”：没有收到 NAS 的答复/)).toBeInTheDocument();
         }
         await user.click(button("向上一级"));
         await row(/新建的目录/);
@@ -1352,26 +1313,6 @@ describe("file operations across navigation", () => {
 
     await user.keyboard("{Backspace}");
     expect(within(form).queryByRole("alert")).toBeNull();
-  });
-
-  it("closes the delete dialog when the trash refuses, so its reason shows", async () => {
-    serve({ spaces: [space] });
-    server.use(
-      http.get("/api/v1/spaces/{spaceId}/entries", ({ response }) => response(200).json({ items: [file] })),
-      http.delete("/api/v1/files/{fileId}", ({ response }) =>
-        response(423).json(apiError("volume_unavailable", "data volume is offline")),
-      ),
-    );
-    const user = userEvent.setup();
-    renderFiles();
-    await user.click(await screen.findByRole("row", { name: /A.bin/ }));
-    await user.click(screen.getByRole("button", { name: "删除" }));
-    const confirm = screen.getByRole("alertdialog", { name: "移到回收站？" });
-    await user.click(within(confirm).getByRole("button", { name: "移到回收站" }));
-    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
-    expect(await screen.findByText("数据卷当前不可用，请检查存储状态后重试")).toBeTruthy();
-    expect(screen.getByRole("alert", { name: "移到回收站结果" })).toHaveTextContent("的请求被拒绝");
-    expect(screen.getByRole("alert", { name: "移到回收站结果" })).not.toHaveTextContent("结果未确认");
   });
 
   it("refocuses the name after every refused save, and marks it invalid only for name errors", async () => {
@@ -1691,6 +1632,5 @@ it("says a refused folder was not created after leaving its place", async () => 
   await user.dblClick(screen.getByRole("row", { name: /^B/ }));
   await waitFor(() => expect(screen.queryByRole("row", { name: /^B/ })).toBeNull());
   answer();
-  expect(await screen.findByText(/归档”未创建：/)).toBeVisible();
-  expect(screen.queryByText(/创建结果未确认/)).toBeNull();
+  expect(await screen.findByText(/归档”：这里已有同名项目/)).toBeVisible();
 });

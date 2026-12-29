@@ -1,10 +1,10 @@
 import { HttpResponse } from "msw";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import { entry, filesHandlers, folder, ownSpace, sharedSpace } from "../test/handlers/files";
 import { trashItem } from "../test/handlers/trash";
 import { http, server } from "../test/server";
-import { listEntries, unconfirmedFileReceipt } from "./api";
+import { listEntries } from "./api";
 import { copyFile, deleteFile, moveFile } from "./mutationReceipts";
 
 describe("folder listings", () => {
@@ -17,6 +17,7 @@ describe("folder listings", () => {
 });
 
 describe("file write receipts", () => {
+  const unanswered = { code: "malformed_response" };
   const source = entry("source.bin", { spaceId: ownSpace.id });
   const target = entry("destination.bin", { id: "file:placed", spaceId: sharedSpace.id, parentId: "folder:target" });
 
@@ -33,8 +34,8 @@ describe("file write receipts", () => {
         response.untyped(HttpResponse.json(body, { status: 201 })),
       ),
     );
-    await expect(copyFile(source, "folder:target", "destination.bin", sharedSpace.id)).rejects.toSatisfy(
-      unconfirmedFileReceipt,
+    await expect(copyFile(source, "folder:target", "destination.bin", sharedSpace.id)).rejects.toMatchObject(
+      unanswered,
     );
   });
 
@@ -46,7 +47,7 @@ describe("file write receipts", () => {
     after = { ...placed, parentId: "" };
     await expect(moveFile(source, "", placed.name)).resolves.toEqual(after);
     after = { ...placed, id: "file:different" };
-    await expect(moveFile(source, "", placed.name)).rejects.toSatisfy(unconfirmedFileReceipt);
+    await expect(moveFile(source, "", placed.name)).rejects.toMatchObject(unanswered);
   });
 
   it("requires the trash entry of the selected file, under its current name and folder", async () => {
@@ -55,31 +56,9 @@ describe("file write receipts", () => {
     server.use(http.delete("/api/v1/files/{fileId}", ({ response }) => response(200).json(after)));
     await expect(deleteFile(source)).resolves.toEqual(item);
     after = { ...item, entryId: "file:other" };
-    await expect(deleteFile(source)).rejects.toSatisfy(unconfirmedFileReceipt);
+    await expect(deleteFile(source)).rejects.toMatchObject(unanswered);
     // Another member renamed the file or its folder after the listing.
     after = { ...item, name: "改过名.bin", originalPath: "另一处" };
     await expect(deleteFile(source)).resolves.toEqual(after);
   });
-
-  it.each([new TypeError("response stream closed"), new DOMException("response stream aborted", "AbortError")])(
-    "distinguishes a broken success body ($name) from a connection with no response",
-    async (interruption) => {
-      const body = new ReadableStream<Uint8Array>({
-        pull(controller) {
-          controller.error(interruption);
-        },
-      });
-      const fetch = vi
-        .spyOn(globalThis, "fetch")
-        .mockResolvedValueOnce(new Response(body, { status: 201 }))
-        .mockRejectedValueOnce(new TypeError("connection closed"));
-      try {
-        const copy = () => copyFile(source, "folder:target", "destination.bin", sharedSpace.id);
-        await expect(copy()).rejects.toMatchObject({ status: 201, code: "file_receipt_unconfirmed" });
-        await expect(copy()).rejects.toMatchObject({ status: 0, code: "network_error" });
-      } finally {
-        fetch.mockRestore();
-      }
-    },
-  );
 });

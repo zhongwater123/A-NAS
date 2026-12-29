@@ -556,23 +556,23 @@
   min-width: 0;
   flex: 1;
 }
-.file-browser > .paste-conflict {
+.file-browser > .paste-stop {
   flex-wrap: wrap;
   color: var(--color-text);
   background: var(--color-warning-soft);
 }
-.file-browser > .paste-conflict > svg {
+.file-browser > .paste-stop > svg {
   color: var(--color-warning);
 }
-.file-browser > .paste-conflict > span {
+.file-browser > .paste-stop > span {
   flex-basis: 240px;
 }
-.paste-conflict > div {
+.paste-stop > div {
   display: flex;
   gap: 6px;
   margin-left: auto;
 }
-.paste-conflict button {
+.paste-stop button {
   min-height: 28px;
   display: inline-flex;
   align-items: center;
@@ -584,7 +584,7 @@
   background: var(--color-surface);
   font-size: 11px;
 }
-.paste-conflict button svg {
+.paste-stop button svg {
   width: 13px;
   height: 13px;
 }
@@ -1535,6 +1535,9 @@
 .file-rename-dialog p.file-rename-error {
   margin-top: 7px;
   color: var(--color-danger);
+}
+.file-rename-error button {
+  margin-left: 8px;
 }
 .file-confirm-actions,
 .file-rename-dialog footer {

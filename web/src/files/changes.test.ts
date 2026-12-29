@@ -62,7 +62,7 @@ describe("what other windows hear about files", () => {
         entryId ? entry(body.name, body.replace ? { id: "file:restored-version" } : {}) : folder(body.name),
       ).handlers,
     );
-    await restoreTrash(item.id, item.name);
+    await restoreTrash(item, item.name, "ask");
     expect(restored).toHaveBeenLastCalledWith(ownSpace.id);
     await restoreCopy(
       { snapshotId: "snapshot:1", entryId: "entry:a" },
