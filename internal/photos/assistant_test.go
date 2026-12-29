@@ -17,249 +17,163 @@ import (
 
 func TestAssistantSeesOnlyTheMembersOwnAndSharedLibraries(t *testing.T) {
 	ctx := context.Background()
-	service, c, _ := newService(t)
-	alicePrivate, shared := libraries(t, service, alice)
+	service, clock, root := newService(t)
+	alicePrivate, shared := libraries(t, service, namedAlice)
 	adminPrivate, _ := libraries(t, service, admin)
-	importPhoto(t, service, alice, alicePrivate.ID, "", "beach-alice.png", pngBytes(t, 1))
-	importPhoto(t, service, admin, adminPrivate.ID, "", "beach-admin.png", pngBytes(t, 2))
-	importPhoto(t, service, bob, shared.ID, "", "beach-shared.png", pngBytes(t, 3))
-	// The administrator is viewing alice's private library right now.
-	assistant := photos.Principal{UserID: admin.UserID, Admin: true, Assistant: true, Viewing: []photos.ViewingGrant{
-		{GrantID: "grant:1", OwnerUserID: alice.UserID, ExpiresAt: c.Now().Add(time.Hour)},
+	importPhoto(t, service, namedAlice, alicePrivate.ID, "", "beach-alice.png", encodePNG(1))
+	own := importPhoto(t, service, admin, adminPrivate.ID, "", "beach-admin.png", encodePNG(1))
+	importPhoto(t, service, bob, shared.ID, "", "beach-shared.png", encodePNG(3))
+	// The administrator is viewing alice's private library right now; bob has
+	// never opened Photos.
+	viewer := photos.Principal{UserID: admin.UserID, Username: "admin", Admin: true, Viewing: []photos.ViewingGrant{
+		{GrantID: "grant:1", OwnerUserID: alice.UserID, ExpiresAt: clock.Now().Add(time.Hour)},
 	}}
+	assistantOfAdmin, assistantOfCarol := viewer, namedCarol
+	assistantOfAdmin.Assistant, assistantOfCarol.Assistant = true, true
+	before := everythingStored(t, catalogDB(t, root))
 
-	all, err := service.Libraries(ctx, assistant)
-	if err != nil {
-		t.Fatalf("Libraries() error = %v", err)
-	}
-	var ids []string
-	for _, lib := range all {
-		if lib.Viewing != nil {
-			t.Fatalf("assistant lists %+v through a viewing grant", lib)
-		}
-		ids = append(ids, lib.ID)
-	}
-	if want := []string{adminPrivate.ID, shared.ID}; !slices.Equal(ids, want) {
-		t.Fatalf("Libraries() = %v, want %v", ids, want)
-	}
-
-	if got := names(search(t, service, assistant, "beach").Assets); !slices.Equal(got, []string{"beach-admin.png", "beach-shared.png"}) &&
-		!slices.Equal(got, []string{"beach-shared.png", "beach-admin.png"}) {
-		t.Fatalf("Search() = %v, want the administrator's own and the shared photo", got)
-	}
-	if _, err := service.Search(ctx, assistant, photos.SearchRequest{Query: "beach", Viewing: alicePrivate.ID}); !errors.Is(err, photos.ErrNotFound) {
-		t.Fatalf("Search() in the viewed library error = %v, want ErrNotFound", err)
-	}
-	if _, err := service.Timeline(ctx, assistant, alicePrivate.ID, "", 10); !errors.Is(err, photos.ErrNotFound) {
-		t.Fatalf("Timeline() of the viewed library error = %v, want ErrNotFound", err)
-	}
-	if _, err := service.TagCounts(ctx, assistant, alicePrivate.ID); !errors.Is(err, photos.ErrNotFound) {
-		t.Fatalf("TagCounts() of the viewed library error = %v, want ErrNotFound", err)
-	}
-}
-
-func TestAssistantCreatesNothingForAMemberWhoNeverOpenedPhotos(t *testing.T) {
-	ctx := context.Background()
-	service, _, _ := newService(t)
-	_, shared := libraries(t, service, alice)
-	importPhoto(t, service, alice, shared.ID, "", "family.png", pngBytes(t, 4))
-	bobsAssistant := photos.Principal{UserID: bob.UserID, Username: "bob", Assistant: true}
-
-	for range 2 {
-		all, err := service.Libraries(ctx, bobsAssistant)
+	for _, test := range []struct {
+		assistant photos.Principal
+		libraries []string
+		found     []string
+	}{
+		{assistantOfAdmin, []string{adminPrivate.ID, shared.ID}, []string{"beach-admin.png", "beach-shared.png"}},
+		{assistantOfCarol, []string{shared.ID}, []string{"beach-shared.png"}},
+	} {
+		all, err := service.Libraries(ctx, test.assistant)
 		if err != nil {
 			t.Fatalf("Libraries() error = %v", err)
 		}
-		if len(all) != 1 || all[0].ID != shared.ID {
-			t.Fatalf("Libraries() = %+v, want only the shared library", all)
+		var ids []string
+		for _, lib := range all {
+			if lib.Viewing != nil {
+				t.Errorf("the assistant lists %+v through a viewing grant", lib)
+			}
+			ids = append(ids, lib.ID)
 		}
-		if got := names(search(t, service, bobsAssistant, "family").Assets); !slices.Equal(got, []string{"family.png"}) {
-			t.Fatalf("Search() = %v, want the shared photo", got)
+		if !slices.Equal(ids, test.libraries) {
+			t.Errorf("%s: Libraries() = %v, want %v", test.assistant.Username, ids, test.libraries)
 		}
-		if _, err := service.TagCounts(ctx, bobsAssistant, ""); err != nil {
-			t.Fatalf("TagCounts() error = %v", err)
+		if got := slices.Sorted(slices.Values(names(search(t, service, test.assistant, "beach").Assets))); !slices.Equal(got, test.found) {
+			t.Errorf("%s: Search() = %v, want %v", test.assistant.Username, got, test.found)
+		}
+		if _, err := service.TagCounts(ctx, test.assistant, ""); err != nil {
+			t.Errorf("%s: TagCounts() error = %v", test.assistant.Username, err)
+		}
+	}
+	unchanged(t, catalogDB(t, root), before)
+
+	for name, read := range map[string]func() error{
+		"Search": func() error {
+			_, err := service.Search(ctx, assistantOfAdmin, photos.SearchRequest{Query: "beach", Viewing: alicePrivate.ID})
+			return err
+		},
+		"Timeline":  func() error { _, err := service.Timeline(ctx, assistantOfAdmin, alicePrivate.ID, "", 10); return err },
+		"TagCounts": func() error { _, err := service.TagCounts(ctx, assistantOfAdmin, alicePrivate.ID); return err },
+	} {
+		if err := read(); !errors.Is(err, photos.ErrNotFound) {
+			t.Errorf("%s() in the viewed library error = %v, want ErrNotFound", name, err)
+		}
+	}
+	// Whoever else keeps the photo is told to the member alone.
+	for p, want := range map[*photos.Principal][]string{&viewer: {"alice"}, &assistantOfAdmin: nil} {
+		if asset, err := service.Get(ctx, *p, own.ID); err != nil || !slices.Equal(asset.AlsoKeptBy, want) {
+			t.Errorf("Get() by the assistant (%v) = kept by %v too, %v; want %v", p.Assistant, asset.AlsoKeptBy, err, want)
 		}
 	}
 }
 
 func TestAssistantChangesNothing(t *testing.T) {
 	ctx := context.Background()
-	service := labelService(t, filepath.Join(t.TempDir(), "photos"), &colorEmbedder{}, colourLabels(t, "colour-1"))
-	member := photos.Principal{UserID: alice.UserID, Username: "alice"}
-	alicePrivate, shared := libraries(t, service, member)
-	directory, err := service.CreateDirectory(ctx, member, alicePrivate.ID, "", "Trip")
-	if err != nil {
-		t.Fatalf("CreateDirectory() error = %v", err)
-	}
-	own := importPhoto(t, service, member, alicePrivate.ID, "", "own.png", pngBytes(t, 5))
-	tagged := importPhoto(t, service, member, alicePrivate.ID, directory.ID, "tagged.png", pngBytes(t, 7))
-	if _, err := service.AddTag(ctx, member, tagged.ID, "青岛"); err != nil {
-		t.Fatalf("AddTag() error = %v", err)
-	}
-	album, err := service.CreateAlbum(ctx, member, alicePrivate.ID, "Trip")
-	if err != nil {
-		t.Fatalf("CreateAlbum() error = %v", err)
-	}
-	if _, err := service.AddToAlbum(ctx, member, album.ID, tagged.ID); err != nil {
-		t.Fatalf("AddToAlbum() error = %v", err)
-	}
-	trashed := importPhoto(t, service, member, alicePrivate.ID, "", "old.png", pngBytes(t, 6))
-	if _, err := service.Trash(ctx, member, trashed.ID); err != nil {
-		t.Fatalf("Trash() error = %v", err)
-	}
+	member := namedAlice
 	// The assistant acts for alice; the name it carries must not rename her library.
 	assistant := photos.Principal{UserID: alice.UserID, Username: "someone-else", Assistant: true}
+	root, worker := filepath.Join(t.TempDir(), "photos"), newFacingEmbedder()
+	service := openAI(t, root, photos.Options{AI: worker, Labels: colourLabels(t, "fake-1"),
+		People: []photos.PeopleCalibration{{Kind: photos.OccurrenceFace, Model: "faces-1", Threshold: 0.9, MinCore: 3}}})
+	private, shared := libraries(t, service, member)
+	imported := importPeople(t, service, private, map[string][]int{"r1": {0}, "r2": {0}, "r3": {0}, "g1": {1}, "g2": {1}, "g3": {1}})
+	own, tagged, trashed := imported["r1"], imported["r2"], imported["g3"]
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	directory, err := service.CreateDirectory(ctx, member, private.ID, "", "Trip")
+	must(err)
+	album, err := service.CreateAlbum(ctx, member, private.ID, "Trip")
+	must(err)
+	_, err = service.AddTag(ctx, member, tagged.ID, "青岛")
+	must(err)
+	_, err = service.AddToAlbum(ctx, member, album.ID, tagged.ID)
+	must(err)
+	organise(t, service, worker)
+	found := people(t, service, assistant, false)
+	if len(found) != 2 || found[0].CanChange || found[1].CanChange {
+		t.Fatalf("the assistant's People() = %+v, want two it may not change", found)
+	}
+	face := inPhoto(t, service, own.ID)[0].OccurrenceID
+	_, err = service.Trash(ctx, member, trashed.ID)
+	must(err)
+	before := everythingStored(t, catalogDB(t, root))
 
-	writes := map[string]func() error{
+	name, hide := "Beach", true
+	for what, write := range map[string]func() error{
 		"tag":           func() error { _, err := service.AddTag(ctx, assistant, own.ID, "海边"); return err },
 		"untag":         func() error { _, err := service.RemoveTag(ctx, assistant, tagged.ID, "青岛"); return err },
 		"hide-ai-label": func() error { _, err := service.HideAILabel(ctx, assistant, own.ID, "red"); return err },
 		"rename": func() error {
-			_, err := service.Update(ctx, assistant, own.ID, photos.AssetUpdate{Name: new("renamed.png")})
+			_, err := service.Update(ctx, assistant, own.ID, photos.AssetUpdate{Name: &name})
 			return err
 		},
 		"move": func() error {
 			_, err := service.Update(ctx, assistant, own.ID, photos.AssetUpdate{DirectoryID: &directory.ID})
 			return err
 		},
-		"trash": func() error { _, err := service.Trash(ctx, assistant, own.ID); return err },
-		"album": func() error {
-			_, err := service.CreateAlbum(ctx, assistant, alicePrivate.ID, "Beach")
-			return err
-		},
-		"rename-album":      func() error { _, err := service.RenameAlbum(ctx, assistant, album.ID, "Beach"); return err },
+		"trash":             func() error { _, err := service.Trash(ctx, assistant, own.ID); return err },
+		"album":             func() error { _, err := service.CreateAlbum(ctx, assistant, private.ID, name); return err },
+		"rename-album":      func() error { _, err := service.RenameAlbum(ctx, assistant, album.ID, name); return err },
 		"delete-album":      func() error { return service.DeleteAlbum(ctx, assistant, album.ID) },
 		"add-to-album":      func() error { _, err := service.AddToAlbum(ctx, assistant, album.ID, own.ID); return err },
 		"remove-from-album": func() error { return service.RemoveFromAlbum(ctx, assistant, album.ID, tagged.ID) },
-		"directory": func() error {
-			_, err := service.CreateDirectory(ctx, assistant, shared.ID, "", "Trip")
-			return err
-		},
+		"directory":         func() error { _, err := service.CreateDirectory(ctx, assistant, shared.ID, "", name); return err },
 		"rename-directory": func() error {
-			_, err := service.UpdateDirectory(ctx, assistant, directory.ID, photos.DirectoryUpdate{Name: new("Beach")})
+			_, err := service.UpdateDirectory(ctx, assistant, directory.ID, photos.DirectoryUpdate{Name: &name})
 			return err
 		},
 		"delete-directory": func() error { return service.DeleteDirectory(ctx, assistant, directory.ID) },
-		"empty-trash": func() error {
-			_, err := service.EmptyTrash(ctx, assistant, alicePrivate.ID, time.Now())
+		"empty-trash":      func() error { _, err := service.EmptyTrash(ctx, assistant, private.ID, time.Now()); return err },
+		"open":             func() error { _, err := service.Open(ctx, assistant, own.ID); return err },
+		"thumbnail":        func() error { _, err := service.Thumbnail(ctx, assistant, own.ID); return err },
+		"name-person": func() error {
+			_, err := service.UpdatePerson(ctx, assistant, found[0].ID, photos.PersonChange{Name: &name})
 			return err
 		},
-		"open":      func() error { _, err := service.Open(ctx, assistant, own.ID); return err },
-		"thumbnail": func() error { _, err := service.Thumbnail(ctx, assistant, own.ID); return err },
-	}
-	for name, write := range writes {
+		"hide-person": func() error {
+			_, err := service.UpdatePerson(ctx, assistant, found[0].ID, photos.PersonChange{Hidden: &hide})
+			return err
+		},
+		"merge-people":       func() error { _, err := service.MergePeople(ctx, assistant, found[1].ID, found[0].ID); return err },
+		"remove-from-person": func() error { return service.RemoveFromPerson(ctx, assistant, found[0].ID, own.ID) },
+		"say-who": func() error {
+			_, err := service.AssignOccurrence(ctx, assistant, own.ID, face, found[1].ID, "")
+			return err
+		},
+		"people-off":        func() error { _, err := service.SetPeople(ctx, assistant, private.ID, false); return err },
+		"shared-people-off": func() error { _, err := service.SetPeople(ctx, assistant, shared.ID, false); return err },
+	} {
 		if err := write(); !errors.Is(err, photos.ErrForbidden) {
-			t.Errorf("%s error = %v, want ErrForbidden", name, err)
+			t.Errorf("%s error = %v, want ErrForbidden", what, err)
 		}
 	}
 	// Restoring needs the right to change, so the trash stays out of sight.
 	if _, err := service.Get(ctx, assistant, trashed.ID); !errors.Is(err, photos.ErrNotFound) {
 		t.Errorf("Get() of a trashed photo error = %v, want ErrNotFound", err)
 	}
-	for _, check := range []struct {
-		asset      photos.Asset
-		name       string
-		directory  string
-		tags, albs int
-	}{{own, "own.png", "", 0, 0}, {tagged, "tagged.png", directory.ID, 1, 1}} {
-		asset, err := service.Get(ctx, member, check.asset.ID)
-		if err != nil {
-			t.Fatalf("Get() error = %v", err)
-		}
-		if asset.Name != check.name || asset.DirectoryID != check.directory || asset.Trash != nil ||
-			len(asset.Tags) != check.tags || len(asset.Albums) != check.albs {
-			t.Fatalf("photo after the assistant's attempts = %+v", asset)
-		}
-	}
 	all, err := service.Libraries(ctx, assistant)
-	if err != nil {
-		t.Fatalf("Libraries() error = %v", err)
+	if err != nil || all[0].ID != private.ID || all[0].OwnerName != "alice" || all[0].CanSetPeople || all[1].CanSetPeople {
+		t.Errorf("the assistant's Libraries() = %+v, %v; want alice's, still named alice, people not its to switch", all, err)
 	}
-	if all[0].ID != alicePrivate.ID || all[0].OwnerName != "alice" {
-		t.Fatalf("own library = %+v, want alice's, still named alice", all[0])
-	}
-}
-
-func TestAssistantChangesNoPeople(t *testing.T) {
-	ctx := context.Background()
-	service, _ := newPeopleService(t)
-	private, shared := libraries(t, service, alice)
-	var first photos.Asset
-	for i, painted := range []int{0, 0, 0, 1, 1, 1} {
-		asset := importPhoto(t, service, alice, private.ID, "", string(rune('a'+i))+".png", peoplePhoto(t, uint8(i), painted))
-		if i == 0 {
-			first = asset
-		}
-	}
-	organise(t, service, newFacingEmbedder())
-	found := people(t, service, alice, false)
-	if len(found) != 2 {
-		t.Fatalf("People() = %+v, want two", found)
-	}
-	assistant := photos.Principal{UserID: alice.UserID, Username: "alice", Assistant: true}
-
-	name, hide := "小明", true
-	writes := map[string]func() error{
-		"name": func() error {
-			_, err := service.UpdatePerson(ctx, assistant, found[0].ID, photos.PersonChange{Name: &name})
-			return err
-		},
-		"hide": func() error {
-			_, err := service.UpdatePerson(ctx, assistant, found[0].ID, photos.PersonChange{Hidden: &hide})
-			return err
-		},
-		"merge":  func() error { _, err := service.MergePeople(ctx, assistant, found[1].ID, found[0].ID); return err },
-		"remove": func() error { return service.RemoveFromPerson(ctx, assistant, found[0].ID, first.ID) },
-		"people-off": func() error {
-			_, err := service.SetPeople(ctx, assistant, private.ID, false)
-			return err
-		},
-		"shared-people-off": func() error {
-			_, err := service.SetPeople(ctx, assistant, shared.ID, false)
-			return err
-		},
-	}
-	for what, write := range writes {
-		if err := write(); !errors.Is(err, photos.ErrForbidden) {
-			t.Errorf("%s error = %v, want ErrForbidden", what, err)
-		}
-	}
-	if after := people(t, service, alice, false); len(after) != 2 || after[0].Name != "" || after[1].Name != "" {
-		t.Fatalf("People() after the assistant's attempts = %+v", after)
-	}
-	for _, person := range people(t, service, assistant, false) {
-		if person.CanChange {
-			t.Errorf("assistant may change %+v", person)
-		}
-	}
-	all, err := service.Libraries(ctx, assistant)
-	if err != nil {
-		t.Fatalf("Libraries() error = %v", err)
-	}
-	for _, lib := range all {
-		if lib.CanSetPeople || (lib.ID == private.ID && !lib.People) {
-			t.Errorf("assistant's library = %+v, want people on and not its to switch", lib)
-		}
-	}
-}
-
-func TestAssistantSeesNoOtherMembersNames(t *testing.T) {
-	ctx := context.Background()
-	service, _, _ := newService(t)
-	aliceNamed := photos.Principal{UserID: alice.UserID, Username: "alice"}
-	bobNamed := photos.Principal{UserID: bob.UserID, Username: "bob"}
-	alicePrivate, _ := libraries(t, service, aliceNamed)
-	bobPrivate, _ := libraries(t, service, bobNamed)
-	same := pngBytes(t, 8)
-	photo := importPhoto(t, service, aliceNamed, alicePrivate.ID, "", "same.png", same)
-	importPhoto(t, service, bobNamed, bobPrivate.ID, "", "same.png", same)
-
-	asset, err := service.Get(ctx, aliceNamed, photo.ID)
-	if err != nil || !slices.Equal(asset.AlsoKeptBy, []string{"bob"}) {
-		t.Fatalf("member's view = %+v, %v; want bob in AlsoKeptBy", asset.AlsoKeptBy, err)
-	}
-	asset, err = service.Get(ctx, photos.Principal{UserID: alice.UserID, Username: "alice", Assistant: true}, photo.ID)
-	if err != nil || len(asset.AlsoKeptBy) != 0 {
-		t.Fatalf("assistant's view = %+v, %v; want no other member's name", asset.AlsoKeptBy, err)
-	}
+	unchanged(t, catalogDB(t, root), before)
 }

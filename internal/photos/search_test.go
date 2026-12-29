@@ -4,13 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/jpeg"
 	"image/png"
 	"math"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -110,14 +110,8 @@ var (
 
 func searchService(t *testing.T) (*photos.Service, *colorEmbedder, *clocktest.Clock) {
 	t.Helper()
-	c := newClock()
-	embedder := &colorEmbedder{}
-	service, err := photos.Open(filepath.Join(t.TempDir(), "photos"), photos.Options{Now: c.Now, DisableCapacityReserve: true, AI: embedder})
-	if err != nil {
-		t.Fatalf("Open() error = %v", err)
-	}
-	t.Cleanup(func() { _ = service.Close() })
-	return service, embedder, c
+	clock, embedder := newClock(), &colorEmbedder{}
+	return openAI(t, "", photos.Options{Now: clock.Now, AI: embedder}), embedder, clock
 }
 
 // index renders the thumbnails and vectors of everything imported so far.
@@ -144,38 +138,8 @@ func names(assets []photos.Asset) []string {
 	return result
 }
 
-func TestSearchRanksTheCallersPhotosByMeaning(t *testing.T) {
-	service, embedder, _ := searchService(t)
-	alicePrivate, shared := libraries(t, service, namedAlice)
-	bobPrivate, _ := libraries(t, service, namedBob)
-	importPhoto(t, service, namedAlice, alicePrivate.ID, "", "a.png", red)
-	importPhoto(t, service, namedAlice, alicePrivate.ID, "", "b.png", blue)
-	importPhoto(t, service, namedBob, shared.ID, "", "c.png", solidPNG(210, 40, 40))
-	importPhoto(t, service, namedBob, bobPrivate.ID, "", "bobs red.png", solidPNG(230, 20, 20))
-	trashed := importPhoto(t, service, namedAlice, alicePrivate.ID, "", "d.png", solidPNG(200, 40, 40))
-	if _, err := service.Trash(context.Background(), namedAlice, trashed.ID); err != nil {
-		t.Fatal(err)
-	}
-	index(t, service, embedder)
-
-	page := search(t, service, namedAlice, "红色的花")
-	if !page.Semantic {
-		t.Fatal("Semantic = false with the Worker available")
-	}
-	// Bob's private photo and the trashed one never appear, however close.
-	// Nothing visible is cut off: the blue photo follows the two red ones as
-	// less related.
-	if got := names(page.Assets); !slices.Equal(got, []string{"a.png", "c.png", "b.png"}) || page.Closest != 2 {
-		t.Fatalf("results = %v, closest %d; want Alice's red photo first, the blue one after the closest two, and only what she can see", got, page.Closest)
-	}
-	if page := search(t, service, namedAlice, "蓝天"); names(page.Assets)[0] != "b.png" || page.Closest != 1 {
-		t.Fatalf("blue query ranks %v, closest %d", names(page.Assets), page.Closest)
-	}
-	if got := names(search(t, service, namedBob, "红色").Assets); !slices.Equal(got, []string{"bobs red.png", "c.png"}) {
-		t.Fatalf("Bob's results = %v, want his own and the shared photo only", got)
-	}
-}
-
+// Name matches come first, then the closest photos by meaning; nothing the
+// caller can see is cut off. Without the Worker names still match.
 func TestSearchPutsNameMatchesFirstAndFallsBackToNames(t *testing.T) {
 	service, embedder, _ := searchService(t)
 	private, _ := libraries(t, service, namedAlice)
@@ -183,23 +147,24 @@ func TestSearchPutsNameMatchesFirstAndFallsBackToNames(t *testing.T) {
 	importPhoto(t, service, namedAlice, private.ID, "", "蓝色的车.png", green)
 	importPhoto(t, service, namedAlice, private.ID, "", "sea.png", blue)
 	index(t, service, embedder)
-
-	// The name match belongs to the closest group; the red photo is less
-	// related.
-	if page := search(t, service, namedAlice, "蓝色"); !slices.Equal(names(page.Assets), []string{"蓝色的车.png", "sea.png", "red.png"}) || page.Closest != 2 {
-		t.Fatalf("results = %v, closest %d; want the name match before the closest colour", names(page.Assets), page.Closest)
-	}
-	embedder.setUnavailable(true)
-	page := search(t, service, namedAlice, "蓝色")
-	if page.Semantic || page.Closest != 1 || !slices.Equal(names(page.Assets), []string{"蓝色的车.png"}) {
-		t.Fatalf("without the Worker: semantic=%v results=%v closest %d, want names only", page.Semantic, names(page.Assets), page.Closest)
-	}
-	if page := search(t, service, namedAlice, "RED"); !slices.Equal(names(page.Assets), []string{"red.png"}) {
-		t.Fatalf("name matching ignores case: %v", names(page.Assets))
+	for _, test := range []struct {
+		workerAway  bool
+		query, want string
+	}{
+		{false, "红色的花", "true [red.png 蓝色的车.png sea.png], names 0, closest 1"},
+		{false, "蓝色", "true [蓝色的车.png sea.png red.png], names 1, closest 2"},
+		{true, "蓝色", "false [蓝色的车.png], names 1, closest 1"},
+		{true, "RED", "false [red.png], names 1, closest 1"},
+	} {
+		embedder.setUnavailable(test.workerAway)
+		page := search(t, service, namedAlice, test.query)
+		if got := fmt.Sprintf("%v %v, names %d, closest %d", page.Semantic, names(page.Assets), page.Names, page.Closest); got != test.want {
+			t.Errorf("Search(%s), Worker away %v = %s\nwant %s", test.query, test.workerAway, got, test.want)
+		}
 	}
 }
 
-func TestSearchPagesWithoutRepeatsAndRejectsBadInput(t *testing.T) {
+func TestSearchPagesWithoutRepeats(t *testing.T) {
 	service, embedder, _ := searchService(t)
 	private, _ := libraries(t, service, namedAlice)
 	// Four shades of green close to the best match, then two that are not.
@@ -208,137 +173,111 @@ func TestSearchPagesWithoutRepeatsAndRejectsBadInput(t *testing.T) {
 		importPhoto(t, service, namedAlice, private.ID, "", string(rune('a'+i))+".png", content)
 	}
 	index(t, service, embedder)
-	ctx := context.Background()
 
-	all := search(t, service, namedAlice, "绿")
-	var paged []string
-	cursor := ""
-	for range 10 {
-		page, err := service.Search(ctx, namedAlice, photos.SearchRequest{Query: "绿", Cursor: cursor, Limit: 2})
-		if err != nil {
-			t.Fatalf("Search() page error = %v", err)
-		}
+	all := names(search(t, service, namedAlice, "绿").Assets)
+	if len(all) != 6 || !slices.Equal(all[4:], []string{"e.png", "f.png"}) {
+		t.Fatalf("results = %v, want the greens first and the red photo last", all)
+	}
+	paged := everyPage(t, func(cursor string) ([]photos.Asset, string, error) {
+		page, err := service.Search(context.Background(), namedAlice, photos.SearchRequest{Query: "绿", Cursor: cursor, Limit: 2})
 		// Every page tells where the closest group ends among all results.
-		if page.Closest != 4 {
-			t.Fatalf("a page says the closest group has %d photos, want 4", page.Closest)
+		if page.Closest != 4 || len(page.Assets) != 2 {
+			t.Errorf("a page has %d photos and says the closest group has %d, want 2 and 4", len(page.Assets), page.Closest)
 		}
-		paged = append(paged, names(page.Assets)...)
-		if cursor = page.Next; cursor == "" {
-			break
-		}
-	}
-	if got := names(all.Assets); !slices.Equal(paged, got) || len(got) != 6 || got[5] != "f.png" || all.Closest != 4 {
-		t.Fatalf("pages = %v, want %v with the red photo last and 4 closest (got %d)", paged, got, all.Closest)
-	}
-	for _, query := range []string{"", "   ", strings.Repeat("猫", photos.MaxQueryRunes+1)} {
-		if _, err := service.Search(ctx, namedAlice, photos.SearchRequest{Query: query}); !errors.Is(err, photos.ErrInvalidQuery) {
-			t.Fatalf("Search(%d runes) error = %v, want ErrInvalidQuery", len([]rune(query)), err)
-		}
-	}
-	if _, err := service.Search(ctx, namedAlice, photos.SearchRequest{Query: "绿", Cursor: "not a cursor"}); !errors.Is(err, photos.ErrInvalidCursor) {
-		t.Fatalf("Search() with a bad cursor error = %v", err)
-	}
-	if _, err := service.Search(ctx, photos.Principal{}, photos.SearchRequest{Query: "绿"}); !errors.Is(err, photos.ErrForbidden) {
-		t.Fatalf("Search() without a principal error = %v", err)
+		return page.Assets, page.Next, err
+	})
+	if !slices.Equal(names(paged), all) {
+		t.Fatalf("pages = %v, want %v", names(paged), all)
 	}
 }
 
-func TestSearchFollowsNewVectorsAndPurges(t *testing.T) {
-	service, embedder, _ := searchService(t)
+// Search finds what the caller sees: their library and the shared one,
+// never the trash, and a library of someone else's only while they view it
+// and ask for it. Narrowing it to one library stays within that scope; what is
+// outside is as missing.
+func TestSearchStaysInTheCallersScope(t *testing.T) {
 	ctx := context.Background()
-	alicePrivate, _ := libraries(t, service, namedAlice)
-	first := importPhoto(t, service, namedAlice, alicePrivate.ID, "", "first.png", red)
-	index(t, service, embedder)
-	if got := names(search(t, service, namedAlice, "红").Assets); !slices.Equal(got, []string{"first.png"}) {
-		t.Fatalf("results = %v", got)
-	}
-
-	// The index is loaded now; a photo indexed later still shows up.
-	importPhoto(t, service, namedAlice, alicePrivate.ID, "", "second.png", solidPNG(250, 10, 10))
-	index(t, service, embedder)
-	if got := names(search(t, service, namedAlice, "红").Assets); len(got) != 2 {
-		t.Fatalf("results after a new vector = %v", got)
-	}
-	if _, err := service.Trash(ctx, namedAlice, first.ID); err != nil {
+	service, embedder, clock := searchService(t)
+	alices, shared := libraries(t, service, namedAlice)
+	bobs, _ := libraries(t, service, namedBob)
+	importPhoto(t, service, namedAlice, alices.ID, "", "alice.png", red)
+	importPhoto(t, service, namedBob, shared.ID, "", "shared.png", solidPNG(200, 50, 50))
+	importPhoto(t, service, namedBob, bobs.ID, "", "bob.png", solidPNG(230, 20, 20))
+	trashed := importPhoto(t, service, namedAlice, alices.ID, "", "trashed.png", solidPNG(200, 40, 40))
+	if _, err := service.Trash(ctx, namedAlice, trashed.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := service.Purge(ctx, namedAlice, first.ID); err != nil {
+	index(t, service, embedder)
+	viewer := photos.Principal{UserID: "user:admin", Admin: true, Viewing: []photos.ViewingGrant{
+		{GrantID: "grant:1", OwnerUserID: namedAlice.UserID, ExpiresAt: clock.Now().Add(time.Hour)},
+	}}
+	finds := func(name string, p photos.Principal, request photos.SearchRequest, wantErr error, want ...string) {
+		t.Helper()
+		request.Query = "红"
+		page, err := service.Search(ctx, p, request)
+		if got := names(page.Assets); !errors.Is(err, wantErr) || !slices.Equal(got, want) {
+			t.Errorf("%s: Search() = %v, %v; want %v, %v", name, got, err, want, wantErr)
+		}
+	}
+	finds("alice", namedAlice, photos.SearchRequest{}, nil, "alice.png", "shared.png")
+	finds("bob", namedBob, photos.SearchRequest{}, nil, "bob.png", "shared.png")
+	finds("her own library", namedAlice, photos.SearchRequest{Library: alices.ID}, nil, "alice.png")
+	finds("the shared library", namedAlice, photos.SearchRequest{Library: shared.ID}, nil, "shared.png")
+	finds("another member's library", namedAlice, photos.SearchRequest{Library: bobs.ID}, photos.ErrNotFound)
+	finds("viewing her own library", namedAlice, photos.SearchRequest{Viewing: alices.ID}, nil, "alice.png", "shared.png")
+	finds("viewing without a grant", namedBob, photos.SearchRequest{Viewing: alices.ID}, photos.ErrNotFound)
+
+	finds("a viewer not asking for it", viewer, photos.SearchRequest{}, nil, "shared.png")
+	finds("a viewer", viewer, photos.SearchRequest{Viewing: alices.ID}, nil, "alice.png", "shared.png")
+	finds("the viewed library alone", viewer, photos.SearchRequest{Viewing: alices.ID, Library: alices.ID}, nil, "alice.png")
+	finds("narrowed to it without viewing", viewer, photos.SearchRequest{Library: alices.ID}, photos.ErrNotFound)
+	clock.Advance(time.Hour)
+	finds("an expired grant", viewer, photos.SearchRequest{Viewing: alices.ID}, photos.ErrNotFound)
+
+	finds("no caller", photos.Principal{}, photos.SearchRequest{}, photos.ErrForbidden)
+	finds("a bad cursor", namedAlice, photos.SearchRequest{Cursor: "not a cursor"}, photos.ErrInvalidCursor)
+	for query, want := range map[string]error{"": photos.ErrInvalidQuery, "   ": photos.ErrInvalidQuery,
+		strings.Repeat("猫", photos.MaxQueryRunes): nil, strings.Repeat("猫", photos.MaxQueryRunes+1): photos.ErrInvalidQuery} {
+		if _, err := service.Search(ctx, namedAlice, photos.SearchRequest{Query: query}); !errors.Is(err, want) {
+			t.Errorf("Search(%d bytes) error = %v, want %v", len(query), err, want)
+		}
+	}
+}
+
+// The family center asks which of a channel's photos a reader can see; the
+// answer is the photo Policy's, whoever asks.
+func TestLookupAnswersByTheReadersPolicy(t *testing.T) {
+	ctx := context.Background()
+	service, _, _ := newService(t)
+	alicePrivate, shared := libraries(t, service, alice)
+	inShared := importPhoto(t, service, alice, shared.ID, "", "shared.png", encodePNG(1))
+	inPrivate := importPhoto(t, service, alice, alicePrivate.ID, "", "private.png", encodePNG(2))
+	trashed := importPhoto(t, service, alice, shared.ID, "", "trashed.png", encodePNG(3))
+	if _, err := service.Trash(ctx, alice, trashed.ID); err != nil {
 		t.Fatal(err)
 	}
-	if got := names(search(t, service, namedAlice, "红").Assets); !slices.Equal(got, []string{"second.png"}) {
-		t.Fatalf("results after a purge = %v", got)
+	ids := []string{inShared.ID, inPrivate.ID, trashed.ID, "photo:missing", inShared.ID}
+	for _, test := range []struct {
+		p    photos.Principal
+		want map[string]bool
+	}{{alice, map[string]bool{inShared.ID: true, inPrivate.ID: false}}, {bob, map[string]bool{inShared.ID: true}}} {
+		items, err := service.Lookup(ctx, test.p, ids)
+		got := map[string]bool{}
+		for _, item := range items {
+			got[item.Asset.ID] = item.Shared
+		}
+		if err != nil || len(items) != len(test.want) || fmt.Sprint(got) != fmt.Sprint(test.want) {
+			t.Errorf("%s sees %v, %v; want, by whether it is shared, %v", test.p.UserID, got, err, test.want)
+		}
 	}
-
-}
-
-// An administrator searches a member's private library only while viewing it,
-// and only when asking for it; ordinary searches never mix it in.
-func TestSearchAddsAViewedLibraryOnlyOnRequest(t *testing.T) {
-	service, embedder, c := searchService(t)
-	ctx := context.Background()
-	alicePrivate, shared := libraries(t, service, namedAlice)
-	importPhoto(t, service, namedAlice, alicePrivate.ID, "", "alice.png", red)
-	importPhoto(t, service, namedBob, shared.ID, "", "shared.png", solidPNG(200, 50, 50))
-	index(t, service, embedder)
-	admin := photos.Principal{UserID: "user:admin", Admin: true, Viewing: []photos.ViewingGrant{
-		{GrantID: "grant:1", OwnerUserID: namedAlice.UserID, ExpiresAt: c.Now().Add(time.Hour)},
-	}}
-	viewingAlice := func(p photos.Principal) ([]string, error) {
-		page, err := service.Search(ctx, p, photos.SearchRequest{Query: "红", Viewing: alicePrivate.ID})
-		return names(page.Assets), err
+	if _, err := service.Lookup(ctx, photos.Principal{}, ids); !errors.Is(err, photos.ErrForbidden) {
+		t.Errorf("a lookup without a caller = %v", err)
 	}
-
-	if got := names(search(t, service, admin, "红").Assets); !slices.Equal(got, []string{"shared.png"}) {
-		t.Fatalf("an ordinary search by a viewing administrator found %v", got)
+	most := slices.Repeat([]string{"photo:missing"}, photos.MaxLookup)
+	if _, err := service.Lookup(ctx, alice, most); err != nil {
+		t.Errorf("a lookup of %d photos = %v", len(most), err)
 	}
-	if got, err := viewingAlice(admin); err != nil || !slices.Equal(got, []string{"alice.png", "shared.png"}) {
-		t.Fatalf("searching the viewed library = %v, %v", got, err)
-	}
-	if _, err := viewingAlice(namedBob); !errors.Is(err, photos.ErrNotFound) {
-		t.Fatalf("a member naming another member's library error = %v, want ErrNotFound", err)
-	}
-	if got, err := viewingAlice(namedAlice); err != nil || !slices.Equal(got, []string{"alice.png", "shared.png"}) {
-		t.Fatalf("the owner naming her own library = %v, %v", got, err)
-	}
-	c.Advance(2 * time.Hour)
-	if _, err := viewingAlice(admin); !errors.Is(err, photos.ErrNotFound) {
-		t.Fatalf("an expired grant error = %v, want ErrNotFound", err)
-	}
-}
-
-func TestSearchNarrowsToOneLibraryOfItsScope(t *testing.T) {
-	service, embedder, c := searchService(t)
-	ctx := context.Background()
-	alicePrivate, shared := libraries(t, service, namedAlice)
-	bobPrivate, _ := libraries(t, service, namedBob)
-	importPhoto(t, service, namedAlice, alicePrivate.ID, "", "alice.png", red)
-	importPhoto(t, service, namedBob, shared.ID, "", "shared.png", solidPNG(200, 50, 50))
-	importPhoto(t, service, namedBob, bobPrivate.ID, "", "bob.png", solidPNG(210, 40, 40))
-	index(t, service, embedder)
-	in := func(p photos.Principal, library, viewing string) ([]string, error) {
-		page, err := service.Search(ctx, p, photos.SearchRequest{Query: "红", Library: library, Viewing: viewing})
-		return names(page.Assets), err
-	}
-
-	if got, err := in(namedAlice, "", ""); err != nil || !slices.Equal(got, []string{"alice.png", "shared.png"}) {
-		t.Fatalf("the whole scope = %v, %v", got, err)
-	}
-	if got, err := in(namedAlice, alicePrivate.ID, ""); err != nil || !slices.Equal(got, []string{"alice.png"}) {
-		t.Fatalf("her own library = %v, %v", got, err)
-	}
-	if got, err := in(namedAlice, shared.ID, ""); err != nil || !slices.Equal(got, []string{"shared.png"}) {
-		t.Fatalf("the shared library = %v, %v", got, err)
-	}
-	if _, err := in(namedAlice, bobPrivate.ID, ""); !errors.Is(err, photos.ErrNotFound) {
-		t.Fatalf("another member's library error = %v, want ErrNotFound", err)
-	}
-	admin := photos.Principal{UserID: "user:admin", Admin: true, Viewing: []photos.ViewingGrant{
-		{GrantID: "grant:1", OwnerUserID: namedAlice.UserID, ExpiresAt: c.Now().Add(time.Hour)},
-	}}
-	if got, err := in(admin, alicePrivate.ID, alicePrivate.ID); err != nil || !slices.Equal(got, []string{"alice.png"}) {
-		t.Fatalf("the viewed library alone = %v, %v", got, err)
-	}
-	if _, err := in(admin, alicePrivate.ID, ""); !errors.Is(err, photos.ErrNotFound) {
-		t.Fatalf("a viewed library outside a viewing search error = %v, want ErrNotFound", err)
+	if _, err := service.Lookup(ctx, alice, append(most, "photo:one-more")); !errors.Is(err, photos.ErrTooManyIDs) {
+		t.Errorf("a lookup of one more = %v", err)
 	}
 }

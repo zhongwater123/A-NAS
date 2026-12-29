@@ -13,113 +13,39 @@ import (
 	"github.com/zhongwater123/A-NAS/internal/vectorindex/vectorindextest"
 )
 
-// outboxVersion is an object's version in the vector outbox, 0 when it is
-// not queued.
-func outboxVersion(t *testing.T, db *sql.DB, object string) int {
+// vectorLibrary is a library whose vectors go to a real vector index.
+type vectorLibrary struct {
+	service         *photos.Service
+	embedder        *fakeEmbedder
+	index           *vectorindex.Client
+	db              *sql.DB
+	root            string
+	private, shared photos.Library
+	// photos are alice's private ones, objects their originals.
+	photos  []photos.Asset
+	objects []string
+}
+
+// newVectorLibrary has count photos of alice's with a vector each, not yet
+// in the index.
+func newVectorLibrary(t *testing.T, count int) *vectorLibrary {
 	t.Helper()
-	var version int
-	err := db.QueryRow("SELECT version FROM vector_outbox WHERE object_id = ?", object).Scan(&version)
-	if err != nil && err != sql.ErrNoRows {
-		t.Fatal(err)
+	l := &vectorLibrary{index: vectorindex.New(vectorindextest.Start(t).Socket, vectorindex.Options{}), embedder: newFakeEmbedder()}
+	t.Cleanup(func() { _ = l.index.Close() })
+	l.service, _, l.root = newService(t)
+	l.db = catalogDB(t, l.root)
+	l.private, l.shared = libraries(t, l.service, alice)
+	for i := range count {
+		asset := importPhoto(t, l.service, alice, l.private.ID, "", "p.png", encodePNG(uint8(i+1)))
+		l.photos, l.objects = append(l.photos, asset), append(l.objects, objectOf(t, l.db, asset.ID))
 	}
-	return version
+	index(t, l.service, l.embedder)
+	return l
 }
 
 func objectOf(t *testing.T, db *sql.DB, assetID string) string {
 	t.Helper()
-	var object string
-	if err := db.QueryRow("SELECT object_id FROM assets WHERE id = ?", assetID).Scan(&object); err != nil {
-		t.Fatal(err)
-	}
-	return object
-}
-
-// Every change to a vector or to the libraries holding a photo of an object
-// queues the object in the same transaction, whichever path makes it.
-func TestVectorOutboxFollowsTheCatalog(t *testing.T) {
-	service, clock, root := newService(t)
-	db := catalogDB(t, root)
-	ctx := context.Background()
-	private, shared := libraries(t, service, alice)
-	embedder, gate := newFakeEmbedder(), &fakeGate{open: true}
-	asset := importPhoto(t, service, alice, private.ID, "", "a.png", encodePNG(1))
-	object := objectOf(t, db, asset.ID)
-	drain := func() {
-		t.Helper()
-		if _, err := db.Exec("DELETE FROM vector_outbox"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	queued := func(step string) {
-		t.Helper()
-		if outboxVersion(t, db, object) == 0 {
-			t.Errorf("%s did not queue the object", step)
-		}
-		drain()
-	}
-	queued("an import")
-
-	processAll(t, service)
-	processAI(t, service, embedder, gate)
-	queued("storing its vector")
-
-	// A new model, which comes with a release and its restart, stores the
-	// vector again over the old one, an upsert; the queue must not make that
-	// fail while the object is still queued.
-	if _, err := db.Exec("INSERT INTO vector_outbox(object_id) VALUES(?)", object); err != nil {
-		t.Fatal(err)
-	}
-	embedder.model = "fake-2"
-	_ = service.Close()
-	service = openService(t, root, clock.Now)
-	if processed := processAI(t, service, embedder, gate); processed != 1 {
-		t.Fatalf("re-embedding processed %d jobs, want 1", processed)
-	}
-	if version := outboxVersion(t, db, object); version < 2 {
-		t.Errorf("re-embedding a queued object left version %d", version)
-	}
-	drain()
-
-	if _, err := service.Trash(ctx, alice, asset.ID); err != nil {
-		t.Fatal(err)
-	}
-	queued("trashing")
-	if _, err := service.Restore(ctx, alice, asset.ID); err != nil {
-		t.Fatal(err)
-	}
-	queued("restoring")
-	if _, err := service.Copy(ctx, alice, asset.ID, shared.ID, ""); err != nil {
-		t.Fatal(err)
-	}
-	queued("copying to another library")
-
-	// Renaming changes neither.
-	if _, err := service.Update(ctx, alice, asset.ID, photos.AssetUpdate{Name: new("renamed.png")}); err != nil {
-		t.Fatal(err)
-	}
-	if outboxVersion(t, db, object) != 0 {
-		t.Error("renaming queued the object")
-	}
-
-	// Deleting the last photo of an object deletes its vector by cascade;
-	// the queued row must outlive the object for the index to drop it.
-	page, err := service.Timeline(ctx, alice, shared.ID, "", 10)
-	if err != nil || len(page.Assets) != 1 {
-		t.Fatalf("shared library = %+v, %v", page.Assets, err)
-	}
-	for _, id := range []string{asset.ID, page.Assets[0].ID} {
-		if _, err := service.Trash(ctx, alice, id); err != nil {
-			t.Fatal(err)
-		}
-		if err := service.Purge(ctx, alice, id); err != nil {
-			t.Fatal(err)
-		}
-	}
-	var vectors int
-	if err := db.QueryRow("SELECT COUNT(*) FROM embeddings WHERE object_id = ?", object).Scan(&vectors); err != nil || vectors != 0 {
-		t.Fatalf("vectors after purge = %d, %v", vectors, err)
-	}
-	queued("purging")
+	return stored(t, db, "SELECT object_id FROM assets WHERE id = ?", assetID)
 }
 
 // syncAll brings the index fully in line with the Catalog.
@@ -139,591 +65,295 @@ func syncAll(t *testing.T, service *photos.Service, index photos.VectorIndex) []
 	return nil
 }
 
-// imagesCollection is the one collection of image vectors in the index.
-func imagesCollection(t *testing.T, index *vectorindex.Client) string {
+// reconcile compares the index with the Catalog and returns the one thing
+// that came of it.
+func reconcile(t *testing.T, service *photos.Service, index photos.VectorIndex) photos.VectorSyncEvent {
 	t.Helper()
-	names, err := index.Collections(context.Background())
-	if err != nil {
+	var events []photos.VectorSyncEvent
+	if err := service.ReconcileVectors(context.Background(), index, func(event photos.VectorSyncEvent) { events = append(events, event) }); err != nil {
 		t.Fatal(err)
 	}
-	var images []string
-	for _, name := range names {
-		if strings.HasPrefix(name, "images_v1_") {
-			images = append(images, name)
-		}
+	if len(events) != 1 {
+		t.Fatalf("reconciling did %+v, want one thing", events)
 	}
-	if len(images) != 1 {
-		t.Fatalf("collections = %v, want one of image vectors", names)
-	}
-	return images[0]
+	return events[0]
 }
 
-// inLibraries lists, sorted, the objects the index finds within libraries.
-func inLibraries(t *testing.T, index *vectorindex.Client, libraries ...string) []string {
+// imagesCollection is the one collection of image vectors in the index.
+func imagesCollection(t *testing.T, index photos.VectorIndex) string {
 	t.Helper()
-	hits, err := index.Search(context.Background(), imagesCollection(t, index), vectorindex.Query{Vector: []float32{0.5, 0.5, 0.5, 0.5},
+	names, err := index.Collections(context.Background())
+	if err != nil || len(names) != 1 || !strings.HasPrefix(names[0], "images_v1_") {
+		t.Fatalf("collections = %v, %v; want one of image vectors", names, err)
+	}
+	return names[0]
+}
+
+// holds checks which objects the index finds within libraries.
+func (l *vectorLibrary) holds(t *testing.T, stage string, libraries []string, want ...string) {
+	t.Helper()
+	hits, err := l.index.Search(context.Background(), imagesCollection(t, l.index), vectorindex.Query{Vector: []float32{0.5, 0.5, 0.5, 0.5},
 		Scope: vectorindex.Scope{Field: "libraries", Values: libraries}, Limit: 100, Exact: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	keys := make([]string, len(hits))
-	for i, hit := range hits {
-		keys[i] = hit.Key
+	var keys []string
+	for _, hit := range hits {
+		keys = append(keys, hit.Key)
 	}
 	slices.Sort(keys)
-	return keys
+	want = slices.Sorted(slices.Values(want))
+	if !slices.Equal(keys, want) {
+		t.Errorf("%s: the index finds %v, want %v", stage, keys, want)
+	}
 }
 
-func sorted(values ...string) []string {
-	values = slices.Clone(values)
-	slices.Sort(values)
-	return values
-}
+// Every change to a vector or to the libraries holding a photo of an object
+// queues the object in the same transaction, whichever path makes it.
+func TestVectorOutboxFollowsTheCatalog(t *testing.T) {
+	ctx := context.Background()
+	service, clock, root := newService(t)
+	db := catalogDB(t, root)
+	private, shared := libraries(t, service, alice)
+	embedder := newFakeEmbedder()
+	asset := importPhoto(t, service, alice, private.ID, "", "a.png", encodePNG(1))
+	object := objectOf(t, db, asset.ID)
+	// queued says whether the step queued the object, and empties the queue.
+	queued := func(step string, want bool) {
+		t.Helper()
+		if got := stored(t, db, "SELECT object_id FROM vector_outbox"); (got == object) != want {
+			t.Errorf("after %s the queue holds %q, want the object: %v", step, got, want)
+		}
+		change(t, db, "DELETE FROM vector_outbox")
+	}
+	done := func(_ photos.Asset, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	queued("an import", true)
+	index(t, service, embedder)
+	queued("storing its vector", true)
 
-func indexedService(t *testing.T) (*photos.Service, *fakeEmbedder, *vectorindex.Client, *sql.DB, string) {
-	t.Helper()
-	instance := vectorindextest.Start(t)
-	index := vectorindex.New(instance.Socket, vectorindex.Options{})
-	t.Cleanup(func() { _ = index.Close() })
-	service, _, root := newService(t)
-	return service, newFakeEmbedder(), index, catalogDB(t, root), root
-}
-
-// restarted closes service and opens its root again, as a release's install
-// restarts the photo service.
-func restarted(t *testing.T, service *photos.Service, root string) *photos.Service {
-	t.Helper()
+	// A new model stores the vector over the old one while the object is
+	// still queued, under a version a running sync has not read.
+	change(t, db, "INSERT INTO vector_outbox(object_id) VALUES(?)", object)
+	embedder.model = "fake-2"
 	_ = service.Close()
-	return openService(t, root, newClock().Now)
+	service = openService(t, root, clock.Now)
+	index(t, service, embedder)
+	if got := stored(t, db, "SELECT version > 1 FROM vector_outbox"); got != "1" {
+		t.Errorf("a new model's vector left the queued object as it was")
+	}
+	queued("a new model's vector", true)
+
+	done(service.Trash(ctx, alice, asset.ID))
+	queued("trashing", true)
+	done(service.Restore(ctx, alice, asset.ID))
+	queued("restoring", true)
+	twin, err := service.Copy(ctx, alice, asset.ID, shared.ID, "")
+	done(twin, err)
+	queued("copying to another library", true)
+	done(service.Update(ctx, alice, asset.ID, photos.AssetUpdate{Name: new("renamed.png")}))
+	queued("renaming", false)
+
+	// The vector goes with the last photo by cascade; the queue keeps the
+	// object, for the index to drop it.
+	purgePhoto(t, service, alice, asset.ID)
+	change(t, db, "DELETE FROM vector_outbox")
+	purgePhoto(t, service, alice, twin.ID)
+	if got := stored(t, db, "SELECT COUNT(*) FROM embeddings"); got != "0" {
+		t.Errorf("vectors after the purge = %s", got)
+	}
+	queued("the purge", true)
 }
 
 func TestVectorIndexFollowsTheCatalog(t *testing.T) {
-	service, embedder, index, db, _ := indexedService(t)
 	ctx := context.Background()
-	private, shared := libraries(t, service, alice)
-	bobs, _ := libraries(t, service, bob)
-	a := importPhoto(t, service, alice, private.ID, "", "a.png", encodePNG(1))
-	b := importPhoto(t, service, alice, private.ID, "", "b.png", encodePNG(2))
-	c := importPhoto(t, service, alice, shared.ID, "", "c.png", encodePNG(3))
-	d := importPhoto(t, service, bob, bobs.ID, "", "d.png", encodePNG(4))
-	processAll(t, service)
-	processAI(t, service, embedder, &fakeGate{open: true})
-	objectA, objectB, objectC, objectD := objectOf(t, db, a.ID), objectOf(t, db, b.ID), objectOf(t, db, c.ID), objectOf(t, db, d.ID)
+	l := newVectorLibrary(t, 2)
+	a, b := l.objects[0], l.objects[1]
+	bobs, _ := libraries(t, l.service, bob)
+	inShared := importPhoto(t, l.service, alice, l.shared.ID, "", "c.png", encodePNG(3))
+	ofBob := importPhoto(t, l.service, bob, bobs.ID, "", "d.png", encodePNG(4))
+	index(t, l.service, l.embedder)
+	c, d := objectOf(t, l.db, inShared.ID), objectOf(t, l.db, ofBob.ID)
+	private, shared, bobPrivate := []string{l.private.ID}, []string{l.shared.ID}, []string{bobs.ID}
 
-	events := syncAll(t, service, index)
-	if len(events) == 0 || events[0].Kind != "created" || events[0].Queued != 4 {
-		t.Fatalf("first sync events = %+v, want a new collection with every vector queued", events)
+	events := syncAll(t, l.service, l.index)
+	collection := imagesCollection(t, l.index)
+	if want := []photos.VectorSyncEvent{
+		{Kind: "created", Collection: collection, Queued: 4},
+		{Kind: "synced", Collection: collection, Upserted: 4},
+	}; !slices.Equal(events, want) {
+		t.Fatalf("the first sync did %+v, want %+v", events, want)
 	}
-	if got := inLibraries(t, index, private.ID); !slices.Equal(got, sorted(objectA, objectB)) {
-		t.Errorf("alice's library = %v, want a and b", got)
-	}
-	if got := inLibraries(t, index, private.ID, shared.ID); !slices.Equal(got, sorted(objectA, objectB, objectC)) {
-		t.Errorf("alice's scope = %v, want a, b and c; never bob's d", got)
-	}
-	if got := inLibraries(t, index, bobs.ID); !slices.Equal(got, []string{objectD}) {
-		t.Errorf("bob's library = %v, want d", got)
-	}
+	l.holds(t, "first sync", private, a, b)
+	l.holds(t, "first sync", []string{l.private.ID, l.shared.ID}, a, b, c)
+	l.holds(t, "first sync", bobPrivate, d)
 
-	if _, err := service.Trash(ctx, alice, a.ID); err != nil {
+	if _, err := l.service.Trash(ctx, alice, l.photos[0].ID); err != nil {
 		t.Fatal(err)
 	}
-	syncAll(t, service, index)
-	if got := inLibraries(t, index, private.ID); !slices.Equal(got, []string{objectB}) {
-		t.Errorf("after trashing a, alice's library = %v", got)
-	}
-	if _, err := service.Restore(ctx, alice, a.ID); err != nil {
+	syncAll(t, l.service, l.index)
+	l.holds(t, "a trashed", private, b)
+	if _, err := l.service.Restore(ctx, alice, l.photos[0].ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := service.Copy(ctx, alice, b.ID, shared.ID, ""); err != nil {
+	twin, err := l.service.Copy(ctx, alice, l.photos[1].ID, l.shared.ID, "")
+	if err != nil {
 		t.Fatal(err)
 	}
-	syncAll(t, service, index)
-	if got := inLibraries(t, index, shared.ID); !slices.Equal(got, sorted(objectB, objectC)) {
-		t.Errorf("after copying b, the shared library = %v", got)
-	}
-	if got := inLibraries(t, index, private.ID); !slices.Equal(got, sorted(objectA, objectB)) {
-		t.Errorf("after restoring a, alice's library = %v", got)
-	}
+	purgePhoto(t, l.service, bob, ofBob.ID)
+	syncAll(t, l.service, l.index)
+	l.holds(t, "a restored, b copied, d purged", private, a, b)
+	l.holds(t, "a restored, b copied, d purged", shared, b, c)
+	l.holds(t, "a restored, b copied, d purged", bobPrivate)
 
-	if _, err := service.Trash(ctx, bob, d.ID); err != nil {
-		t.Fatal(err)
+	// The index goes with the last vector.
+	for _, id := range []string{l.photos[0].ID, l.photos[1].ID, inShared.ID, twin.ID} {
+		purgePhoto(t, l.service, alice, id)
 	}
-	if err := service.Purge(ctx, bob, d.ID); err != nil {
-		t.Fatal(err)
+	syncAll(t, l.service, l.index)
+	if names, err := l.index.Collections(ctx); err != nil || len(names) != 0 {
+		t.Errorf("collections after the last photo went = %v, %v", names, err)
 	}
-	syncAll(t, service, index)
-	if got := inLibraries(t, index, bobs.ID); len(got) != 0 {
-		t.Errorf("after purging d, bob's library = %v", got)
-	}
-	var queued int
-	if err := db.QueryRow("SELECT COUNT(*) FROM vector_outbox").Scan(&queued); err != nil || queued != 0 {
-		t.Errorf("outbox after sync = %d, %v", queued, err)
+	if got := stored(t, l.db, "SELECT (SELECT COUNT(*) FROM vector_outbox), (SELECT COUNT(*) FROM vector_index_state)"); got != "0|0" {
+		t.Errorf("queued and recorded after the last photo went = %s", got)
 	}
 }
 
-// An instance that lost its storage, as after a version change, is rebuilt
-// from the Catalog once reconciliation finds out; so is one whose points went
-// missing.
-func TestVectorIndexIsRebuiltFromTheCatalog(t *testing.T) {
-	service, embedder, index, db, _ := indexedService(t)
+// Reconciliation finds what the queue cannot know: an instance that lost its
+// storage, as after a version change, lost points, points of photos the
+// Catalog does not have, and libraries out of date.
+func TestReconciliationRebuildsTheIndexFromTheCatalog(t *testing.T) {
 	ctx := context.Background()
-	private, _ := libraries(t, service, alice)
-	a := importPhoto(t, service, alice, private.ID, "", "a.png", encodePNG(1))
-	b := importPhoto(t, service, alice, private.ID, "", "b.png", encodePNG(2))
-	processAll(t, service)
-	processAI(t, service, embedder, &fakeGate{open: true})
-	syncAll(t, service, index)
-	first := imagesCollection(t, index)
-	all := sorted(objectOf(t, db, a.ID), objectOf(t, db, b.ID))
+	l := newVectorLibrary(t, 3)
+	syncAll(t, l.service, l.index)
+	private := []string{l.private.ID}
 
-	if err := index.DeleteCollection(ctx, first); err != nil {
+	first := imagesCollection(t, l.index)
+	if err := l.index.DeleteCollection(ctx, first); err != nil {
 		t.Fatal(err)
 	}
-	if events := syncAll(t, service, index); len(events) != 0 {
-		t.Fatalf("with nothing queued a sync round did %+v", events)
+	// With nothing queued a sync round calls no method of the index, so that
+	// its instance can stop while the library does not change.
+	var untouched struct{ photos.VectorIndex }
+	if worked, err := l.service.SyncVectors(ctx, untouched, nil); worked || err != nil {
+		t.Fatalf("an idle SyncVectors() = %v, %v", worked, err)
 	}
-	var events []photos.VectorSyncEvent
-	if err := service.ReconcileVectors(ctx, index, func(event photos.VectorSyncEvent) { events = append(events, event) }); err != nil {
-		t.Fatal(err)
+	if event := reconcile(t, l.service, l.index); event.Kind != "created" || event.Collection == first || event.Queued != 3 {
+		t.Fatalf("reconciling a lost index = %+v, want a new collection with the three vectors queued", event)
 	}
-	if len(events) != 1 || events[0].Kind != "created" || events[0].Queued != 2 {
-		t.Fatalf("reconciling a lost index = %+v, want a new collection with both vectors queued", events)
-	}
-	syncAll(t, service, index)
-	if second := imagesCollection(t, index); second == first {
-		t.Error("the lost collection's name came back")
-	}
-	if got := inLibraries(t, index, private.ID); !slices.Equal(got, all) {
-		t.Errorf("rebuilt index = %v, want %v", got, all)
-	}
+	syncAll(t, l.service, l.index)
+	l.holds(t, "rebuilt", private, l.objects...)
 
-	if err := index.Delete(ctx, imagesCollection(t, index), all[:1]); err != nil {
+	collection := imagesCollection(t, l.index)
+	if err := l.index.Delete(ctx, collection, l.objects[:1]); err != nil {
 		t.Fatal(err)
 	}
-	events = nil
-	if err := service.ReconcileVectors(ctx, index, func(event photos.VectorSyncEvent) { events = append(events, event) }); err != nil {
+	if err := l.index.Upsert(ctx, collection, []vectorindex.Point{
+		{Key: "stray", Vector: []float32{1, 0, 0, 0}, Keywords: map[string][]string{"libraries": private}},
+		{Key: l.objects[1], Vector: []float32{0, 1, 0, 0}, Keywords: map[string][]string{"libraries": {l.shared.ID}}},
+	}); err != nil {
 		t.Fatal(err)
 	}
-	if len(events) != 1 || events[0].Kind != "reconciled" || events[0].Queued != 1 {
-		t.Fatalf("reconciliation = %+v, want the lost point queued", events)
+	if event, want := reconcile(t, l.service, l.index), (photos.VectorSyncEvent{Kind: "reconciled", Collection: collection, Queued: 3}); event != want {
+		t.Fatalf("reconciling an index out of line = %+v, want %+v", event, want)
 	}
-	syncAll(t, service, index)
-	if got := inLibraries(t, index, private.ID); !slices.Equal(got, all) {
-		t.Errorf("reconciled index = %v, want %v", got, all)
-	}
+	syncAll(t, l.service, l.index)
+	l.holds(t, "reconciled", private, l.objects...)
+	l.holds(t, "reconciled", []string{l.shared.ID})
 }
 
-// A vector the index refuses leaves the queue without holding up the rest;
-// failures in a row space out the next tries.
-func TestRefusedVectorsDoNotHoldUpTheRest(t *testing.T) {
-	service, embedder, index, db, _ := indexedService(t)
-	private, _ := libraries(t, service, alice)
-	a := importPhoto(t, service, alice, private.ID, "", "a.png", encodePNG(1))
-	b := importPhoto(t, service, alice, private.ID, "", "b.png", encodePNG(2))
-	processAll(t, service)
-	processAI(t, service, embedder, &fakeGate{open: true})
-	syncAll(t, service, index)
+// A vector the index refuses leaves the queue without holding up the rest.
+// The collection has the size most vectors have, not that of the newest,
+// which may be the damaged one.
+func TestADamagedVectorDoesNotHoldUpTheRest(t *testing.T) {
+	l := newVectorLibrary(t, 3)
+	change(t, l.db, "UPDATE embeddings SET vector = substr(vector, 1, 12), created_at = '9999' WHERE object_id = ?", l.objects[2])
+	events := syncAll(t, l.service, l.index)
+	if last := events[len(events)-1]; len(events) != 2 || last.Upserted != 2 || last.Rejected != 1 {
+		t.Errorf("sync events = %+v, want the damaged vector alone rejected", events)
+	}
+	if got := stored(t, l.db, "SELECT COUNT(*) FROM vector_outbox"); got != "0" {
+		t.Errorf("%s objects still queued", got)
+	}
+	l.holds(t, "one damaged", []string{l.private.ID}, l.objects[:2]...)
+}
 
-	// b's vector, though of the same model, loses its last value: the
-	// collection takes vectors of four values only.
-	objectA, objectB := objectOf(t, db, a.ID), objectOf(t, db, b.ID)
-	if _, err := db.Exec("UPDATE embeddings SET vector = substr(vector, 1, 12) WHERE object_id = ?", objectB); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec("UPDATE embeddings SET created_at = created_at WHERE object_id = ?", objectA); err != nil {
-		t.Fatal(err)
-	}
-	events := syncAll(t, service, index)
-	rejected := 0
-	for _, event := range events {
-		rejected += event.Rejected
-	}
-	if rejected != 1 {
-		t.Errorf("sync events = %+v, want b rejected once", events)
-	}
-	var queued int
-	if err := db.QueryRow("SELECT COUNT(*) FROM vector_outbox").Scan(&queued); err != nil || queued != 0 {
-		t.Errorf("queue after a refused vector = %d, %v; want empty", queued, err)
-	}
-	if got := inLibraries(t, index, private.ID); !slices.Contains(got, objectA) {
-		t.Errorf("index = %v, want a still in it", got)
-	}
-
+func TestVectorSyncWaitsLongerAfterEachFailure(t *testing.T) {
 	for failures, want := range map[int]time.Duration{1: time.Minute, 2: 2 * time.Minute, 5: 16 * time.Minute, 6: 30 * time.Minute, 40: 30 * time.Minute} {
 		if got := photos.VectorSyncBackoff(time.Minute, failures); got != want {
-			t.Errorf("backoff after %d failures = %v, want %v", failures, got, want)
+			t.Errorf("after %d failures sync waits %v, want %v", failures, got, want)
 		}
 	}
 }
 
-// When the last photo with a vector goes, so does the index.
-func TestTheIndexGoesWithTheLastVector(t *testing.T) {
-	service, embedder, index, db, _ := indexedService(t)
-	ctx := context.Background()
-	private, _ := libraries(t, service, alice)
-	a := importPhoto(t, service, alice, private.ID, "", "a.png", encodePNG(1))
-	processAll(t, service)
-	processAI(t, service, embedder, &fakeGate{open: true})
-	syncAll(t, service, index)
-	imagesCollection(t, index)
-
-	if _, err := service.Trash(ctx, alice, a.ID); err != nil {
-		t.Fatal(err)
-	}
-	if err := service.Purge(ctx, alice, a.ID); err != nil {
-		t.Fatal(err)
-	}
-	syncAll(t, service, index)
-	if names, err := index.Collections(ctx); err != nil || len(names) != 0 {
-		t.Errorf("collections after the last photo went = %v, %v", names, err)
-	}
-	var queued, state int
-	if err := db.QueryRow("SELECT (SELECT COUNT(*) FROM vector_outbox), (SELECT COUNT(*) FROM vector_index_state)").Scan(&queued, &state); err != nil ||
-		queued != 0 || state != 0 {
-		t.Errorf("after the last photo went: %d queued, %d state rows, %v", queued, state, err)
-	}
-}
-
-// Reconciliation finds what the index holds but should not: a point the
-// Catalog has no photo for, and libraries that went out of date.
-func TestReconciliationRemovesWhatTheCatalogDoesNotHold(t *testing.T) {
-	service, embedder, index, db, _ := indexedService(t)
-	ctx := context.Background()
-	private, shared := libraries(t, service, alice)
-	a := importPhoto(t, service, alice, private.ID, "", "a.png", encodePNG(1))
-	processAll(t, service)
-	processAI(t, service, embedder, &fakeGate{open: true})
-	syncAll(t, service, index)
-	collection := imagesCollection(t, index)
-	objectA := objectOf(t, db, a.ID)
-
-	if err := index.Upsert(ctx, collection, []vectorindex.Point{
-		{Key: "stray", Vector: []float32{1, 0, 0, 0}, Keywords: map[string][]string{"libraries": {private.ID}}},
-		{Key: objectA, Vector: []float32{0, 1, 0, 0}, Keywords: map[string][]string{"libraries": {shared.ID}}},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	var events []photos.VectorSyncEvent
-	if err := service.ReconcileVectors(ctx, index, func(event photos.VectorSyncEvent) { events = append(events, event) }); err != nil {
-		t.Fatal(err)
-	}
-	if len(events) != 1 || events[0].Queued != 2 {
-		t.Fatalf("reconciliation = %+v, want the stray point and a's libraries queued", events)
-	}
-	syncAll(t, service, index)
-	if got := inLibraries(t, index, private.ID); !slices.Equal(got, []string{objectA}) {
-		t.Errorf("alice's library after reconciling = %v, want a alone", got)
-	}
-	if got := inLibraries(t, index, shared.ID); len(got) != 0 {
-		t.Errorf("the shared library after reconciling = %v, want nothing", got)
-	}
-}
-
 // changingIndex changes the Catalog while a sync round writes to the index,
-// as a member who trashes a photo meanwhile would.
+// as a member who restores a photo meanwhile would.
 type changingIndex struct {
 	*vectorindex.Client
 	during func()
 }
 
 func (x changingIndex) Upsert(ctx context.Context, collection string, points []vectorindex.Point) error {
-	if x.during != nil {
-		x.during()
-	}
+	x.during()
 	return x.Client.Upsert(ctx, collection, points)
 }
 
 // An object that changes after a round has read it stays queued, so that the
-// index learns of the change; the round writes it as it was.
+// index learns of the change.
 func TestAChangeDuringSyncStaysQueued(t *testing.T) {
-	service, embedder, index, db, _ := indexedService(t)
 	ctx := context.Background()
-	private, _ := libraries(t, service, alice)
-	a := importPhoto(t, service, alice, private.ID, "", "a.png", encodePNG(1))
-	processAll(t, service)
-	processAI(t, service, embedder, &fakeGate{open: true})
-	syncAll(t, service, index)
-	objectA := objectOf(t, db, a.ID)
-
-	if _, err := service.Trash(ctx, alice, a.ID); err != nil {
+	l := newVectorLibrary(t, 1)
+	syncAll(t, l.service, l.index)
+	if _, err := l.service.Trash(ctx, alice, l.photos[0].ID); err != nil {
 		t.Fatal(err)
 	}
-	// The round reads a as trashed (no point); a is restored before the
-	// round removes its queue row.
-	changing := changingIndex{Client: index, during: func() {
-		if _, err := service.Restore(ctx, alice, a.ID); err != nil {
+	changing := changingIndex{Client: l.index, during: func() {
+		if _, err := l.service.Restore(ctx, alice, l.photos[0].ID); err != nil {
 			t.Error(err)
 		}
 	}}
-	if _, err := service.SyncVectors(ctx, changing, nil); err != nil {
+	if _, err := l.service.SyncVectors(ctx, changing, nil); err != nil {
 		t.Fatal(err)
 	}
-	if outboxVersion(t, db, objectA) == 0 {
-		t.Fatal("the change made during the round left the queue")
-	}
-	syncAll(t, service, index)
-	if got := inLibraries(t, index, private.ID); !slices.Equal(got, []string{objectA}) {
-		t.Errorf("after the restore was synced, alice's library = %v, want a", got)
-	}
-}
-
-// A new collection takes the size most of the model's vectors have, not the
-// newest row's, which may be the damaged one.
-func TestANewCollectionTakesTheCommonSize(t *testing.T) {
-	service, embedder, index, db, _ := indexedService(t)
-	private, _ := libraries(t, service, alice)
-	var assets []photos.Asset
-	for shade := range uint8(3) {
-		assets = append(assets, importPhoto(t, service, alice, private.ID, "", "p.png", encodePNG(shade+1)))
-	}
-	processAll(t, service)
-	processAI(t, service, embedder, &fakeGate{open: true})
-	damaged := objectOf(t, db, assets[2].ID)
-	if _, err := db.Exec("UPDATE embeddings SET vector = substr(vector, 1, 12), created_at = '9999' WHERE object_id = ?", damaged); err != nil {
-		t.Fatal(err)
-	}
-	events := syncAll(t, service, index)
-	rejected := 0
-	for _, event := range events {
-		rejected += event.Rejected
-	}
-	if rejected != 1 {
-		t.Errorf("sync events = %+v, want only the damaged vector rejected", events)
-	}
-	if got := inLibraries(t, index, private.ID); len(got) != 2 || slices.Contains(got, damaged) {
-		t.Errorf("index = %v, want the two whole vectors", got)
-	}
-}
-
-// With nothing queued a sync round leaves the index alone, so that its
-// instance can stop while the library does not change.
-func TestAnIdleSyncLeavesTheIndexAlone(t *testing.T) {
-	instance := vectorindextest.Start(t)
-	index := vectorindex.New(instance.Socket, vectorindex.Options{})
-	defer func() { _ = index.Close() }()
-	service, _, _ := newService(t)
-	private, _ := libraries(t, service, alice)
-	importPhoto(t, service, alice, private.ID, "", "a.png", encodePNG(1))
-	processAll(t, service)
-	processAI(t, service, newFakeEmbedder(), &fakeGate{open: true})
-	syncAll(t, service, index)
-	_ = index.Close()
-	for deadline := time.Now().Add(5 * time.Second); instance.Connections() != 0; time.Sleep(20 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the closed client's connection stayed open")
-		}
-	}
-	if worked, err := service.SyncVectors(context.Background(), index, nil); worked || err != nil {
-		t.Fatalf("idle SyncVectors() = %v, %v", worked, err)
-	}
-	time.Sleep(100 * time.Millisecond)
-	if open := instance.Connections(); open != 0 {
-		t.Errorf("an idle sync round opened %d connections", open)
-	}
+	l.holds(t, "read as trashed", []string{l.private.ID})
+	syncAll(t, l.service, l.index)
+	l.holds(t, "restored meanwhile", []string{l.private.ID}, l.objects[0])
 }
 
 // Another model's vectors go to a new collection, and the old one goes.
 func TestANewModelGetsANewCollection(t *testing.T) {
-	service, embedder, index, _, root := indexedService(t)
-	private, _ := libraries(t, service, alice)
-	importPhoto(t, service, alice, private.ID, "", "a.png", encodePNG(1))
-	processAll(t, service)
-	gate := &fakeGate{open: true}
-	processAI(t, service, embedder, gate)
-	syncAll(t, service, index)
-	first := imagesCollection(t, index)
+	l := newVectorLibrary(t, 1)
+	syncAll(t, l.service, l.index)
+	first := imagesCollection(t, l.index)
 
-	embedder.model = "fake-2"
-	service = restarted(t, service, root)
-	processAI(t, service, embedder, gate)
-	syncAll(t, service, index)
-	if second := imagesCollection(t, index); second == first {
+	l.embedder.model = "fake-2"
+	_ = l.service.Close()
+	l.service = openService(t, l.root, newClock().Now)
+	index(t, l.service, l.embedder)
+	syncAll(t, l.service, l.index)
+	if second := imagesCollection(t, l.index); second == first {
 		t.Error("the new model's vectors went to the old collection")
 	}
-	if got := inLibraries(t, index, private.ID); len(got) != 1 {
-		t.Errorf("index after the new model = %v, want the one photo", got)
-	}
+	l.holds(t, "a new model", []string{l.private.ID}, l.objects[0])
 }
 
-// Without an index the queue would only grow; a later index starts anew.
+// Without an index its queues would only grow; a later index starts anew.
 func TestForgettingTheVectorIndex(t *testing.T) {
 	service, _, root := newService(t)
 	db := catalogDB(t, root)
 	private, _ := libraries(t, service, alice)
 	importPhoto(t, service, alice, private.ID, "", "a.png", encodePNG(1))
-	if _, err := db.Exec("INSERT INTO vector_index_state VALUES('images', 'images_v1_x', 'm', '')"); err != nil {
-		t.Fatal(err)
-	}
+	change(t, db, "INSERT INTO window_outbox(object_id) SELECT object_id FROM assets")
+	change(t, db, "INSERT INTO vector_index_state VALUES('images', 'images_v1_x', 'm', '')")
 	if err := service.ForgetVectorIndex(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	var queued, state int
-	if err := db.QueryRow("SELECT (SELECT COUNT(*) FROM vector_outbox), (SELECT COUNT(*) FROM vector_index_state)").Scan(&queued, &state); err != nil ||
-		queued != 0 || state != 0 {
-		t.Fatalf("after forgetting: %d queued, %d state rows, %v", queued, state, err)
-	}
-}
-
-// A search's first page is checked against the Catalog in the background, at
-// most once per interval; later pages are not. A check shows the index out of
-// line with the Catalog, and in line again after reconciliation.
-func TestChecksCompareSearchesWithTheCatalog(t *testing.T) {
-	instance := vectorindextest.Start(t)
-	index := vectorindex.New(instance.Socket, vectorindex.Options{})
-	t.Cleanup(func() { _ = index.Close() })
-	embedder := newFakeEmbedder()
-	service, err := photos.Open(t.TempDir()+"/photos", photos.Options{Now: newClock().Now, DisableCapacityReserve: true,
-		AI: embedder, Vectors: index})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = service.Close() })
-	private, _ := libraries(t, service, alice)
-	for shade := range uint8(3) {
-		importPhoto(t, service, alice, private.ID, "", "p.png", encodePNG(shade+1))
-	}
-	processAll(t, service)
-	processAI(t, service, embedder, &fakeGate{open: true})
-	syncAll(t, service, index)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	checks := make(chan photos.VectorCheck, 4)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		service.RunVectorCheck(ctx, 0, func(c photos.VectorCheck) { checks <- c }, func(err error) { t.Error(err) })
-	}()
-	defer func() { cancel(); <-done }()
-
-	// Wait until the worker takes searches, so that exactly one is handed
-	// over: a search made before would not be checked, one too many would be
-	// checked later.
-	for deadline := time.Now().Add(10 * time.Second); !service.CheckRunning(); time.Sleep(time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the check worker did not start")
-		}
-	}
-	search := func(cursor string) photos.SearchPage {
-		t.Helper()
-		page, err := service.Search(context.Background(), alice, photos.SearchRequest{Query: "猫", Limit: 1, Cursor: cursor})
-		if err != nil || !page.Semantic {
-			t.Fatalf("Search() = %+v, %v", page, err)
-		}
-		return page
-	}
-	check := func() photos.VectorCheck {
-		t.Helper()
-		select {
-		case c := <-checks:
-			return c
-		case <-time.After(30 * time.Second):
-			t.Fatal("the search was not checked")
-			return photos.VectorCheck{}
-		}
-	}
-	page := search("")
-	if c := check(); c.Candidates != 3 || c.Overlap[10] != 1 || c.Overlap[500] != 1 {
-		t.Errorf("check = %+v, want the index to agree on all three photos", c)
-	}
-	search(page.Next)
-	select {
-	case c := <-checks:
-		t.Errorf("a later page was checked: %+v", c)
-	case <-time.After(500 * time.Millisecond):
-	}
-
-	// An index that lost a point the outbox does not queue misses the photo
-	// until reconciliation; the check shows it.
-	collection := imagesCollection(t, index)
-	all := inLibraries(t, index, private.ID)
-	if err := index.Delete(context.Background(), collection, all[:1]); err != nil {
-		t.Fatal(err)
-	}
-	search("")
-	if c := check(); c.Overlap[10] > 0.7 {
-		t.Errorf("with a point missing, overlap@10 = %v, want 2/3", c.Overlap[10])
-	}
-	if err := service.ReconcileVectors(context.Background(), index, nil); err != nil {
-		t.Fatal(err)
-	}
-	syncAll(t, service, index)
-	search("")
-	if c := check(); c.Overlap[10] != 1 {
-		t.Errorf("after reconciliation, overlap@10 = %v, want 1", c.Overlap[10])
-	}
-
-	// A point the Catalog does not hold grants nothing: it is no candidate.
-	query, err := embedder.EmbedQuery(context.Background(), "猫")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := index.Upsert(context.Background(), collection, []vectorindex.Point{{Key: "stray", Vector: query,
-		Keywords: map[string][]string{"libraries": {private.ID}}}}); err != nil {
-		t.Fatal(err)
-	}
-	found := 0
-	for cursor := ""; ; {
-		page := search(cursor)
-		found += len(page.Assets)
-		if cursor = page.Next; cursor == "" {
-			break
-		}
-	}
-	if found != 3 {
-		t.Errorf("with a stray point, search found %d photos, want the three", found)
-	}
-	if c := check(); c.Overlap[10] != 1 {
-		t.Errorf("with a stray point, overlap@10 = %v, want 1", c.Overlap[10])
-	}
-}
-
-// Checks are spaced: within the interval of the last one, searches are not
-// checked.
-func TestChecksAreSpaced(t *testing.T) {
-	instance := vectorindextest.Start(t)
-	index := vectorindex.New(instance.Socket, vectorindex.Options{})
-	t.Cleanup(func() { _ = index.Close() })
-	embedder := newFakeEmbedder()
-	service, err := photos.Open(t.TempDir()+"/photos", photos.Options{Now: newClock().Now, DisableCapacityReserve: true,
-		AI: embedder, Vectors: index})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = service.Close() })
-	private, _ := libraries(t, service, alice)
-	importPhoto(t, service, alice, private.ID, "", "p.png", encodePNG(1))
-	processAll(t, service)
-	processAI(t, service, embedder, &fakeGate{open: true})
-	syncAll(t, service, index)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	checks := make(chan photos.VectorCheck, 4)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		service.RunVectorCheck(ctx, time.Hour, func(c photos.VectorCheck) { checks <- c }, func(err error) { t.Error(err) })
-	}()
-	defer func() { cancel(); <-done }()
-	for deadline := time.Now().Add(10 * time.Second); !service.CheckRunning(); time.Sleep(time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the check worker did not start")
-		}
-	}
-	for range 2 {
-		if _, err := service.Search(context.Background(), alice, photos.SearchRequest{Query: "猫"}); err != nil {
-			t.Fatal(err)
-		}
-		// Let the worker take the search before the next one.
-		time.Sleep(200 * time.Millisecond)
-	}
-	select {
-	case <-checks:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the first search was not checked")
-	}
-	select {
-	case c := <-checks:
-		t.Errorf("a second search within the hour was checked: %+v", c)
-	case <-time.After(500 * time.Millisecond):
+	if got := stored(t, db, `SELECT (SELECT COUNT(*) FROM vector_outbox), (SELECT COUNT(*) FROM window_outbox),
+(SELECT COUNT(*) FROM vector_index_state)`); got != "0|0|0" {
+		t.Fatalf("queued photos, queued videos and records left = %s", got)
 	}
 }

@@ -8,10 +8,10 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"testing"
 
 	"github.com/zhongwater123/A-NAS/internal/photos"
+	"github.com/zhongwater123/A-NAS/internal/photos/textroute"
 )
 
 // readingEmbedder is the colour Worker with a text reader and no detection
@@ -31,9 +31,8 @@ type readingEmbedder struct {
 	// failure, when set, is what every reading fails with.
 	failure  error
 	released []bool
-	// block makes a reading wait until it is cancelled, and say so.
-	block   bool
-	started chan struct{}
+	// during, when set, runs in each reading with its context.
+	during func(context.Context)
 }
 
 func newReadingEmbedder() *readingEmbedder {
@@ -65,28 +64,19 @@ func (r *readingEmbedder) Info(ctx context.Context) (photos.EmbedderInfo, error)
 	return info, err
 }
 
-const receiptText = "某某超市\n2024年05月06日\n合计 ¥35.50\n实收 50.00"
-
 func (r *readingEmbedder) ReadText(ctx context.Context, _ *os.File, schema json.RawMessage) (string, photos.Reading, error) {
 	r.mu.Lock()
-	model, block, started, finish, failure := r.model, r.block, r.started, r.fieldsFinish, r.failure
-	text, answer := r.text, r.answer
-	kind := "text"
-	if schema != nil {
-		kind = "fields:" + string(schema)
-	}
-	r.reads = append(r.reads, kind)
+	r.reads = append(r.reads, string(schema))
+	model, during, finish, failure, text, answer := r.model, r.during, r.fieldsFinish, r.failure, r.text, r.answer
 	r.mu.Unlock()
-	if failure != nil {
-		return "", photos.Reading{}, failure
+	if during != nil {
+		during(ctx)
 	}
-	if block {
-		close(started)
-		<-ctx.Done()
-		return "", photos.Reading{}, ctx.Err()
+	if err := errors.Join(failure, ctx.Err()); err != nil {
+		return "", photos.Reading{}, err
 	}
 	if text == "" {
-		text, answer = receiptText, `{"商户": "某某超市", "日期": "2024年05月06日", "合计": "¥35.80"}`
+		text, answer = "某某超市\n2024年05月06日\n合计 ¥35.50\n实收 50.00", `{"商户": "某某超市", "日期": "2024年05月06日", "合计": "¥35.80"}`
 	}
 	if schema == nil {
 		return model, photos.Reading{Text: text, Finish: "stop"}, nil
@@ -97,344 +87,64 @@ func (r *readingEmbedder) ReadText(ctx context.Context, _ *os.File, schema json.
 	return model, photos.Reading{Text: answer, Finish: finish, Tokens: []photos.TokenProb{{Token: answer}}}, nil
 }
 
-func (r *readingEmbedder) readCount() int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return len(r.reads)
-}
-
-type storedText struct {
-	model, kind, text, finish string
-	fields                    map[string]string
-	checks                    map[string]struct {
-		Passed  bool     `json:"passed"`
-		Reasons []string `json:"reasons"`
-	}
-}
-
-func readings(t *testing.T, root string) []storedText {
+// redRoute reads the text of red photos for the colour embedder: red stands
+// for the documents the real route finds.
+func redRoute(t *testing.T, model string) *textroute.Route {
 	t.Helper()
-	rows, err := catalogDB(t, root).Query("SELECT model, kind, text, finish, fields, checks FROM texts ORDER BY object_id")
+	route, err := textroute.Parse([]byte(`{"model": "` + model + `", "queries": ["红色"], "threshold": 0.9}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer rows.Close()
-	var found []storedText
-	for rows.Next() {
-		var text storedText
-		var fields, checks string
-		if err := rows.Scan(&text.model, &text.kind, &text.text, &text.finish, &fields, &checks); err != nil {
-			t.Fatal(err)
-		}
-		if err := json.Unmarshal([]byte(fields), &text.fields); err != nil {
-			t.Fatal(err)
-		}
-		if err := json.Unmarshal([]byte(checks), &text.checks); err != nil {
-			t.Fatal(err)
-		}
-		found = append(found, text)
-	}
-	if err := rows.Err(); err != nil {
+	return &route
+}
+
+func routeService(t *testing.T, root string, embedder photos.Embedder, route *textroute.Route) *photos.Service {
+	t.Helper()
+	return openAI(t, root, photos.Options{AI: embedder, Labels: colourLabels(t, "other"), TextRoute: route})
+}
+
+// textLibrary is a library of alice's whose red photo is a document.
+type textLibrary struct {
+	service         *photos.Service
+	embedder        *readingEmbedder
+	root            string
+	private, shared photos.Library
+	document, sea   photos.Asset
+}
+
+// newTextLibrary has embedder's document and a photo without text in alice's
+// private library, neither looked at yet.
+func newTextLibrary(t *testing.T, embedder *readingEmbedder) *textLibrary {
+	t.Helper()
+	l := &textLibrary{embedder: embedder, root: filepath.Join(t.TempDir(), "photos")}
+	l.service = routeService(t, l.root, embedder, redRoute(t, "colour-1"))
+	libraries(t, l.service, namedBob)
+	l.private, l.shared = libraries(t, l.service, namedAlice)
+	l.document = importPhoto(t, l.service, namedAlice, l.private.ID, "", "document.png", red)
+	l.sea = importPhoto(t, l.service, namedAlice, l.private.ID, "", "sea.png", blue)
+	return l
+}
+
+func (l *textLibrary) read(t *testing.T) {
+	t.Helper()
+	index(t, l.service, l.embedder)
+}
+
+// restart starts the service again, as a release does, and lets it work.
+func (l *textLibrary) restart(t *testing.T) {
+	t.Helper()
+	_ = l.service.Close()
+	l.service = routeService(t, l.root, l.embedder, redRoute(t, "colour-1"))
+	if _, err := l.service.RecoverJobs(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	return found
+	l.read(t)
 }
 
-func TestRoutedPhotosAreReadTypedAndChecked(t *testing.T) {
-	embedder := newReadingEmbedder()
-	root := filepath.Join(t.TempDir(), "photos")
-	service := routeService(t, root, embedder, redRoute(t, "colour-1"))
-	private, _ := libraries(t, service, namedAlice)
-	receipt := importPhoto(t, service, namedAlice, private.ID, "", "receipt.png", red)
-	sea := importPhoto(t, service, namedAlice, private.ID, "", "sea.png", blue)
-	index(t, service, embedder)
-
-	found := readings(t, root)
-	if len(found) != 1 {
-		t.Fatalf("readings = %+v, want the red photo's only", found)
-	}
-	// The details say which photo has text, so that the viewer asks for it.
-	for asset, want := range map[string]string{receipt.ID: photos.TextRead, sea.ID: ""} {
-		if details, err := service.Get(context.Background(), namedAlice, asset); err != nil || details.Text != want {
-			t.Fatalf("Get(%s).Text = %q, %v; want %q", asset, details.Text, err, want)
-		}
-	}
-	reading := found[0]
-	if reading.model != "reader-1" || reading.kind != "receipt" || reading.text != receiptText || reading.finish != "stop" {
-		t.Fatalf("reading = %+v", reading)
-	}
-	// With nothing left to read, the reader is freed.
-	if releases := embedder.releases(); !slices.Equal(releases, []bool{false}) {
-		t.Fatalf("releases = %v, want the reader freed once", releases)
-	}
-	// The whole text, then the receipt's fields with its template.
-	if embedder.readCount() != 2 {
-		t.Fatalf("reads = %v", embedder.reads)
-	}
-	if reading.fields["合计"] != "¥35.80" || reading.fields["商户"] != "某某超市" {
-		t.Fatalf("fields = %v", reading.fields)
-	}
-	// 35.80 was not in the whole text, which said 35.50: a person looks.
-	if !reading.checks["商户"].Passed || !reading.checks["日期"].Passed || reading.checks["合计"].Passed {
-		t.Fatalf("checks = %+v", reading.checks)
-	}
-	if got := textPhotos(t, service, namedAlice); got == nil || *got != 1 {
-		t.Fatalf("TextPhotos = %s, want the photo read", shown(got))
-	}
-	if got := textProgress(t, service, namedAlice); got != (photos.TextProgress{Read: 1}) {
-		t.Fatalf("text progress = %+v, want the photo read", got)
-	}
-
-	// A new reader, which comes with a new release and so a restart, reads
-	// the photo again.
-	_ = service.Close()
-	embedder.mu.Lock()
-	embedder.model = "reader-2"
-	embedder.mu.Unlock()
-	service = routeService(t, root, embedder, redRoute(t, "colour-1"))
-	index(t, service, embedder)
-	if found := readings(t, root); len(found) != 1 || found[0].model != "reader-2" {
-		t.Fatalf("readings after a new reader = %+v", found)
-	}
-}
-
-// gateSwitch is a gate the test closes while a reading runs, for reason.
-type gateSwitch struct {
-	closed atomic.Bool
-	reason string
-}
-
-func (g *gateSwitch) Open(context.Context, uint64) (bool, string) {
-	if g.closed.Load() {
-		return false, g.reason
-	}
-	return true, ""
-}
-
-func TestAReadingStopsWhenTheGateClosesAndKeepsItsAttempt(t *testing.T) {
-	for reason, wantReleases := range map[string][]bool{
-		// Processor pressure passes within seconds: the reader stays loaded.
-		"cpu_pressure": nil,
-		// Memory pressure frees the whole Worker.
-		"memory_pressure": {true},
-	} {
-		t.Run(reason, func(t *testing.T) {
-			embedder := newReadingEmbedder()
-			root := filepath.Join(t.TempDir(), "photos")
-			service := routeService(t, root, embedder, redRoute(t, "colour-1"))
-			private, _ := libraries(t, service, namedAlice)
-			importPhoto(t, service, namedAlice, private.ID, "", "receipt.png", red)
-			processAll(t, service)
-			gate := &gateSwitch{reason: reason}
-			// Vectors and the route first, then the reading blocks.
-			embedder.mu.Lock()
-			embedder.block, embedder.started = true, make(chan struct{})
-			started := embedder.started
-			embedder.mu.Unlock()
-			go func() {
-				<-started
-				gate.closed.Store(true)
-			}()
-			processAI(t, service, embedder, gate)
-
-			if embedder.readCount() != 1 {
-				t.Fatalf("reads before the gate closed = %v, want the one that blocked", embedder.reads)
-			}
-			if found := readings(t, root); len(found) != 0 {
-				t.Fatalf("readings = %+v", found)
-			}
-			var state string
-			var attempts int
-			if err := catalogDB(t, root).QueryRow("SELECT state, attempts FROM jobs WHERE derivation = 'ocr/v1'").Scan(&state, &attempts); err != nil {
-				t.Fatal(err)
-			}
-			if state != "pending" || attempts != 0 {
-				t.Fatalf("the stopped reading's job is %s after %d attempts, want pending after none", state, attempts)
-			}
-			// The round ended paused, not idle, and kept or freed the reader as
-			// the reason says.
-			if status := aiStatus(t, service, namedAlice); status.State != photos.AIPaused || status.Reason != reason {
-				t.Fatalf("status = %s (%s), want paused (%s)", status.State, status.Reason, reason)
-			}
-			if releases := embedder.releases(); !slices.Equal(releases, wantReleases) {
-				t.Fatalf("releases = %v, want %v", releases, wantReleases)
-			}
-
-			// The gate opens again: the photo is read.
-			gate.closed.Store(false)
-			embedder.mu.Lock()
-			embedder.block = false
-			embedder.mu.Unlock()
-			processAI(t, service, embedder, gate)
-			if found := readings(t, root); len(found) != 1 {
-				t.Fatalf("readings once the gate opened = %+v", found)
-			}
-		})
-	}
-}
-
-func TestAFieldsAnswerCutOffPassesNoField(t *testing.T) {
-	embedder := newReadingEmbedder()
-	embedder.fieldsFinish = "length"
-	root := filepath.Join(t.TempDir(), "photos")
-	service := routeService(t, root, embedder, redRoute(t, "colour-1"))
-	private, _ := libraries(t, service, namedAlice)
-	importPhoto(t, service, namedAlice, private.ID, "", "receipt.png", red)
-	index(t, service, embedder)
-
-	found := readings(t, root)
-	if len(found) != 1 || len(found[0].checks) != 3 {
-		t.Fatalf("readings = %+v", found)
-	}
-	for key, check := range found[0].checks {
-		if check.Passed || !slices.Contains(check.Reasons, "unfinished") {
-			t.Errorf("%s = %+v, want unfinished", key, check)
-		}
-	}
-}
-
-func TestAReadingThatDoesNotSayHowItEndedIsNotKept(t *testing.T) {
-	// A Worker that cannot tell a whole answer from one cut short gives no
-	// reading to keep (#365).
-	embedder := newReadingEmbedder()
-	embedder.fieldsFinish = "unknown"
-	root := filepath.Join(t.TempDir(), "photos")
-	service := routeService(t, root, embedder, redRoute(t, "colour-1"))
-	private, _ := libraries(t, service, namedAlice)
-	importPhoto(t, service, namedAlice, private.ID, "", "receipt.png", red)
-	index(t, service, embedder)
-
-	if found := readings(t, root); len(found) != 0 {
-		t.Fatalf("readings = %+v", found)
-	}
-	if state, _, class := jobState(t, root, "ocr/v1"); state != "failed" || class != "invalid_result" {
-		t.Fatalf("reading job = %s (%s), want failed as an invalid result", state, class)
-	}
-}
-
-func TestAFailedReadingWaitsForANewReader(t *testing.T) {
-	// A reading that failed is not tried again on every start: it fails where
-	// the reader fails on that photo, and each try takes minutes. A reader the
-	// photo service has not seen before tries it again.
-	embedder := newReadingEmbedder()
-	embedder.failure = errors.New("llama-server failed mid-answer")
-	root := filepath.Join(t.TempDir(), "photos")
-	service := routeService(t, root, embedder, redRoute(t, "colour-1"))
-	private, _ := libraries(t, service, namedAlice)
-	importPhoto(t, service, namedAlice, private.ID, "", "receipt.png", red)
-	index(t, service, embedder)
-	// Its attempts used up.
-	result, err := catalogDB(t, root).Exec("UPDATE jobs SET state = 'failed' WHERE derivation = 'ocr/v1' AND error_class = 'io'")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if failed, _ := result.RowsAffected(); failed != 1 {
-		t.Fatalf("failed readings = %d, want the photo's", failed)
-	}
-	embedder.mu.Lock()
-	embedder.failure = nil
-	embedder.mu.Unlock()
-	restart := func() {
-		_ = service.Close()
-		service = routeService(t, root, embedder, redRoute(t, "colour-1"))
-		if _, err := service.RecoverJobs(context.Background()); err != nil {
-			t.Fatal(err)
-		}
-		index(t, service, embedder)
-	}
-
-	restart()
-	if state, _, class := jobState(t, root, "ocr/v1"); state != "failed" || class != "io" {
-		t.Fatalf("after a restart the reading is %s (%s), want still failed", state, class)
-	}
-	embedder.mu.Lock()
-	embedder.model = "reader-2"
-	embedder.mu.Unlock()
-	restart()
-	if found := readings(t, root); len(found) != 1 || found[0].model != "reader-2" {
-		t.Fatalf("readings with a new reader = %+v", found)
-	}
-}
-
-func TestACopyIntoALibraryThatReadsIsRead(t *testing.T) {
-	embedder := newReadingEmbedder()
-	root := filepath.Join(t.TempDir(), "photos")
-	service := routeService(t, root, embedder, redRoute(t, "colour-1"))
-	ctx := context.Background()
-	private, shared := libraries(t, service, namedAlice)
-	if _, err := service.SetTexts(ctx, namedAlice, private.ID, false); err != nil {
-		t.Fatal(err)
-	}
-	asset := importPhoto(t, service, namedAlice, private.ID, "", "receipt.png", red)
-	// Routed when its vector was stored, but no library that reads held it.
-	index(t, service, embedder)
-	if found := readings(t, root); len(found) != 0 {
-		t.Fatalf("readings while only a library with reading off holds it = %+v", found)
-	}
-
-	if _, err := service.Copy(ctx, namedAlice, asset.ID, shared.ID, ""); err != nil {
-		t.Fatal(err)
-	}
-	index(t, service, embedder)
-	if found := readings(t, root); len(found) != 1 {
-		t.Fatalf("readings once the shared library holds a copy = %+v", found)
-	}
-}
-
-func TestTurningReadingOffClearsReadingsAndKeepsCorrections(t *testing.T) {
-	embedder := newReadingEmbedder()
-	root := filepath.Join(t.TempDir(), "photos")
-	service := routeService(t, root, embedder, redRoute(t, "colour-1"))
-	ctx := context.Background()
-	private, shared := libraries(t, service, namedAlice)
-	asset := importPhoto(t, service, namedAlice, private.ID, "", "receipt.png", red)
-	index(t, service, embedder)
-	db := catalogDB(t, root)
-	if _, err := service.CorrectText(ctx, namedAlice, asset.ID, "合计", "¥35.50"); err != nil {
-		t.Fatal(err)
-	}
-
-	// Only the owner of a private library, an administrator for the shared one.
-	if _, err := service.SetTexts(ctx, namedAlice, shared.ID, false); !errors.Is(err, photos.ErrForbidden) {
-		t.Fatalf("a member turning the shared library off: error = %v", err)
-	}
-	// Both switches in one request, in one transaction.
-	off := false
-	library, err := service.SetSwitches(ctx, namedAlice, private.ID, photos.LibrarySwitches{People: &off, Texts: &off})
-	if err != nil || library.Texts || library.People {
-		t.Fatalf("SetSwitches(people and texts off) = %+v, %v", library, err)
-	}
-	if found := readings(t, root); len(found) != 0 {
-		t.Fatalf("readings after turning off = %+v", found)
-	}
-	var corrections int
-	if err := db.QueryRow("SELECT COUNT(*) FROM text_corrections").Scan(&corrections); err != nil || corrections != 1 {
-		t.Fatalf("corrections after turning off = %d, %v", corrections, err)
-	}
-	// Off, nothing is read, and the photo shows no text there.
-	index(t, service, embedder)
-	if found := readings(t, root); len(found) != 0 {
-		t.Fatalf("readings while off = %+v", found)
-	}
-	if text, err := service.Text(ctx, namedAlice, asset.ID); err != nil || text.Status != photos.TextOff {
-		t.Fatalf("Text() while off = %+v, %v", text, err)
-	}
-
-	if _, err := service.SetTexts(ctx, namedAlice, private.ID, true); err != nil {
-		t.Fatal(err)
-	}
-	index(t, service, embedder)
-	if found := readings(t, root); len(found) != 1 {
-		t.Fatalf("readings after turning on again = %+v", found)
-	}
-	// The correction made before still stands over the new reading.
-	text, err := service.Text(ctx, namedAlice, asset.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if total := fieldNamed(t, text, "合计"); total.Value != "¥35.50" || total.Read != "¥35.80" || total.Correction == nil {
-		t.Fatalf("合计 after turning on again = %+v", total)
-	}
+// readers lists the model of every reading kept.
+func (l *textLibrary) readers(t *testing.T) string {
+	t.Helper()
+	return stored(t, catalogDB(t, l.root), "SELECT model FROM texts")
 }
 
 // fieldNamed returns a field of a photo's text.
@@ -447,4 +157,226 @@ func fieldNamed(t *testing.T, text photos.PhotoText, name string) photos.TextFie
 	}
 	t.Fatalf("no field %s in %+v", name, text)
 	return photos.TextField{}
+}
+
+// A photo whose vector looks like text waits to be read, and each member's
+// status counts those they can see.
+func TestPhotosWhoseVectorLooksLikeTextAreQueuedForReading(t *testing.T) {
+	embedder := &colorEmbedder{}
+	service := routeService(t, "", embedder, redRoute(t, "colour-1"))
+	alicePrivate, shared := libraries(t, service, namedAlice)
+	bobPrivate, _ := libraries(t, service, namedBob)
+	if status := aiStatus(t, service, namedAlice); status.TextPhotos != nil || status.Texts != nil {
+		t.Fatalf("status before the route's queries have vectors = %+v, want no word of text", status)
+	}
+	receipt := importPhoto(t, service, namedAlice, alicePrivate.ID, "", "receipt.png", red)
+	importPhoto(t, service, namedAlice, alicePrivate.ID, "", "crimson.png", solidPNG(250, 5, 5))
+	importPhoto(t, service, namedAlice, alicePrivate.ID, "", "sea.png", blue)
+	importPhoto(t, service, namedBob, shared.ID, "", "shared.png", solidPNG(240, 10, 10))
+	importPhoto(t, service, namedBob, bobPrivate.ID, "", "bob.png", solidPNG(230, 20, 20))
+	index(t, service, embedder)
+
+	if !slices.Equal(embedder.queries, []string{"红色"}) {
+		t.Fatalf("queries encoded = %v, want the route's once", embedder.queries)
+	}
+	for p, want := range map[*photos.Principal]int{&namedAlice: 3, &namedBob: 2} {
+		status := aiStatus(t, service, *p)
+		if status.TextPhotos == nil || *status.TextPhotos != want || *status.Texts != (photos.TextProgress{Queued: want}) {
+			t.Errorf("%s's status = %v of %+v, want %d queued", p.Username, status.TextPhotos, status.Texts, want)
+		}
+	}
+	if details, err := service.Get(context.Background(), namedAlice, receipt.ID); err != nil || details.Text != photos.TextQueued {
+		t.Errorf("the receipt's details: Text = %q, %v; want queued", details.Text, err)
+	}
+}
+
+// Vectors stored before the route applied are routed once it does.
+func TestVectorsStoredEarlierAreRoutedOnce(t *testing.T) {
+	embedder, root := &colorEmbedder{}, filepath.Join(t.TempDir(), "photos")
+	service := routeService(t, root, embedder, redRoute(t, "another-model"))
+	private, _ := libraries(t, service, namedAlice)
+	importPhoto(t, service, namedAlice, private.ID, "", "receipt.png", red)
+	importPhoto(t, service, namedAlice, private.ID, "", "sea.png", blue)
+	index(t, service, embedder)
+	if status := aiStatus(t, service, namedAlice); status.Texts != nil {
+		t.Fatalf("texts with a route for another model = %+v, want absent", status.Texts)
+	}
+	_ = service.Close()
+
+	service = routeService(t, root, embedder, redRoute(t, "colour-1"))
+	index(t, service, embedder)
+	if status := aiStatus(t, service, namedAlice); status.Texts == nil || *status.Texts != (photos.TextProgress{Queued: 1}) {
+		t.Fatalf("texts once the route applies = %+v, want the red photo queued", status.Texts)
+	}
+}
+
+func TestRoutedPhotosAreReadTypedAndChecked(t *testing.T) {
+	l := newTextLibrary(t, newReadingEmbedder())
+	l.read(t)
+	// The total was not in the whole text, which said 35.50: a person looks.
+	want := "reader-1|receipt|某某超市\n2024年05月06日\n合计 ¥35.50\n实收 50.00|stop|" +
+		`{"合计":"¥35.80","商户":"某某超市","日期":"2024年05月06日"}|` +
+		`{"合计":{"passed":false,"reasons":["not_in_text"]},"商户":{"passed":true},"日期":{"passed":true}}`
+	if got := stored(t, catalogDB(t, l.root), "SELECT model, kind, text, finish, fields, checks FROM texts"); got != want {
+		t.Fatalf("readings = %s\nwant the document's alone, %s", got, want)
+	}
+	// The whole text, then the receipt's fields with its template.
+	if len(l.embedder.reads) != 2 || l.embedder.reads[0] != "" || l.embedder.reads[1] == "" {
+		t.Errorf("reads = %q, want one without a template and one with", l.embedder.reads)
+	}
+	// With nothing left to read, the reader is freed.
+	if releases := l.embedder.releases(); !slices.Equal(releases, []bool{false}) {
+		t.Errorf("releases = %v, want the reader freed once", releases)
+	}
+	// The details say which photo has text, so that the viewer asks for it.
+	for asset, want := range map[string]string{l.document.ID: photos.TextRead, l.sea.ID: ""} {
+		if details, err := l.service.Get(context.Background(), namedAlice, asset); err != nil || details.Text != want {
+			t.Errorf("Get(%s).Text = %q, %v; want %q", asset, details.Text, err, want)
+		}
+	}
+	if status := aiStatus(t, l.service, namedAlice); *status.TextPhotos != 1 || *status.Texts != (photos.TextProgress{Read: 1}) {
+		t.Errorf("text progress = %+v, want the document read", status.Texts)
+	}
+
+	// A new reader, which comes with a new release, reads the photo again.
+	l.embedder.model = "reader-2"
+	l.restart(t)
+	if got := l.readers(t); got != "reader-2" {
+		t.Errorf("readers after the new one = %q", got)
+	}
+}
+
+func TestAReadingStopsWhenTheGateClosesAndKeepsItsAttempt(t *testing.T) {
+	for reason, wantReleases := range map[string][]bool{
+		// Processor pressure passes within seconds: the reader stays loaded.
+		"cpu_pressure": nil,
+		// Memory pressure frees the whole Worker.
+		"memory_pressure": {true},
+	} {
+		t.Run(reason, func(t *testing.T) {
+			l := newTextLibrary(t, newReadingEmbedder())
+			gate := &switchGate{open: true}
+			l.embedder.during = func(ctx context.Context) {
+				gate.set(false, reason)
+				<-ctx.Done()
+			}
+			processAll(t, l.service)
+			processAI(t, l.service, l.embedder, gate)
+			if state, attempts, _ := jobState(t, l.root, "ocr/v1"); state != "pending" || attempts != 0 || l.readers(t) != "" {
+				t.Fatalf("the stopped reading's job is %s after %d attempts, want pending after none", state, attempts)
+			}
+			if status := aiStatus(t, l.service, namedAlice); status.State != photos.AIPaused || status.Reason != reason {
+				t.Fatalf("status = %s (%s), want paused (%s)", status.State, status.Reason, reason)
+			}
+			if releases := l.embedder.releases(); !slices.Equal(releases, wantReleases) {
+				t.Fatalf("releases = %v, want %v", releases, wantReleases)
+			}
+
+			gate.set(true, "")
+			l.embedder.during = nil
+			processAI(t, l.service, l.embedder, gate)
+			if got := l.readers(t); got != "reader-1" {
+				t.Fatalf("readers once the gate opened = %q", got)
+			}
+		})
+	}
+}
+
+// A fields' answer cut off keeps the text, and no field of it passes. One
+// that does not say whether it is whole gives no reading to keep (#365).
+func TestAnAnswerNotKnownToBeWholeIsNotTrusted(t *testing.T) {
+	for finish, want := range map[string]struct{ checks, job string }{
+		"length": {`{"合计":{"passed":false,"reasons":["not_in_text","unfinished"]},"商户":{"passed":false,"reasons":["unfinished"]},` +
+			`"日期":{"passed":false,"reasons":["unfinished"]}}`, ""},
+		"unknown": {"", "failed|invalid_result"},
+	} {
+		l := newTextLibrary(t, newReadingEmbedder())
+		l.embedder.fieldsFinish = finish
+		l.read(t)
+		db := catalogDB(t, l.root)
+		if got := stored(t, db, "SELECT checks FROM texts"); got != want.checks {
+			t.Errorf("%s: checks = %s\nwant %s", finish, got, want.checks)
+		}
+		if got := stored(t, db, "SELECT state, error_class FROM jobs WHERE derivation = 'ocr/v1'"); got != want.job {
+			t.Errorf("%s: jobs left = %q, want %q", finish, got, want.job)
+		}
+	}
+}
+
+// A reading that failed is not tried again on every start: it fails where
+// the reader fails on that photo, and each try takes minutes. A reader the
+// photo service has not seen before tries it again.
+func TestAFailedReadingWaitsForANewReader(t *testing.T) {
+	l := newTextLibrary(t, newReadingEmbedder())
+	l.embedder.failure = errors.New("llama-server failed mid-answer")
+	l.read(t)
+	// Its attempts used up.
+	db := catalogDB(t, l.root)
+	change(t, db, "UPDATE jobs SET state = 'failed' WHERE derivation = 'ocr/v1' AND error_class = 'io'")
+	if status := aiStatus(t, l.service, namedAlice); *status.Texts != (photos.TextProgress{Failed: 1}) {
+		t.Fatalf("text progress = %+v, want one failed", status.Texts)
+	}
+	l.embedder.failure = nil
+	l.restart(t)
+	if got := stored(t, db, "SELECT state, error_class FROM jobs WHERE derivation = 'ocr/v1'"); got != "failed|io" {
+		t.Fatalf("after a restart the reading is %q, want still failed", got)
+	}
+	l.embedder.model = "reader-2"
+	l.restart(t)
+	if got := l.readers(t); got != "reader-2" {
+		t.Fatalf("readers with a new one = %q", got)
+	}
+}
+
+// Turning a library's reading off clears what was read there and nothing is
+// read for it any more; a copy in a library that reads is. On again, the
+// photo is read again and a correction made before stands.
+func TestTurningReadingOffClearsReadingsAndKeepsCorrections(t *testing.T) {
+	ctx := context.Background()
+	l := newTextLibrary(t, newReadingEmbedder())
+	l.read(t)
+	if _, err := l.service.CorrectText(ctx, namedAlice, l.document.ID, "合计", "¥35.50"); err != nil {
+		t.Fatal(err)
+	}
+	// Only the owner of a private library, an administrator for the shared one.
+	if _, err := l.service.SetTexts(ctx, namedAlice, l.shared.ID, false); !errors.Is(err, photos.ErrForbidden) {
+		t.Fatalf("a member turning the shared library off: error = %v", err)
+	}
+	// Both switches in one request, in one transaction.
+	off := false
+	library, err := l.service.SetSwitches(ctx, namedAlice, l.private.ID, photos.LibrarySwitches{People: &off, Texts: &off})
+	if err != nil || library.Texts || library.People {
+		t.Fatalf("SetSwitches(people and texts off) = %+v, %v", library, err)
+	}
+	// A photo routed while no library that reads holds it.
+	late := importPhoto(t, l.service, namedAlice, l.private.ID, "", "late.png", solidPNG(250, 5, 5))
+	for _, stage := range []string{"at once", "after more work"} {
+		if got := stored(t, catalogDB(t, l.root), "SELECT (SELECT COUNT(*) FROM texts), (SELECT COUNT(*) FROM text_corrections)"); got != "0|1" {
+			t.Fatalf("readings and corrections with reading off, %s = %s, want 0|1", stage, got)
+		}
+		l.read(t)
+	}
+	if text, err := l.service.Text(ctx, namedAlice, l.document.ID); err != nil || text.Status != photos.TextOff {
+		t.Fatalf("Text() while off = %+v, %v", text, err)
+	}
+	copied, err := l.service.Copy(ctx, namedAlice, late.ID, l.shared.ID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.read(t)
+	if text, err := l.service.Text(ctx, namedBob, copied.ID); err != nil || text.Status != photos.TextRead {
+		t.Fatalf("Text() of the copy in the shared library = %+v, %v", text, err)
+	}
+
+	if _, err := l.service.SetTexts(ctx, namedAlice, l.private.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	l.read(t)
+	text, err := l.service.Text(ctx, namedAlice, l.document.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total := fieldNamed(t, text, "合计"); total.Value != "¥35.50" || total.Read != "¥35.80" || total.Correction == nil {
+		t.Fatalf("合计 after turning on again = %+v", total)
+	}
 }

@@ -3,6 +3,7 @@ package photos_test
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -21,12 +22,12 @@ import (
 )
 
 // awayDecoder is a FFmpeg Worker that answers each HEIC or video frame with
-// the next queued error until none is left, and then decodes. While held is
-// set, a decode reports on held and waits for its caller to give up.
+// the next queued error until none is left, and then decodes. during, when
+// set, runs first, and a caller that gives up meanwhile gets nothing.
 type awayDecoder struct {
 	mu       sync.Mutex
 	failures []error
-	held     chan struct{}
+	during   func(context.Context)
 }
 
 func (d *awayDecoder) fail(errs ...error) {
@@ -37,18 +38,15 @@ func (d *awayDecoder) fail(errs ...error) {
 
 func (d *awayDecoder) decode(ctx context.Context) ([]byte, error) {
 	d.mu.Lock()
-	held := d.held
-	var err error
+	during, err := d.during, error(nil)
 	if len(d.failures) > 0 {
 		err, d.failures = d.failures[0], d.failures[1:]
 	}
 	d.mu.Unlock()
-	if held != nil {
-		held <- struct{}{}
-		<-ctx.Done()
-		return nil, ctx.Err()
+	if during != nil {
+		during(ctx)
 	}
-	if err != nil {
+	if err := errors.Join(err, ctx.Err()); err != nil {
 		return nil, err
 	}
 	var buffer bytes.Buffer
@@ -89,189 +87,153 @@ func heicBytes(seed byte) []byte {
 	return append(heic, box("mdat", []byte{seed})...)
 }
 
-func awayService(t *testing.T) (*photos.Service, *awayDecoder, *clocktest.Clock, string) {
+// awayLibrary has one HEIC photo of alice's, its thumbnail queued, and a
+// Worker that can be away.
+func awayLibrary(t *testing.T) (service *photos.Service, worker *awayDecoder, clock *clocktest.Clock, db *sql.DB, heic photos.Asset) {
 	t.Helper()
-	decoder, c := &awayDecoder{}, newClock()
+	worker, clock = &awayDecoder{}, newClock()
 	root := filepath.Join(t.TempDir(), "photos")
-	s, err := photos.Open(root, photos.Options{Now: c.Now, Media: decoder, DisableCapacityReserve: true})
+	service = openAI(t, root, photos.Options{Now: clock.Now, Media: worker})
+	private, _ := libraries(t, service, alice)
+	heic = importPhoto(t, service, alice, private.ID, "", "IMG_0001.HEIC", heicBytes(1))
+	return service, worker, clock, catalogDB(t, root), heic
+}
+
+func thumbnailOf(t *testing.T, service *photos.Service, asset photos.Asset) photos.ThumbnailState {
+	t.Helper()
+	got, err := service.Get(context.Background(), alice, asset.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = s.Close() })
-	return s, decoder, c, root
+	return got.Thumbnail
 }
 
-func jobCount(t *testing.T, root, derivation string) int {
-	t.Helper()
-	var count int
-	if err := catalogDB(t, root).QueryRow("SELECT COUNT(*) FROM jobs WHERE derivation = ?", derivation).Scan(&count); err != nil {
-		t.Fatal(err)
-	}
-	return count
-}
+const jobRows = "SELECT derivation, state, attempts, error_class FROM jobs"
 
 // The failure scenario of issue #168: the worker is away for longer than a
-// job's three attempts would last, while HEIC photos arrive.
+// job's three attempts would last, while HEIC photos arrive. The detector's
+// input is rendered from the original again, and waits the same way.
 func TestThumbnailsAndAIWaitForAMediaWorkerThatIsAway(t *testing.T) {
 	ctx := context.Background()
-	s, decoder, c, root := awayService(t)
-	private, _ := libraries(t, s, alice)
-	asset := importPhoto(t, s, alice, private.ID, "", "IMG_0001.HEIC", heicBytes(1))
-
+	service, worker, clock, db, heic := awayLibrary(t)
 	away := []error{
 		fmt.Errorf("%w: dial unix /run/a-nas-ffmpeg/ffmpeg.sock: connect: no such file or directory", ffmpegworker.ErrUnavailable),
 		fmt.Errorf("%w: EOF", ffmpegworker.ErrUnavailable), // systemd dropped the connection
 		ffmpegworker.ErrBusy,
 		fmt.Errorf("%w: decoder is unavailable", ffmpegworker.ErrUnavailable),
 	}
-	decoder.fail(away...)
-	for range away {
-		if ok, err := s.ProcessMediaJob(ctx); ok || err != nil {
-			t.Fatalf("ProcessMediaJob() while the worker is away = %v, %v; want the job to wait", ok, err)
+	// The Worker finds no faces, so their job stays.
+	const jobs = jobRows + " WHERE derivation <> 'faces/v1'"
+	waitsAndRuns := func(waiting string, process func() (bool, error)) {
+		t.Helper()
+		worker.fail(away...)
+		for range away {
+			// The second time, the job is not due before a minute is over.
+			for range 2 {
+				if ok, err := process(); ok || err != nil {
+					t.Fatalf("a round while the worker is away = %v, %v; want the job to wait", ok, err)
+				}
+			}
+			if got := stored(t, db, jobs); got != waiting {
+				t.Fatalf("jobs while the worker is away = %s, want %s", got, waiting)
+			}
+			clock.Advance(time.Minute)
 		}
-		if state, attempts, _ := jobState(t, root, "thumbnail/v1"); state != "pending" || attempts != 0 {
-			t.Fatalf("thumbnail job while the worker is away: %s after %d attempts", state, attempts)
-		}
-		if ok, err := s.ProcessMediaJob(ctx); ok || err != nil {
-			t.Fatalf("ProcessMediaJob() right after waiting = %v, %v; want the job to wait a minute", ok, err)
-		}
-		c.Advance(time.Minute)
-	}
-	if ok, err := s.ProcessMediaJob(ctx); !ok || err != nil {
-		t.Fatalf("ProcessMediaJob() once the worker is back = %v, %v", ok, err)
-	}
-	if got, err := s.Get(ctx, alice, asset.ID); err != nil || got.Thumbnail != photos.ThumbnailReady {
-		t.Fatalf("thumbnail after the worker came back = %q, %v", got.Thumbnail, err)
-	}
-
-	// The detector's input is rendered from the original again, and waits
-	// the same way.
-	worker, gate := newDetectingEmbedder(), &fakeGate{open: true}
-	decoder.fail(away...)
-	// The vector reads the thumbnail; the detection then waits.
-	if processed := processAI(t, s, worker, gate); processed != 1 {
-		t.Fatalf("processed %d jobs, want the vector", processed)
-	}
-	for i := range away {
-		if state, attempts, _ := jobState(t, root, "objects/v1"); state != "pending" || attempts != 0 {
-			t.Fatalf("detection job while the worker is away: %s after %d attempts", state, attempts)
-		}
-		c.Advance(time.Minute)
-		if i == len(away)-1 {
-			break
-		}
-		if ok, err := s.ProcessAIJob(ctx, worker, gate); ok || err != nil {
-			t.Fatalf("ProcessAIJob() while the worker is away = %v, %v; want the detection to wait", ok, err)
+		if ok, err := process(); !ok || err != nil {
+			t.Fatalf("a round once the worker is back = %v, %v", ok, err)
 		}
 	}
-	if processed := processAI(t, s, worker, gate); processed != 1 || jobCount(t, root, "objects/v1") != 0 {
-		t.Fatalf("processed %d jobs once the worker is back, %d detections left", processed, jobCount(t, root, "objects/v1"))
+	waitsAndRuns("thumbnail/v1|pending|0|", func() (bool, error) { return service.ProcessMediaJob(ctx) })
+	if got := thumbnailOf(t, service, heic); got != photos.ThumbnailReady {
+		t.Fatalf("thumbnail after the worker came back = %q", got)
+	}
+	detector, gate := newDetectingEmbedder(), &fakeGate{open: true}
+	// The vector reads the thumbnail; the detection comes after it.
+	if ok, err := service.ProcessAIJob(ctx, detector, gate); !ok || err != nil {
+		t.Fatalf("the vector's round = %v, %v", ok, err)
+	}
+	waitsAndRuns("objects/v1|pending|0|", func() (bool, error) { return service.ProcessAIJob(ctx, detector, gate) })
+	if got := stored(t, db, jobs); got != "" {
+		t.Fatalf("jobs left = %s", got)
 	}
 }
 
-func TestAWorkerThatStopsWhileDecodingSpendsTheAttempts(t *testing.T) {
+// A decode that failed midway spends the job's attempts. An original that
+// keeps killing the worker does not come back at the next start; one that
+// ran out of time does.
+func TestADecodeThatFailsMidwaySpendsTheAttempts(t *testing.T) {
 	ctx := context.Background()
-	s, decoder, c, root := awayService(t)
-	private, _ := libraries(t, s, alice)
-	asset := importPhoto(t, s, alice, private.ID, "", "IMG_0002.HEIC", heicBytes(2))
-	stopped := fmt.Errorf("%w: EOF", ffmpegworker.ErrInterrupted)
-	decoder.fail(stopped, stopped, stopped)
-	for attempt := 1; attempt <= 3; attempt++ {
-		if ok, err := s.ProcessMediaJob(ctx); !ok || err != nil {
-			t.Fatalf("attempt %d = %v, %v", attempt, ok, err)
-		}
-		c.Advance(5 * time.Minute)
-	}
-	if state, attempts, class := jobState(t, root, "thumbnail/v1"); state != "failed" || attempts != 3 || class != "interrupted" {
-		t.Fatalf("job = %s, %d attempts, %q; want failed as interrupted", state, attempts, class)
-	}
-	// An original that keeps killing the worker does not come back at the
-	// next start.
-	if recovery, err := s.RecoverJobs(ctx); err != nil || recovery != (photos.JobRecovery{}) {
-		t.Fatalf("RecoverJobs() = %+v, %v", recovery, err)
-	}
-	if got, _ := s.Get(ctx, alice, asset.ID); got.Thumbnail != photos.ThumbnailFailed {
-		t.Fatalf("thumbnail = %q, want failed", got.Thumbnail)
-	}
-
-	// Running out of time also spends attempts, and a later start retries it.
-	slow := importPhoto(t, s, alice, private.ID, "", "IMG_0003.HEIC", heicBytes(3))
-	timedOut := fmt.Errorf("%w: timed out", ffmpegworker.ErrFailed)
-	decoder.fail(timedOut, context.DeadlineExceeded, timedOut)
-	for range 3 {
-		if ok, err := s.ProcessMediaJob(ctx); !ok || err != nil {
-			t.Fatalf("ProcessMediaJob() = %v, %v", ok, err)
-		}
-		c.Advance(5 * time.Minute)
-	}
-	if got, _ := s.Get(ctx, alice, slow.ID); got.Thumbnail != photos.ThumbnailFailed {
-		t.Fatalf("thumbnail after three timeouts = %q, want failed", got.Thumbnail)
-	}
-	if recovery, err := s.RecoverJobs(ctx); err != nil || recovery != (photos.JobRecovery{Requeued: 1}) {
-		t.Fatalf("RecoverJobs() = %+v, %v; want the timed out job requeued", recovery, err)
-	}
-	processAll(t, s)
-	if got, _ := s.Get(ctx, alice, slow.ID); got.Thumbnail != photos.ThumbnailReady {
-		t.Fatalf("thumbnail after the start = %q, want ready", got.Thumbnail)
+	stopped, timedOut := fmt.Errorf("%w: EOF", ffmpegworker.ErrInterrupted), fmt.Errorf("%w: timed out", ffmpegworker.ErrFailed)
+	for name, test := range map[string]struct {
+		failures  []error
+		class     string
+		recovery  photos.JobRecovery
+		thumbnail photos.ThumbnailState
+	}{
+		"the worker stopped": {[]error{stopped, stopped, stopped}, "interrupted", photos.JobRecovery{}, photos.ThumbnailFailed},
+		"timed out":          {[]error{timedOut, context.DeadlineExceeded, timedOut}, "io", photos.JobRecovery{Requeued: 1}, photos.ThumbnailReady},
+	} {
+		t.Run(name, func(t *testing.T) {
+			service, worker, clock, db, heic := awayLibrary(t)
+			worker.fail(test.failures...)
+			for i, state := range []string{"pending", "pending", "failed"} {
+				if ok, err := service.ProcessMediaJob(ctx); !ok || err != nil {
+					t.Fatalf("attempt %d = %v, %v", i+1, ok, err)
+				}
+				if got, want := stored(t, db, jobRows), fmt.Sprintf("thumbnail/v1|%s|%d|%s", state, i+1, test.class); got != want {
+					t.Fatalf("job after attempt %d = %s, want %s", i+1, got, want)
+				}
+				clock.Advance(5 * time.Minute)
+			}
+			if got := thumbnailOf(t, service, heic); got != photos.ThumbnailFailed {
+				t.Fatalf("thumbnail = %q, want failed", got)
+			}
+			if recovery, err := service.RecoverJobs(ctx); err != nil || recovery != test.recovery {
+				t.Fatalf("RecoverJobs() = %+v, %v; want %+v", recovery, err, test.recovery)
+			}
+			processAll(t, service)
+			if got := thumbnailOf(t, service, heic); got != test.thumbnail {
+				t.Fatalf("thumbnail after the start = %q, want %s", got, test.thumbnail)
+			}
+		})
 	}
 }
 
 func TestStoppingGivesTheJobBackWithItsAttempt(t *testing.T) {
-	s, decoder, _, root := awayService(t)
-	private, _ := libraries(t, s, alice)
-	importPhoto(t, s, alice, private.ID, "", "IMG_0004.HEIC", heicBytes(4))
-	decoder.held = make(chan struct{})
+	service, worker, _, db, _ := awayLibrary(t)
 	ctx, cancel := context.WithCancel(context.Background())
-	go func() {
-		<-decoder.held
+	worker.during = func(called context.Context) {
 		cancel()
-	}()
-	if ok, err := s.ProcessMediaJob(ctx); ok || err != nil {
+		<-called.Done()
+	}
+	if ok, err := service.ProcessMediaJob(ctx); ok || err != nil {
 		t.Fatalf("ProcessMediaJob() while stopping = %v, %v", ok, err)
 	}
-	if state, attempts, _ := jobState(t, root, "thumbnail/v1"); state != "pending" || attempts != 0 {
-		t.Fatalf("job after stopping = %s after %d attempts; want pending with its attempt", state, attempts)
+	if got := stored(t, db, jobRows); got != "thumbnail/v1|pending|0|" {
+		t.Fatalf("job after stopping = %s; want pending with its attempt", got)
 	}
 }
 
+// A crash cut off one job on its first attempt and one on its last; a third
+// failed on storage before.
 func TestRecoverJobsResumesWhatACrashLeftAndRetriesStorageFaults(t *testing.T) {
-	ctx := context.Background()
-	s, c, root := newService(t)
-	private, _ := libraries(t, s, alice)
-	var objects []string
-	for shade := range uint8(3) {
-		asset := importPhoto(t, s, alice, private.ID, "", fmt.Sprintf("p%d.png", shade), encodePNG(40+shade))
-		var object string
-		if err := catalogDB(t, root).QueryRow("SELECT object_id FROM assets WHERE id = ?", asset.ID).Scan(&object); err != nil {
-			t.Fatal(err)
-		}
-		objects = append(objects, object)
-	}
-	// A crash cut off one job on its first attempt and one on its last; a
-	// third failed on storage before.
-	lease := c.Now().Add(5 * time.Minute).UTC().Format("2006-01-02T15:04:05.000000000Z")
+	service, clock, root := newService(t)
+	private, _ := libraries(t, service, alice)
 	db := catalogDB(t, root)
-	for i, change := range []string{
-		"UPDATE jobs SET state = 'running', attempts = 1, lease_until = ? WHERE object_id = ?",
-		"UPDATE jobs SET state = 'running', attempts = 3, lease_until = ? WHERE object_id = ?",
-		"UPDATE jobs SET state = 'failed', attempts = 3, error_class = 'io', lease_until = ? WHERE object_id = ?",
-	} {
-		if _, err := db.Exec(change, lease, objects[i]); err != nil {
-			t.Fatal(err)
-		}
+	lease := clock.Now().Add(5 * time.Minute).UTC().Format("2006-01-02T15:04:05.000000000Z")
+	for i, left := range []string{"state = 'running', attempts = 1", "state = 'running', attempts = 3", "state = 'failed', attempts = 3, error_class = 'io'"} {
+		asset := importPhoto(t, service, alice, private.ID, "", fmt.Sprintf("%d.png", i), encodePNG(40+uint8(i)))
+		change(t, db, "UPDATE jobs SET lease_until = ?, "+left+" WHERE object_id = (SELECT object_id FROM assets WHERE id = ?)", lease, asset.ID)
 	}
-	recovery, err := s.RecoverJobs(ctx)
+	recovery, err := service.RecoverJobs(context.Background())
 	if err != nil || recovery != (photos.JobRecovery{Resumed: 1, Requeued: 1}) {
 		t.Fatalf("RecoverJobs() = %+v, %v", recovery, err)
 	}
 	// Both run now, not once the lease would have run out.
-	if processed := processAll(t, s); processed != 2 {
+	if processed := processAll(t, service); processed != 2 {
 		t.Fatalf("processed %d jobs after recovery, want 2", processed)
 	}
-	var state, class string
-	var attempts int
-	if err := db.QueryRow("SELECT state, attempts, error_class FROM jobs WHERE object_id = ?", objects[1]).Scan(&state, &attempts, &class); err != nil ||
-		state != "failed" || attempts != 3 || class != "interrupted" {
-		t.Fatalf("job cut off on its last attempt = %s, %d, %q, %v; want failed as interrupted", state, attempts, class, err)
+	if got := stored(t, db, jobRows+" WHERE derivation = 'thumbnail/v1'"); got != "thumbnail/v1|failed|3|interrupted" {
+		t.Fatalf("jobs left = %s; want the one cut off on its last attempt, failed as interrupted", got)
 	}
 }
