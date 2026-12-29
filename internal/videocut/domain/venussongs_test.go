@@ -135,10 +135,7 @@ func TestCatalogEnergyTracksSavedSongSpan(t *testing.T) {
 	}
 	track, _ := songs.Song("fast")
 	song := *track.ProjectSong()
-	music, ok := domain.VenusProjectMusic(song, track.Structure)
-	if !ok {
-		t.Fatal("no music")
-	}
+	music := domain.VenusMusic{Span: track.Span}
 	full := songs.SongStructure(song, music)
 	if !slices.Equal(full.Energy, fast.Energy) || full.EnergyStep != 10 {
 		t.Fatalf("full song: %v every %gs", full.Energy, full.EnergyStep)

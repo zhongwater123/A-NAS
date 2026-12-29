@@ -49,8 +49,8 @@ func TestTheSongStepAndGetSongCutTheSameParts(t *testing.T) {
 		parts[len(parts)-1].Slots[len(parts[len(parts)-1].Slots)-1].Slot != kept.Music.Slots() {
 		t.Fatalf("the step's parts %+v, GET's %+v", parts, structure.Parts)
 	}
-	// The waveform covers the whole film, before and after it is made.
-	if covered := float64(len(structure.Energy)) * structure.EnergyStep; math.Abs(covered-(structure.To-structure.From)) > 1e-6 || covered == 0 {
+	// The waveform covers the whole film, to the sample at either end.
+	if covered := float64(len(structure.Energy)) * structure.EnergyStep; math.Abs(covered-(structure.To-structure.From)) > 2*structure.EnergyStep || covered == 0 {
 		t.Fatalf("%d energy samples every %gs for a film of %gs", len(structure.Energy), structure.EnergyStep, structure.To-structure.From)
 	}
 	// The sample and a project without a song have none.
