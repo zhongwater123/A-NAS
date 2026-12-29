@@ -110,6 +110,9 @@ func TestVideoCutServesItsVideosFramesAndProxies(t *testing.T) {
 	if part := owner.do(http.MethodGet, path+"/assets/asset:a/proxy", "", map[string]string{"Range": "bytes=3-5"}, http.StatusPartialContent); part.Body.String() != "mp4" {
 		t.Fatalf("part = %q", part.Body)
 	}
+	if rest := owner.do(http.MethodGet, path+"/assets/asset:a/proxy", "", map[string]string{"Range": "bytes=3-"}, http.StatusPartialContent); rest.Body.String() != "mp4 proxy" {
+		t.Fatalf("rest = %q", rest.Body)
+	}
 	owner.do(http.MethodGet, path+"/assets/asset:a/proxy", "", map[string]string{"Range": "bytes=100-"}, http.StatusRequestedRangeNotSatisfiable)
 	// The next shot's, fetched ahead of playing it.
 	owner.do(http.MethodGet, path+"/assets/asset:a/proxy?prefetch=1", "", nil, http.StatusOK)
