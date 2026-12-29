@@ -807,6 +807,7 @@ describe("传输中心", () => {
     const yesterday = new Date(Date.now() - 86_400_000).toISOString();
     listed = [
       transfer(),
+      transfer({ id: "download-2", name: "旅行.zip", state: "canceled" }),
       transfer({
         id: "upload-1",
         direction: "upload",
@@ -831,7 +832,11 @@ describe("传输中心", () => {
       expect.stringContaining("/api/v1/transfers/download-1/content"),
     );
     await user.click(screen.getByRole("radio", { name: "失败与取消" }));
-    expect(screen.queryByRole("region", { name: "今天" })).toBeNull();
+    expect(screen.queryByText("片段.mp4")).toBeNull();
+    // The NAS refuses to start a canceled download again.
+    const canceled = within(screen.getByRole("region", { name: "今天" }));
+    expect(canceled.getByText("旅行.zip")).toBeTruthy();
+    expect(canceled.queryByRole("button", { name: "重新下载" })).toBeNull();
   });
 
   it("continues uploads a closed page left behind once the same files are picked", async () => {
