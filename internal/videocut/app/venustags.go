@@ -541,8 +541,9 @@ func (s *Store) searchTag(ctx context.Context, film keptTimeline, slot int, tag 
 	return footage.Tagged(slot, tag, kept.Tags)
 }
 
-// alikeCandidates are the pictures of the work most like slot's own; false
-// when that cannot be told, for want of the photo library's vectors.
+// alikeCandidates are the pictures of the work most like those of slot, one
+// the film has; false when that cannot be told, for want of the photo
+// library's vectors.
 func (s *Store) alikeCandidates(ctx context.Context, film keptTimeline, slot int) (domain.VenusCandidatesAnswer, bool, error) {
 	none := domain.VenusCandidatesAnswer{}
 	footage, read, err := s.venusFootage(ctx, film)
@@ -551,16 +552,25 @@ func (s *Store) alikeCandidates(ctx context.Context, film keptTimeline, slot int
 	}
 	reading, cancel := context.WithTimeout(ctx, venusMeansWait)
 	defer cancel()
-	means, err := s.venusBeatMeans(reading, read.job, film.project.row.GrantID, read.in, read.videos)
-	if ctx.Err() != nil {
-		return none, false, ctx.Err()
+	// The shot's own video first: analysed again since, it has none to compare
+	// by, and the others' would be read for nothing each time a shot is chosen.
+	own := slices.DeleteFunc(slices.Clone(read.videos), func(video videoHead) bool {
+		return video.AssetID != film.timeline.Shots[slot-1].AssetID
+	})
+	for _, videos := range [][]videoHead{own, read.videos} {
+		footage.Means, err = s.venusBeatMeans(reading, read.job, film.project.row.GrantID, read.in, videos)
+		if ctx.Err() != nil {
+			return none, false, ctx.Err()
+		}
+		if err != nil {
+			// Part of the footage alone would be ranked, the rest after it.
+			s.logger.WarnContext(ctx, "a shot's candidates go without window vectors", "project", film.project.row.ID, "error", err)
+			return none, false, nil
+		}
+		if !footage.Comparable(slot) {
+			return none, false, nil
+		}
 	}
-	if err != nil {
-		// Part of the footage alone would be ranked, the rest after it.
-		s.logger.WarnContext(ctx, "a shot's candidates go without window vectors", "project", film.project.row.ID, "error", err)
-		return none, false, nil
-	}
-	footage.Means = means
 	items, ok := footage.Alike(slot)
 	return domain.VenusCandidatesAnswer{Slot: slot, Items: items}, ok, nil
 }

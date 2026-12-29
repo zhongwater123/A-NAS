@@ -236,6 +236,9 @@ func (f *VenusFootage) offers(slot int, take func(*venusOffer) bool) []venusOffe
 // none.
 func (f *VenusFootage) tagged(slot int, tag string, hits map[string][]VenusTagHit) []venusOffer {
 	best := VenusBestTag(tag)
+	if !best && len(hits[tag]) == 0 {
+		return nil
+	}
 	of := make(map[string]VenusTagHit, len(hits[tag]))
 	for _, hit := range hits[tag] {
 		of[hit.Beat] = hit
@@ -371,6 +374,12 @@ func (f *VenusFootage) Alike(slot int) ([]VenusCandidate, bool) {
 		return true
 	}))
 	return f.candidates(slot, offers[:min(len(offers), VenusMaxCandidates)]), true
+}
+
+// Comparable reports whether the picture slot shows has a mean to compare
+// others by: without it Alike says nothing.
+func (f *VenusFootage) Comparable(slot int) bool {
+	return unitOf(f.Means[f.beatPlayed(slot)]) != nil
 }
 
 // beatPlayed is the beat whose picture slot shows: its shot's own while the

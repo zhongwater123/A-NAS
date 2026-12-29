@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zhongwater123/A-NAS/internal/photos"
 	"github.com/zhongwater123/A-NAS/internal/videocut/app"
 	"github.com/zhongwater123/A-NAS/internal/videocut/domain"
 	"github.com/zhongwater123/A-NAS/internal/videocutcompute"
@@ -451,6 +452,38 @@ func grantCandidate(t *testing.T, e *uploadEnv, id string, c domain.VenusShot) {
 	})
 	if _, err := e.addCut(id, "add-"+c.AssetID, c.AssetID); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Footage analysed again since the film was made has no window to compare by:
+// choosing a shot then reads that shot's own video, not every other as well.
+func TestAShotAnalysedAgainReadsNoOtherVideo(t *testing.T) {
+	e := newVenusJobEnv(t)
+	id, film := madeFilm(t, e, 2)
+	for _, c := range film.Candidates[0] {
+		grantCandidate(t, e, id, c)
+	}
+	var read []string
+	choose := func(identity string) []string {
+		t.Helper()
+		e.store.ForgetMeans()
+		e.lib.set(func() {
+			read = nil
+			e.lib.described = func(asset string, analysis *photos.GrantAnalysis) {
+				read, analysis.Identity = append(read, asset), identity
+			}
+		})
+		if _, err := e.store.VenusCandidates(t.Context(), alice, id, 1, true); err != nil {
+			t.Fatal(err)
+		}
+		e.lib.set(func() { e.lib.described = nil })
+		return read
+	}
+	if got := choose("model|win"); len(got) < 2 {
+		t.Fatalf("the same windows: read %q", got)
+	}
+	if got := choose("model|win/v2"); !slices.Equal(got, []string{film.Shots[0].AssetID}) {
+		t.Fatalf("analysed again: read %q, want only %s", got, film.Shots[0].AssetID)
 	}
 }
 
