@@ -91,7 +91,7 @@
   - Host Agent 的启用与删除命令（[`account_test.go`](../../internal/hostops/linux/account_test.go)），只按控制面删除、客户端不再等待时继续做完（[`removal_test.go`](../../internal/hoststate/agent/rootagent/removal_test.go)）；
   - 服务间的删除请求（[`accountremoval_test.go`](../../internal/accountremoval/accountremoval_test.go)）；
   - 相册的转移与清除（[`account_test.go`](../../internal/photos/account_test.go)）；分享（[`account_test.go`](../../internal/shares/account_test.go)）、家庭（[`account_test.go`](../../internal/family/account_test.go)）、共享工作区（[`store_test.go`](../../internal/workspace/store_test.go)）、文件（[`account_test.go`](../../internal/files/account_test.go)）、音乐（[`account_test.go`](../../internal/music/account_test.go)）、影视（[`account_test.go`](../../internal/media/account_test.go)）、传输（[`account_test.go`](../../internal/transfers/account_test.go)）的清除；
-  - 设置页的菜单与对话框（[`SettingsPanel.test.tsx`](../../web/src/settings/SettingsPanel.test.tsx)）；问题反馈不把旧账号的内容算到同名新账号头上（[`FeedbackChannel.test.tsx`](../../web/src/feedback/FeedbackChannel.test.tsx)）。
+  - 设置页的菜单与对话框（[`UsersSection.test.tsx`](../../web/src/settings/UsersSection.test.tsx)）；问题反馈不把旧账号的内容算到同名新账号头上（[`FeedbackChannel.test.tsx`](../../web/src/feedback/FeedbackChannel.test.tsx)）。
 - root 集成测试：真实 Btrfs 与 Samba 下的转移与删除，含重名序号、No_COW 文件与改名后的重试（[`root_account_integration_test.go`](../../internal/hostops/linux/root_account_integration_test.go)）。
 - 系统测试：禁用后重新启用、申请并撤销删除、缩短期限后的到期执行与同名重建（[`scripts/system-test.sh`](../../scripts/system-test.sh)）。
 
