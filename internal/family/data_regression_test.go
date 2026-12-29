@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -14,8 +15,9 @@ import (
 	"github.com/zhongwater123/A-NAS/internal/activity"
 )
 
-// What the author cannot see of a record survives their edits, and the record
-// keeps its day: here one whose midnight a clock change skips, west of UTC.
+// What the author cannot see of a record survives their edits. A photo record
+// also keeps its day, here one whose midnight a clock change skips, west of
+// UTC; a journal goes to the day its author gives.
 func TestUpdatePreservesInvisiblePhotos(t *testing.T) {
 	zone, err := time.LoadLocation("America/Sao_Paulo")
 	if err != nil {
@@ -25,23 +27,28 @@ func TestUpdatePreservesInvisiblePhotos(t *testing.T) {
 	time.Local = zone
 	t.Cleanup(func() { time.Local = previous })
 	for _, tc := range []struct {
-		name, kept string
-		photos     []string
+		kind      Kind
+		photos    []string
+		day, kept string
 	}{
-		{"text only", "first,second,hidden", nil},
-		{"the visible photos too", "second,hidden", []string{"second"}},
+		{KindPhotos, nil, "2018-11-04", "first,second,hidden"},
+		{KindPhotos, []string{"second"}, "2018-11-04", "second,hidden"},
+		{KindJournal, nil, "2018-11-01", "first,second,hidden"},
+		{KindJournal, []string{"second"}, "2018-11-01", "second,hidden"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(string(tc.kind)+" "+tc.kept, func(t *testing.T) {
 			f := newFixture(t)
 			ctx := t.Context()
 			baby := f.family(t)
 			for _, id := range []string{"first", "second", "hidden"} {
 				f.photos.photos[id] = Photo{ID: id, Shared: true, ImportedAt: time.Date(2018, 11, 4, 12, 0, 0, 0, zone)}
 			}
-			record := must(f.store.AddRecord(ctx, mom, baby.ID, RecordInput{Kind: KindPhotos, Photos: []string{"first", "second", "hidden"}}))
+			record := must(f.store.AddRecord(ctx, mom, baby.ID, RecordInput{Kind: tc.kind, OccurredOn: "2018-11-02", Text: "before",
+				Photos: []string{"first", "second", "hidden"}}))
 			f.photos.trash("hidden", true)
-			updated := must(f.store.UpdateRecord(ctx, mom, record.ID, RecordInput{Text: "after", Photos: tc.photos, Version: record.Version}))
-			if updated.Text != "after" || updated.OccurredOn != "2018-11-04" || updated.HiddenPhotos != 1 {
+			updated := must(f.store.UpdateRecord(ctx, mom, record.ID, RecordInput{OccurredOn: "2018-11-01", Text: "after",
+				Photos: tc.photos, Version: record.Version}))
+			if updated.Text != "after" || updated.OccurredOn != tc.day || updated.HiddenPhotos != 1 {
 				t.Fatalf("updated = %+v", updated)
 			}
 			f.photos.trash("hidden", false)
@@ -130,11 +137,11 @@ func TestTheWallPagesThroughEveryLetterNewestFirst(t *testing.T) {
 	record := must(f.store.AddRecord(ctx, mom, baby.ID, RecordInput{Kind: KindJournal, OccurredOn: "2026-10-28", Text: "会笑了"}))
 	must(f.store.Comment(ctx, mom, record.ID, CommentInput{Text: "under a record, not on the wall"}))
 	var letters []Comment
-	for i := range 2*PageSize + 5 {
+	for i := range 205 { // the wall once ended at 200
 		if i%2 == 0 { // two letters share each moment
 			f.now = f.now.Add(time.Second)
 		}
-		letters = append(letters, must(f.store.WallComment(ctx, mom, baby.ID, CommentInput{RequestKey: itoa(i), Text: itoa(i)})))
+		letters = append(letters, must(f.store.WallComment(ctx, mom, baby.ID, CommentInput{RequestKey: strconv.Itoa(i), Text: strconv.Itoa(i)})))
 	}
 	must(f.store.WallComment(ctx, mom, baby.ID, CommentInput{RequestKey: "0", Text: "0"})) // a retry
 	slices.SortFunc(letters, func(a, b Comment) int {

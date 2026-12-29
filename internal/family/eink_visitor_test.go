@@ -37,9 +37,11 @@ func TestVisitorModeShowsTheSavedWiFiForFourHours(t *testing.T) {
 	expect("renamed, keeping the password", must(f.store.SetVisitorWiFi(ctx, "访客", nil)), on, page)
 	page.Password, page.Saved = "fixture-password-2", 3
 	expect("a new password", must(f.store.SetVisitorWiFi(ctx, "访客", new("fixture-password-2"))), on, page)
-	_, err = f.store.SetVisitorWiFi(ctx, "别的", new("short"))
-	wantErr(t, err, ErrInvalid)
-	expect("a refused Wi-Fi", on, on, page)
+	for ssid, password := range map[string]string{"别的": "short", " ": "fixture-password"} {
+		_, err = f.store.SetVisitorWiFi(ctx, ssid, &password)
+		wantErr(t, err, ErrInvalid)
+		expect("a refused Wi-Fi", on, on, page)
+	}
 
 	f.now = until
 	off.SSID = "访客"

@@ -44,8 +44,8 @@ func TestTodoBoard(t *testing.T) {
 		todos      []Todo
 	}{
 		{"nothing to do", "+0 sleep", nil},
-		{"only shared, open, dated to-dos", "!交电费 还有 2 天; +0 idle", []Todo{
-			{Title: "交电费", Due: "2026-11-29"},
+		{"only shared, open, dated to-dos, without owner and amount", "!交电费 还有 2 天; +0 idle", []Todo{
+			{Title: "交电费", Due: "2026-11-29", OwnerName: "dad", AmountCents: new(int64(100))},
 			{Title: "交水费", Due: "2026-11-29", Scope: TodoPrivate},
 			{Title: "交燃气费", Due: "2026-11-28", Status: TodoDone},
 			{Title: "修热水器"},

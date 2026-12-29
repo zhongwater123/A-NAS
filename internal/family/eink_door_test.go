@@ -14,6 +14,7 @@ func TestDoorBoard(t *testing.T) {
 		t.Errorf("an empty board turns at %v, then at %v", turn, DoorTurn(evening))
 	}
 	full := onBoard(
+		Todo{Title: "交物业费", Due: "2026-11-28"}, // does not fit
 		Todo{Title: "儿保复查", Category: "medical", Due: "2026-11-28"},
 		Todo{Title: "交电费", Due: "2026-11-27"},
 		Todo{Title: "交停车费", Due: "2026-11-25"},
@@ -29,7 +30,7 @@ func TestDoorBoard(t *testing.T) {
 	}{
 		{"empty by day", "+0 sleep", "今天轻装出门", nil, morning},
 		{"empty in the evening", "+0 sleep", "明天轻装出门", nil, evening},
-		{"with to-dos", "!交停车费 已过期 2 天; !交电费 今天截止; 一件医疗的事 明天截止; +0 idle", "今天轻装出门", full, morning},
+		{"with to-dos", "!交停车费 已过期 2 天; !交电费 今天截止; 一件医疗的事 明天截止; +1 buried", "今天轻装出门", full, morning},
 	} {
 		door := DoorBoard(tc.todos, boardDay, tc.now)
 		if got := drawn(door.Board); got != tc.rows || door.Empty != tc.empty {

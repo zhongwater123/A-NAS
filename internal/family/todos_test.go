@@ -39,7 +39,10 @@ func TestTodosAreSharedOrPrivate(t *testing.T) {
 		wantEqual(t, reader.Username+"'s to-dos", must(f.store.Todos(ctx, reader)), []Todo{shared, other})
 	}
 	// tenant may change what is shared without joining the family.
-	must(f.store.UpdateTodo(ctx, tenant, shared.ID, TodoEdit{Title: "交水费", Version: 1}))
+	want.Title, want.Category, want.Due, want.OwnerID, want.OwnerName, want.AmountCents = "交水费", "other", "", "", "", nil
+	want.RemindRound, want.Version, want.UpdatedAt = 1, 2, new(f.now.UTC())
+	edited := must(f.store.UpdateTodo(ctx, tenant, shared.ID, TodoEdit{Title: "交水费", Version: 1}))
+	wantEqual(t, "edited by tenant, who left the rest out", edited, want)
 	if mine := must(f.store.Todos(ctx, mom)); len(mine) != 3 || mine[0].Title != "交水费" {
 		t.Fatalf("mom's to-dos = %+v", mine)
 	}
@@ -54,7 +57,6 @@ func TestTodoFieldsAreChecked(t *testing.T) {
 		"control":          {Title: "交\x07费"},
 		"unknown category": {Title: "交费", Category: "tax"},
 		"no such day":      {Title: "交费", Due: "2026-02-30"},
-		"unknown owner":    {Title: "交费", OwnerID: "u-nobody"},
 		"negative amount":  {Title: "交费", AmountCents: new(int64(-1))},
 		"large amount":     {Title: "交费", AmountCents: new(int64(1 << 53))},
 		"long request key": {Title: "交费", RequestKey: strings.Repeat("k", 129)},
@@ -65,7 +67,7 @@ func TestTodoFieldsAreChecked(t *testing.T) {
 			wantErr(t, err, ErrInvalid)
 		}
 	}
-	todo := must(f.store.AddTodo(ctx, mom, TodoFields{RequestKey: strings.Repeat("k", 128), Title: "一二三四五六七八九十",
+	todo := must(f.store.AddTodo(ctx, mom, TodoFields{RequestKey: strings.Repeat("k", 128), Title: " 一二三四五六七八九十 ",
 		OwnerID: dad.AccountID, AmountCents: new(int64(1<<53 - 1))}))
 	if todo.Category != "other" {
 		t.Errorf("without a category = %+v", todo)

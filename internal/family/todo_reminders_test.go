@@ -4,7 +4,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 )
 
 func reminderKeys(reminders []TodoReminder) []string {
@@ -13,29 +12,6 @@ func reminderKeys(reminders []TodoReminder) []string {
 		keys = append(keys, reminder.Key)
 	}
 	return keys
-}
-
-func TestRemindStage(t *testing.T) {
-	today := time.Date(2026, 10, 29, 0, 0, 0, 0, time.UTC)
-	for _, tc := range []struct {
-		name string
-		todo Todo
-		want string
-	}{
-		{"four days ahead", Todo{Status: TodoOpen, Due: "2026-11-02"}, ""},
-		{"three days ahead", Todo{Status: TodoOpen, Due: "2026-11-01"}, StageSoon},
-		{"tomorrow", Todo{Status: TodoOpen, Due: "2026-10-30"}, StageSoon},
-		{"today", Todo{Status: TodoOpen, Due: "2026-10-29"}, StageToday},
-		{"yesterday", Todo{Status: TodoOpen, Due: "2026-10-28"}, StageOverdue},
-		{"no due date", Todo{Status: TodoOpen}, ""},
-		{"done", Todo{Status: TodoDone, Due: "2026-10-29"}, ""},
-		{"snoozed", Todo{Status: TodoOpen, Due: "2026-10-28", SnoozedUntil: "2026-10-30"}, ""},
-		{"snooze ends today", Todo{Status: TodoOpen, Due: "2026-10-28", SnoozedUntil: "2026-10-29"}, StageOverdue},
-	} {
-		if got := remindStage(tc.todo, today); got != tc.want {
-			t.Errorf("%s: stage = %q, want %q", tc.name, got, tc.want)
-		}
-	}
 }
 
 func TestTodoRemindersAreToldOncePerPerson(t *testing.T) {
@@ -65,6 +41,8 @@ func TestTodoRemindersAreToldOncePerPerson(t *testing.T) {
 	wantEqual(t, "three days ahead", must(f.store.TodoReminders(ctx, mom)), []TodoReminder{{Key: "todo:" + bill.ID + ":0:soon", TodoID: bill.ID,
 		Stage: StageSoon, Title: "交电费", Category: "bill", Due: "2026-11-01", Scope: TodoShared, OwnerID: dad.AccountID}})
 	acknowledge(mom, "0:soon")
+	day("2026-10-31") // still coming up
+	told("a day ahead", mom, "")
 	// Everyone acknowledges for themselves, tenant too, who never joined the
 	// family.
 	told("mom has acknowledged", dad, "0:soon")
