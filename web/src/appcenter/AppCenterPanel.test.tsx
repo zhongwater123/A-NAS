@@ -187,6 +187,9 @@ describe("browsing", () => {
     expect(upstream).not.toHaveAttribute("open");
     expect(upstream).toHaveTextContent(/^上游原始说明来自 CasaOS 应用商店.*在 A-NAS 中不适用点击右上角的设置图标。$/);
     expect(notes).not.toHaveTextContent("来自应用的上游清单");
+    // The way back is named after the page the app was opened from.
+    await press("发现", screen.getByRole("main"));
+    expect(screen.queryByRole("region", { name: "使用须知" })).toBeNull();
   });
 });
 
