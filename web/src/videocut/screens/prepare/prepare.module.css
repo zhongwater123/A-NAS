@@ -258,7 +258,8 @@
 .thumb[data-off]:hover:not(:has(:disabled))::after {
   border-color: #ffffff66;
 }
-.thumb[data-off]:not(:has(.previewTag)) .preview {
+.thumb[data-off]:not(:has(.previewTag)) .preview,
+.thumb:has(.reselect) .preview {
   opacity: 0.48;
 }
 .thumb[data-reading]::after {
