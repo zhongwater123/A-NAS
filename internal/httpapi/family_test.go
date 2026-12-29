@@ -61,6 +61,10 @@ func joinFamily(t *testing.T, owner, client contentClient, role string) family.J
 func TestAFamilyIsJoinedLeftAndRecovered(t *testing.T) {
 	p := newFamilyProduct(t)
 	bob := p.join(t, "bob")
+	// Whoever has not joined reads empty lists, which the window goes through.
+	for _, page := range []string{"", "/hints"} {
+		bob.do(http.MethodGet, familyPath+page, "", nil, http.StatusOK)
+	}
 	p.owner.do(http.MethodPost, familyPath+"/join", `{"role":"妈妈"}`, nil, http.StatusOK)
 	alice := familyPath + "/members/" + joinFamily(t, p.owner, p.alice, "外婆").AccountID
 	p.owner.refused(http.MethodPost, familyPath+"/leave", "", http.StatusConflict, "last_guardian")

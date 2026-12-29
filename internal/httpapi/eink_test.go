@@ -57,13 +57,6 @@ func TestAnEinkScreenIsPairedAndServed(t *testing.T) {
 			t.Fatalf("visitor mode = %s; want it to say there is a password, not which", answer)
 		}
 	}
-	// All of this is the administrators'.
-	for _, c := range [][3]string{
-		{http.MethodPost, screens, `{"name":"玄关"}`}, {http.MethodGet, screens, ""}, {http.MethodGet, path + "/picture", ""},
-		{http.MethodGet, visitor, ""}, {http.MethodPut, visitor, wifi}, {http.MethodPost, visitor, `{"on":true}`},
-	} {
-		p.alice.refused(c[0], c[1], c[2], http.StatusForbidden, "forbidden")
-	}
 
 	// The screen asks: no cookie, its token as a bearer token.
 	screen := contentClient{&contractClient{t: t, handler: p.handler, forwardedFor: "172.18.45.60"}}

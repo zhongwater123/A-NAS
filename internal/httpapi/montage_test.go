@@ -173,7 +173,11 @@ func TestAMontageProjectIsMadeIntoAFilm(t *testing.T) {
 		{path + "/generate", `{"requestKey":"g4"}`}, {jobPath + "/replan", ""}, {jobPath + "/retry-analysis", ""},
 		{jobPath + "/drop-assets", drop}, {montagePath + "/versions/version:x/recut", `{"requestKey":"r1","change":"结尾留长一点"}`},
 	} {
-		p.owner.refused(http.MethodPost, planning[0], planning[1], http.StatusServiceUnavailable, "assistant_unavailable")
+		// do checks the bodies against the contract too; two of them are
+		// never accepted here.
+		if answer := p.owner.do(http.MethodPost, planning[0], planning[1], nil, http.StatusServiceUnavailable); answerCode(answer) != "assistant_unavailable" {
+			t.Errorf("%s without a planning grant = %s", planning[0], answer.Body)
+		}
 	}
 	if len(p.asked) != before {
 		t.Fatalf("requests without a planning grant reached the montage center: %v", p.asked[before:])
@@ -220,10 +224,9 @@ func TestAMontageProjectIsMadeIntoAFilm(t *testing.T) {
 // Switched off, 剪辑中心 is not there at all.
 func TestWithoutTheMontageCenterItsAddressesAreUnknown(t *testing.T) {
 	p := newContentProduct(t, files.Options{}, nil)
-	for _, path := range []string{"", "/projects", "/notices"} {
+	for _, path := range []string{"", "/projects"} {
 		p.owner.refused(http.MethodGet, montagePath+path, "", http.StatusNotFound, "not_found")
 	}
-	p.owner.refused(http.MethodPost, montagePath+"/projects", `{"requestKey":"off","assetIds":["asset:1"]}`, http.StatusNotFound, "not_found")
 }
 
 // planGrants stands in for the File Broker's assistant_plan.

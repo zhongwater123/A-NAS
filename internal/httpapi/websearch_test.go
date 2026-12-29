@@ -36,9 +36,10 @@ func TestWebSearchFollowsItsSwitches(t *testing.T) {
 		to.WebSearch = websearchapi.New(service, websearch.NewRelease(filepath.Join(p.dir, "no-release")), to.Logger)
 	})
 	const path, query = "/api/v1/web-search", "/api/v1/web-search/query"
-	// status checks which tabs the member is shown and whether the search
-	// service runs.
-	status := func(running string, categories ...string) {
+	// status checks which tabs the member is shown, whether the search
+	// service runs and where the switch for torrents stands, which the
+	// settings send back with the other one, also while the service is off.
+	status := func(running string, torrentsOn bool, categories ...string) {
 		t.Helper()
 		var got struct {
 			Enabled    bool     `json:"enabled"`
@@ -47,8 +48,8 @@ func TestWebSearchFollowsItsSwitches(t *testing.T) {
 			Categories []string `json:"categories"`
 		}
 		decode(t, p.alice.do(http.MethodGet, path, "", nil, http.StatusOK).Body, &got)
-		if got.Enabled != (len(categories) > 0) || got.Running != running || !slices.Equal(got.Categories, categories) {
-			t.Fatalf("status = %+v, want %s with %v", got, running, categories)
+		if got.Enabled != (len(categories) > 0) || got.Running != running || got.Torrents != torrentsOn || !slices.Equal(got.Categories, categories) {
+			t.Fatalf("status = %+v, want %s with %v, torrents %t", got, running, categories, torrentsOn)
 		}
 	}
 	// search gathers a search's updates, one JSON object a line.
@@ -78,7 +79,7 @@ func TestWebSearchFollowsItsSwitches(t *testing.T) {
 
 	tabs := []string{"web", "images", "videos", "news", "music", "map", "science", "it", "social"}
 	const web, torrents = `{"q":"天气","category":"web"}`, `{"q":"ubuntu","category":"torrents","page":2}`
-	status("running", tabs...)
+	status("running", false, tabs...)
 	// The fake's Bing engines do not answer.
 	if _, unresponsive := search(p.alice, web); !slices.Equal(unresponsive, []string{"必应"}) {
 		t.Fatalf("engines that did not answer = %v", unresponsive)
@@ -96,14 +97,14 @@ func TestWebSearchFollowsItsSwitches(t *testing.T) {
 	p.alice.refused(http.MethodPost, query, torrents, http.StatusForbidden, "torrent_search_disabled")
 
 	p.alice.refused(http.MethodPut, path, `{"enabled":true,"torrents":true}`, http.StatusForbidden, "forbidden")
-	status("running", tabs...)
+	status("running", false, tabs...)
 	p.owner.do(http.MethodPut, path, `{"enabled":true,"torrents":true}`, nil, http.StatusOK)
-	status("running", append(tabs, "torrents")...)
+	status("running", true, append(tabs, "torrents")...)
 	if found, _ := search(p.alice, torrents); len(found) == 0 || !strings.HasPrefix(found[0].Magnet, "magnet:?") || found[0].SizeBytes == 0 {
 		t.Fatalf("torrents = %+v", found)
 	}
 	p.owner.do(http.MethodPut, path, `{"enabled":false,"torrents":true}`, nil, http.StatusOK)
-	status("stopped")
+	status("stopped", true)
 	p.alice.refused(http.MethodPost, query, web, http.StatusForbidden, "web_search_disabled")
 	p.alice.refused(http.MethodGet, videos[0].Thumbnail, "", http.StatusForbidden, "web_search_disabled")
 	p.owner.do(http.MethodPut, path, `{"enabled":true,"torrents":false}`, nil, http.StatusOK)
