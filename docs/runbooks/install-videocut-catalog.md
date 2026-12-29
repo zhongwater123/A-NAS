@@ -89,14 +89,21 @@
 
    - 备份名带到秒，已存在就停，同一天装两次也不会覆盖或套进上一份备份。
    - 完成标准：`docker exec "$c" journalctl -u anas-videocut.service` 里重启后有 `videocut service ready`，没有 `the song catalog is not served`。
-6. **装到实验 NAS**：把输出目录传到 `anas-dev` 的暂存目录，再用 root 装进去并重启剪辑服务：
+6. **装到实验 NAS**：把输出目录传到 `anas-dev` 的暂存目录，再用 root 装。同第 5 步，先装进 `catalog.new/`，装完整了才把旧曲库改名成备份、把新的改名就位；第一次装时没有旧曲库，也就没有备份：
 
    ```bash
-   install -d -o a-nas-videocut -g a-nas-videocut -m 0700 /srv/a-nas/data/videocut/catalog
-   install -o a-nas-videocut -g a-nas-videocut -m 0600 <暂存目录>/* /srv/a-nas/data/videocut/catalog/
-   systemctl restart anas-videocut.service
+   new=<暂存目录> bash -c 'set -e
+     d=/srv/a-nas/data/videocut bak=catalog.bak-$(date +%Y%m%d-%H%M%S)
+     rm -rf "$d/catalog.new"
+     install -d -o a-nas-videocut -g a-nas-videocut -m 0700 "$d/catalog.new"
+     install -o a-nas-videocut -g a-nas-videocut -m 0600 "$new"/* "$d/catalog.new/"
+     test -s "$d/catalog.new/catalog.json"; test ! -e "$d/$bak"
+     if [ -e "$d/catalog" ]; then mv "$d/catalog" "$d/$bak"; echo "backup: $d/$bak"; fi
+     mv "$d/catalog.new" "$d/catalog"' &&
+     systemctl restart anas-videocut.service
    ```
 
+   - 记下输出的备份目录，退回时要用。
    - 完成标准：`journalctl -u anas-videocut.service` 里没有 `the song catalog is not served`。
 
 ## 验证
@@ -108,7 +115,7 @@
 ## 回滚或恢复
 
 - 删掉曲库目录里的文件并重启：剪辑服务不再提供曲库，已有作品的设置不受影响。开发机下次启动会重新写演示曲库。
-- 演示机退回换之前的曲库：在容器里把现在的 `catalog/` 改名挪开，把第 5 步的备份 `catalog.bak-<时间>/` 改名回 `catalog/`（属主仍为 `a-nas-videocut`），再重启 `anas-videocut.service`。第 5 步中途失败时旧曲库没动，删掉剩下的 `catalog.new/` 即可。2026-12-11 的备份是容器里的 `/srv/a-nas/data/videocut/catalog.bak-20261211-before-v0`（原来的 10 首）。
+- 演示机和实验 NAS 退回换之前的曲库：把现在的 `catalog/` 改名挪开，把第 5 步（演示机，在容器里操作）或第 6 步（实验 NAS，用 root）的备份 `catalog.bak-<时间>/` 改名回 `catalog/`（属主仍为 `a-nas-videocut`），再重启 `anas-videocut.service`。安装中途失败时，`catalog/` 还在就是旧曲库没动，删掉剩下的 `catalog.new/` 即可；`catalog/` 不在时，先把备份改名回去。演示机 2026-12-11 的备份是容器里的 `/srv/a-nas/data/videocut/catalog.bak-20261211-before-v0`（原来的 10 首）。
 - 换了曲库以后，作品原来选的歌新曲库里没有的，标成不可用：还没开始生成的，打开准备页会自动换成新曲库的默认歌；已经开始生成的不迁移、也不换歌：上传中、排队中或生成中的生成失败·服务中断，已经出片的配乐播放失败、不能重新导出。换曲库时旧曲库整体删除，不保留旧歌（[换曲库的决定](../decisions/2026-12-11-venus-catalog-replacement.md)）。
 
 ## 当前歌单
