@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { FileEntry } from "../api.generated";
 import { deferred } from "../test/deferred";
 import { entry, folder, ownSpace, sharedSpace, volume } from "../test/handlers/files";
+import { http, server } from "../test/server";
 import {
   acceptWrites,
   button,
@@ -124,7 +125,10 @@ describe.each(modes)("%s and paste", (mode) => {
   });
 
   it("keeps a stopped batch to its folder, so that the files can be pasted into another", async () => {
-    const files = await paste(mode, [], { before: once(b, lost) });
+    // The other folder has a C.bin, so the batch stops there too.
+    const files = await paste(mode, [entry(c.name, { id: "file:taken", parentId: elsewhere.id })], {
+      before: once(b, lost),
+    });
     const { user, sent } = files;
     await notice();
     sent.length = 0;
@@ -132,7 +136,8 @@ describe.each(modes)("%s and paste", (mode) => {
     await waitFor(() => expect(button("粘贴")).toBeEnabled());
     expect(screen.queryByRole("alert")).toBeNull();
     await user.click(button("粘贴"));
-    await row(c.name);
+    await row(b.name);
+    expect(await notice()).toHaveTextContent("“C.bin”未粘贴");
     // The first file was moved, so only a copy has it still to paste.
     const left = mode === "复制" ? sources : [b, c];
     expect(sent).toEqual(left.map(({ id, name }) => ({ ...root, id, name, parentId: elsewhere.id })));
@@ -140,8 +145,11 @@ describe.each(modes)("%s and paste", (mode) => {
     await user.click(button("向上一级"));
     await row(a.name);
     if (mode === "剪切") {
+      // B has arrived elsewhere, so nothing is stopped here and C is all that is left.
       expect(screen.queryByRole("alert")).toBeNull();
-      expect(button("粘贴")).toBeDisabled();
+      await user.click(button("粘贴"));
+      await row(c.name);
+      expect(screen.queryByText(/^已剪切/)).toBeNull();
     } else {
       sent.length = 0;
       await choose(files, "继续");
@@ -195,12 +203,16 @@ it("copies beside the original under a name of its own, without asking, and show
   await user.click(await row(a.name));
   await user.click(button("复制"));
   volumes[0] = volume({ capacityBytes: 100, availableBytes: 50 });
+  // The next paste does not wait until the capacity was read.
+  const capacity = deferred();
+  server.use(http.get("/api/v1/volumes", async () => void (await capacity.promise)));
   await user.click(button("粘贴"));
   await row("A - 副本.bin");
-  expect(await screen.findByRole("progressbar", { name: "数据卷已使用 50%" })).toBeVisible();
   expect(selected()).toEqual([]);
   await user.click(button("粘贴"));
   await row("A - 副本 (2).bin");
+  capacity.resolve();
+  expect(await screen.findByRole("progressbar", { name: "数据卷已使用 50%" })).toBeVisible();
   const beside = { write: "copy", id: a.id, spaceId: ownSpace.id, parentId: "" };
   expect(sent).toEqual([
     { ...beside, name: "A - 副本.bin" },

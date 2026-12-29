@@ -83,13 +83,14 @@ describe("the viewer", () => {
     noViewer();
     expect(selected()).toEqual([heic.name]);
 
-    expect(await row(archive.name)).toHaveTextContent("双击下载");
-    await user.dblClick(await row(archive.name));
-    await waitFor(() => expect(sent).toEqual([[heic.id], [archive.id]]));
-    noViewer();
     fireEvent.contextMenu(await row(picture.name));
     await user.click(screen.getByRole("menuitem", { name: "下载" }));
-    await waitFor(() => expect(sent).toEqual([[heic.id], [archive.id], [picture.id]]));
+    await waitFor(() => expect(sent).toEqual([[heic.id], [picture.id]]));
+    // A right click is no long press: a double click after it still opens, and does not select.
+    expect(await row(archive.name)).toHaveTextContent("双击下载");
+    await user.dblClick(await row(archive.name));
+    await waitFor(() => expect(sent).toEqual([[heic.id], [picture.id], [archive.id]]));
+    noViewer();
     await waitFor(() => expect(handedOver).toHaveBeenCalledTimes(3));
   });
 
@@ -102,12 +103,14 @@ describe("the viewer", () => {
     fireEvent.load(image);
     expect(shown.queryByRole("status")).toBeNull();
     expect(shown.getByText("20.0 MiB · 4000 × 3000 · 1 / 2")).toBeVisible();
-    await user.click(shown.getByRole("button", { name: "实际大小" }));
-    await user.click(shown.getByRole("button", { name: "适合窗口" }));
     await user.click(image);
-    expect(shown.getByRole("button", { name: "适合窗口" })).toBeVisible();
+    await user.click(shown.getByRole("button", { name: "适合窗口" }));
+    await user.click(shown.getByRole("button", { name: "实际大小" }));
+    expect(shown.getByRole("button", { name: "适合窗口" })).toHaveFocus();
     await user.keyboard("{ArrowRight}");
-    expect(within(viewer(heic.name)).getByText("12 B · 2 / 2")).toBeVisible();
+    // That button is gone until the next picture is there, and the keys go on working.
+    expect(viewer(heic.name)).toHaveFocus();
+    expect(within(viewer()).getByText("12 B · 2 / 2")).toBeVisible();
     fireEvent.load(within(viewer()).getByRole("img"));
     expect(button("实际大小")).toBeVisible();
     await user.click(button("关闭预览"));

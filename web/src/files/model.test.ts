@@ -2,7 +2,7 @@ import { act, renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { FileEntry } from "../api.generated";
-import { entry, folder, ownSpace, sharedSpace } from "../test/handlers/files";
+import { entry, folder, ownSpace } from "../test/handlers/files";
 import {
   browserItem,
   duplicateFileName,
@@ -72,7 +72,12 @@ describe("the commands a selection allows", () => {
       state: { viewing: true },
       allows: { mutate: false, rename: false, versions: false, download: true },
     },
-    { of: "a file during an operation", items: [report], state: { busy: true }, allows: { mutate: false } },
+    {
+      of: "a file during an operation",
+      items: [report],
+      state: { busy: true },
+      allows: { mutate: false, download: true },
+    },
     { of: "a folder that is loading", items: [photos], state: { loading: true }, allows: { pin: false } },
     {
       of: "folders that are all pinned",
@@ -84,16 +89,13 @@ describe("the commands a selection allows", () => {
     expect(commands(items, state)).toMatchObject(allows);
   });
 
-  it.each<{ what: string; mode?: "copy" | "move"; state?: Partial<SelectionState>; paste: boolean }>([
-    { what: "nothing without a clipboard", paste: false },
-    { what: "copies beside their originals", mode: "copy", paste: true },
+  // A copy beside its original, a cut into another space and a paste under way are in FilePanel.paste.test.tsx.
+  it.each<{ what: string; mode: "copy" | "move"; state?: Partial<SelectionState>; paste: boolean }>([
     { what: "cut items not where they are", mode: "move", paste: false },
     { what: "cut items into another folder", mode: "move", state: { parentID: "folder:x" }, paste: true },
-    { what: "cut items into another space", mode: "move", state: { spaceID: sharedSpace.id }, paste: true },
     { what: "nothing into another member's space", mode: "copy", state: { viewing: true }, paste: false },
-    { what: "nothing during an operation", mode: "copy", state: { busy: true }, paste: false },
   ])("pastes $what", ({ mode, state, paste }) => {
-    const clipboard = mode && { entries: [report.entry!], mode };
+    const clipboard = { entries: [report.entry!], mode };
     expect(commands([], { clipboard, ...state }).paste).toBe(paste);
   });
 });

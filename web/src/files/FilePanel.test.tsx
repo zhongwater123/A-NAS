@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { coarsePointer, installTouchInput } from "../lib/touch";
@@ -209,7 +209,9 @@ describe("a place another window asks for", () => {
 
   it("is read again when it is open already, and keeps a preview while its file is there", async () => {
     const { user, nas, show } = openFiles([a, b]);
+    render(<button type="button">传输中心</button>);
     await user.dblClick(await row(a.name));
+    await user.click(button("传输中心"));
     nas.entries.push(c);
     show({ ...shared, folders: [] });
     await row(c.name);
@@ -218,7 +220,8 @@ describe("a place another window asks for", () => {
     show({ ...shared, folders: [] });
     await waitFor(() => expect(names()).toEqual([b.name, c.name]));
     expect(viewer()).toBeNull();
-    expect(list()).toHaveFocus();
+    // The list takes the keys back only when no other window has them.
+    expect(button("传输中心")).toHaveFocus();
   });
 
   it("waits for a space that is not known yet, without showing another in its place", async () => {
@@ -501,11 +504,14 @@ describe("the menu", () => {
     expect(await screen.findByRole("dialog", { name: "分享给成员" })).toBeVisible();
   });
 
-  it("opens on the row in focus with Shift+F10 and gives the focus back, as Tab does", async () => {
+  it("opens on the row in focus with the keyboard and gives the focus back, as Tab does", async () => {
     const { user } = openFiles([a, b]);
     await user.click(await row(a.name));
-    for (const leave of ["{Escape}", "{Tab}"]) {
-      await user.keyboard("{ArrowDown}{Shift>}{F10}{/Shift}");
+    for (const [open, leave] of [
+      ["{Shift>}{F10}{/Shift}", "{Escape}"],
+      ["{ContextMenu}", "{Tab}"],
+    ]) {
+      await user.keyboard(`{ArrowDown}${open}`);
       expect(menu().getByRole("menuitem", { name: "预览" })).toHaveFocus();
       expect(selected()).toEqual([b.name]);
       if (leave === "{Tab}") fireEvent.keyDown(document.activeElement!, { key: "Tab" });
@@ -515,10 +521,13 @@ describe("the menu", () => {
     }
   });
 
-  it("goes with its window when that is minimized", async () => {
+  it("opens at the pointer, and goes with its window when that is minimized", async () => {
     openFiles([a]);
     const target = await row(a.name);
-    fireEvent.contextMenu(target);
+    fireEvent.contextMenu(target, { clientX: 120, clientY: 160 });
+    // The menu is placed against an empty element at that point.
+    const point = document.querySelector('span[aria-hidden="true"][data-state="open"]');
+    expect(point).toHaveStyle({ left: "120px", top: "160px" });
     await act(async () => {
       target.closest<HTMLElement>("[data-window-id]")!.hidden = true;
     });

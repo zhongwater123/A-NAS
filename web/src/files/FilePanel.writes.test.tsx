@@ -171,11 +171,14 @@ describe("a new folder", () => {
     fireEvent.keyDown(name, { key: "Escape", isComposing: true });
     expect(name).toBeInTheDocument();
     await waitFor(() => expect(button("创建")).toBeEnabled());
-    await user.keyboard("{Escape}");
-    expect(name).not.toBeInTheDocument();
-    expect(list()).toHaveFocus();
-    await user.click(button("新建文件夹"));
-    expect(screen.queryByRole("alert")).toBeNull();
+    // From the field, 创建 and 取消.
+    for (const tabs of ["", "{Tab}", "{Tab}{Tab}"]) {
+      await user.keyboard(`${tabs}{Escape}`);
+      expect(screen.queryByLabelText("新文件夹名称")).toBeNull();
+      expect(list()).toHaveFocus();
+      await user.click(button("新建文件夹"));
+      expect(screen.queryByRole("alert")).toBeNull();
+    }
     await user.click(button("取消"));
     expect(screen.queryByLabelText("新文件夹名称")).toBeNull();
     expect(sent).toHaveLength(1);
@@ -495,9 +498,9 @@ describe("a download", () => {
   });
 
   it("takes several items as one archive, in the order of the list, although the browser is offline", async () => {
-    const { user, sent, received } = open([a, b, album]);
-    // It may say so while the NAS is still reachable over the LAN.
+    // It may say so while the NAS is still reachable over the LAN, whose files are listed too.
     onlineManager.setOnline(false);
+    const { user, sent, received } = open([a, b, album]);
     await user.click(await row(b.name));
     await user.keyboard("{Control>}a{/Control}");
     fireEvent.contextMenu(await row(b.name));

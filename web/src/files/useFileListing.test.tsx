@@ -1,4 +1,3 @@
-import { focusManager, onlineManager } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -71,8 +70,11 @@ describe("reading the open folder", () => {
     { to: "another folder", late: "success", go: (listing) => listing.setTrail([elsewhere]) },
     { to: "another space", late: "failure", go: (listing) => listing.setSpaceID(other.id) },
     { to: "the same folder again", late: "success", go: (listing) => listing.reload() },
-  ])("ignores a late $late of the read before going to $to", async ({ late, go }) => {
+  ])("ignores an earlier failure and a late $late of the read before going to $to", async ({ late, go }) => {
     const { result } = await open();
+    vi.mocked(api.listEntries).mockRejectedValueOnce(new Error("failed"));
+    await settle(() => result.current.reload());
+    expect(result.current.listingError).not.toBe("");
     const before = pendingList();
     const current = pendingList();
     await settle(() => result.current.reload());
@@ -82,37 +84,6 @@ describe("reading the open folder", () => {
     expect(result.current.entries).not.toContain(obsolete);
     await settle(() => current.resolve([latest]));
     expect(result.current).toMatchObject({ loading: false, listingFresh: true, entries: [latest] });
-  });
-
-  it("keeps the rows of a failed refresh, but shows none of them in another folder", async () => {
-    const { result } = await open();
-    vi.mocked(api.listEntries).mockRejectedValueOnce(new APIError(503, "volume_unavailable"));
-    await settle(() => result.current.reload());
-    expect(result.current).toMatchObject({
-      listingError: "数据卷当前不可用，请检查存储状态后重试",
-      listingFresh: false,
-      entries: [original],
-    });
-    pendingList();
-    await settle(() => result.current.setTrail([elsewhere]));
-    expect(result.current).toMatchObject({ loading: true, listingError: "", entries: [] });
-  });
-
-  it("reads over the LAN although the browser is offline, and not again on focus or reconnect", async () => {
-    onlineManager.setOnline(false);
-    focusManager.setFocused(false);
-    try {
-      const { result } = await open();
-      expect(result.current.entries).toEqual([original]);
-      await settle(() => {
-        onlineManager.setOnline(true);
-        focusManager.setFocused(true);
-      });
-      expect(api.listEntries).not.toHaveBeenCalled();
-    } finally {
-      onlineManager.setOnline(true);
-      focusManager.setFocused(undefined);
-    }
   });
 });
 
@@ -186,7 +157,7 @@ describe("the capacity of the data volume", () => {
     expect(result.current.volume).toBeUndefined();
   });
 
-  it("is read one at a time while files arrive, and once more after the last", async () => {
+  it("is read one at a time while files arrive and once more after the last, and unknown when that fails", async () => {
     const { result, uploaded } = await open();
     const slow = pendingVolumes();
     vi.mocked(settingsApi.listVolumes).mockResolvedValue(free(60));
@@ -200,6 +171,10 @@ describe("the capacity of the data volume", () => {
     await advance(3000);
     expect(settingsApi.listVolumes).toHaveBeenCalledTimes(2);
     expect(result.current.volume?.availableBytes).toBe(60);
+    vi.mocked(settingsApi.listVolumes).mockRejectedValueOnce(new Error("unavailable"));
+    uploaded();
+    await advance(400);
+    expect(result.current.volume).toBeUndefined();
   });
 
   it.each<{ to: string; go: (listing: Listing) => void }>([
