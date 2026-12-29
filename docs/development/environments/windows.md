@@ -1,6 +1,6 @@
 # Windows 与 WSL 开发环境
 
-更新时间：2026-11-18
+更新时间：2026-12-28
 
 记录开发机 A、B 的配置与差异。检查目标见[测试与验证](../testing.md)；完整门禁命令统一维护在 [check-in-wsl](../../../.agents/skills/check-in-wsl/SKILL.md)，Fake 预览按 [fake-preview](../../../.agents/skills/fake-preview/SKILL.md)。
 
@@ -107,6 +107,7 @@ scripts/build-system-test-image.sh anas-systemd:trixie anas-acl-matrix:bookworm
 注意事项：
 
 - 从 PowerShell 5.1 向 `wsl ... bash -c '...'` 传带引号的命令会丢失引号；多行命令先写成脚本，再运行 `wsl -d Ubuntu -- bash <脚本>`。
+- Git Bash 会把像路径的参数改写成 Windows 路径，例如传给 `wsl.exe` 的 `/home/…` 和 `git show origin/main:.agents/…`。在命令前加 `MSYS_NO_PATHCONV=1`。
 - 不要用 PowerShell 5.1 的 `Set-Content -Encoding utf8` 改仓库文件，它会写入 BOM。
 - 在 `/mnt/d` 上运行 Vite 开发服务器时设置 `CHOKIDAR_USEPOLLING=1`，否则看不到 Windows 侧的修改。
 - 本机 Docker 上还运行着与 A-NAS 无关的容器；测试脚本只启动并删除自己命名的容器，不要清理其他容器。

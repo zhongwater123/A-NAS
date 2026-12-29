@@ -63,6 +63,8 @@ docker run --rm --cpuset-cpus=0-3 -v "$PWD:/src:ro" -w /src/ai \
 
 发行用的 Worker 运行环境（[ADR 0016](../adr/0016-ship-photo-ai-as-a-built-in-offline-capability.md)）也在开发机上构建：`scripts/build-ai-runtime.sh` 在同一开发镜像中用 uv 按 [`ai/requirements.txt`](../../ai/requirements.txt) 的哈希安装 wheel，再运行 `pip check`，打包为 `build/ai-runtime/<ID>.tar.gz`，并写出 `build/ai-runtime.json`。发布前把压缩包放进内容库的 `ai-runtimes/`，`make release` 把它打成内容包。缺少压缩包时，见[恢复内容库中的运行环境](../runbooks/deploy-a-nas-packages.md#恢复内容库中的运行环境)。同一 ID 的包已存在时直接复用，因此 NAS 上看到的哈希不变。锁文件由 `ai/requirements.in` 生成：改了它之后，或要升级某个包时，运行 `scripts/build-ai-runtime.sh --lock [--upgrade-package 包名]`，它用 `uv pip compile` 重新解析运行环境与开发工具的两个锁文件。两者都需要 `ai/requirements-dev.txt` 固定版本的 uv 与 jq，都从 PyPI 下载，NAS 不需要。2026-10-10 的包 `ccd886271b067afa` 压缩后 163 MB，解开约 460 MB；2026-10-13 加入 ONNX Runtime 后为 `3eca142df9a765c2`，压缩后 189 MB，解开约 542 MB。
 
+`--lock` 要把约 196 MB 的 PyTorch wheel 整个下载完，才能读到它的依赖。2026-12 共享开发服务器到下载源只有约 300 KB/s，25 分钟超时也没下完，所以在网络较快的机器上运行。只能在慢的机器上运行时，先把这个 wheel 分段下载好，按现有锁文件里的哈希核对，再从本地地址提供给 uv。
+
 AI Worker、Web 搜索和剪辑配乐的运行环境构建命令只在当前运行完整采集校验信息后替换对应的 JSON 清单。若命令失败，原清单可能仍是上一次成功的记录，不能凭文件存在判断本次构建成功。
 
 [Web 搜索](../runbooks/enable-web-search.md)和[剪辑配乐](../runbooks/enable-montage-music.md)的源码缓存只有在各次下载独立通过大小和 SHA-256 校验后才会更新。Web 搜索普通构建与 `--lock` 仍共用已校验的缓存；这不改变运行环境压缩包或 wheel 的构建与发布过程。

@@ -27,7 +27,7 @@
 - 4 个目标同时运行时内存峰值约 5 GB（开发服务器上限 14 个 CPU 时各进程常驻内存之和），逐个运行约 3 GB。内存不到 8 GB 的环境（WSL 默认只有主机的一半）给 `CHECK_JOBS=2`，峰值与逐个运行相当。
 - 目标之间真实的先后写在 Makefile 里，原因写在依赖旁的注释中。新加的目标若读写别的目标的产物，同样写明依赖，不靠列表顺序。
 - Web 测试同时运行 4 个测试文件（`web/vite.config.ts` 的 `maxWorkers`），`VITEST_MAX_WORKERS` 改变一次运行的数目。一个文件里的用例仍逐个运行，所以最慢的文件决定 Web 测试的下限：用例不要等真实的时长，用假时钟或等它真正等待的条件。
-- 并行与负载会暴露测试自己的竞态，例如看到套接字文件就去连（文件在 bind 时出现，比 listen 早）。这类失败按缺陷修：等就绪的条件，不等固定时长，也不放宽时限。
+- 并行与负载会暴露竞态，可能在测试里，也可能在产品里。先看产品一侧的错误与日志：下载续传偶尔失败，查明是产品的缺陷（[调查](../investigations/2026-12-25-download-resume-during-write.md)）。确认是测试自己的竞态再改测试，例如看到套接字文件就去连（文件在 bind 时出现，比 listen 早）：等就绪的条件，不等固定时长，也不放宽时限。
 
 相册行为测试的 [`newService`](../../internal/photos/helpers_test.go) 复制本次测试用迁移生成的空 Catalog，每例仍各有数据库文件、照片目录和时钟。检查首次打开、升级或退回的用例直接打开空目录或旧库，不走这份预备 Catalog。
 
@@ -69,7 +69,7 @@ scripts/build-system-test-image.sh && make app-docker-test
 
 ## 默认不运行的测试
 
-下面的测试在 `make test` 或 `make ai-test` 中被跳过或不被编译。前一张表的在 CI 的其他步骤运行，后一张表的没有任何检查运行，只能按右栏手动运行。新加一个默认跳过的测试时登记在这里；能放进 CI 的步骤，就让那一步在它没有运行时失败。
+下面的测试在 `make test` 或 `make ai-test` 中被跳过或不被编译。前一张表的在 CI 的其他步骤运行，后一张表的没有任何检查运行，只能按右栏手动运行。新加一个默认跳过的测试时登记在这里；能放进 CI 的步骤，就让那一步在它没有运行时失败。手动运行后，把日期与提交写进后一张表的“最近一次运行”，看得出哪些已经很久没跑。
 
 在 CI 的其他步骤运行：
 
@@ -86,21 +86,40 @@ scripts/build-system-test-image.sh && make app-docker-test
 
 没有检查运行：
 
-| 测试 | 开关 | 怎样运行 |
-|---|---|---|
-| `internal/hoststate/linux` 的 `TestReaderReadsLocalLinuxHost` | `ANAS_LINUX_INTEGRATION=1` | [核对 Linux 宿主状态适配器](../runbooks/verify-linux-host-state-adapter.md) |
-| `internal/photos` 的 `TestScaleBaseline`、`TestScaleThumbnailCost` | `ANAS_PHOTO_SCALE=1` | 见上文 [Root 集成测试](#root-集成测试)末尾的规模基线 |
-| `internal/files` 的 `TestReconcileAtScale` | `ANAS_SCALE_ENTRIES` | [调查](../investigations/2026-10-21-whole-space-reconcile-scale.md) |
-| `ai/tests` 的真实模型测试（`test_model`、`test_detector_model`、`test_scorer_model`，共 15 个） | `ANAS_AI_MODEL`、`ANAS_AI_DETECTOR`、`ANAS_AI_SCORER` | [AI 开发与评估](ai-development.md) |
-| `ai/tests/test_montage_music_worker.py` 中要 librosa 的 1 个 | 配乐运行环境里才有 librosa | 用配乐运行环境的 Python 运行这个文件 |
+| 测试 | 开关 | 怎样运行 | 最近一次运行 |
+|---|---|---|---|
+| `internal/hoststate/linux` 的 `TestReaderReadsLocalLinuxHost` | `ANAS_LINUX_INTEGRATION=1` | [核对 Linux 宿主状态适配器](../runbooks/verify-linux-host-state-adapter.md) | 日期没有记下 |
+| `internal/photos` 的 `TestScaleBaseline`、`TestScaleThumbnailCost` | `ANAS_PHOTO_SCALE=1` | 见 [Root 集成测试](#root-集成测试)末尾的规模基线 | 2026-10-08 |
+| `internal/files` 的 `TestReconcileAtScale` | `ANAS_SCALE_ENTRIES` | [调查](../investigations/2026-10-21-whole-space-reconcile-scale.md) | 日期没有记下，结果在调查里 |
+| `ai/tests` 的真实模型测试（`test_model`、`test_detector_model`、`test_scorer_model`，共 15 个） | `ANAS_AI_MODEL`、`ANAS_AI_DETECTOR`、`ANAS_AI_SCORER` | [AI 开发与评估](ai-development.md) | 日期没有记下 |
+| `ai/tests/test_montage_music_worker.py` 中要 librosa 的 1 个 | 配乐运行环境里才有 librosa | 用配乐运行环境的 Python 运行这个文件 | 日期没有记下 |
+| `ai/tests/test_memories_types.py` 中与 SciPy、scikit-learn 对照的 1 个 | 只有评估镜像里装了这两个库 | 在[评估镜像](ai-development.md) `anas-ai-dev:trixie` 中运行 `python -m unittest tests.test_memories_types` | 2026-12-28，`01981d7b0`，通过 |
+| `ai/tests/test_memories_signals.py` 中要 OpenCC 的 1 个 | 开发环境与镜像都没有装 OpenCC | 在临时虚拟环境里装上 OpenCC 与 NumPy，再运行这个文件 | 没有记录 |
 
-这两张表是 2026-11-30 在共享开发服务器上按下面的命令核对的（装有 FFmpeg、NumPy 与 Pillow，没有 libheif）；Web 测试没有跳过的用例：
+这两张表是 2026-11-30 在共享开发服务器上按下面的命令核对的（装有 FFmpeg、NumPy 与 Pillow，没有 libheif），2026-12-28 补上了相册回忆的两个；Web 测试没有跳过的用例：
 
 ```bash
 go test -count=1 -json ./... | jq -r 'select(.Action == "skip" and .Test) | "\(.Package) \(.Test)"' | sort -u
 (cd ai && python3 -m unittest discover -s tests -t . -v 2>&1 | grep skipped)
 git grep -n '^//go:build' -- '*_test.go'
 ```
+
+## 反向对照
+
+补测试的 PR 要证明测试守得住：去掉修复，或让被守的检查不生效，测试必须失败。
+
+- 对照脚本先确认文件真的改了，没改就报错。`sed` 没有匹配到任何一行时，测试照样通过，却什么也没证明。
+- 同一份副本里再跑一次没改动的代码，它必须通过。少拷了目录也会让测试失败，看起来像是抓到了改动。
+- 改了并发代码或后台任务的测试，合并前重复跑：`go test -race -count=<次数> -run <名称> ./internal/<包>`。
+
+## 用真实 agent 验收
+
+改了给 agent 用的 MCP 工具、服务说明或连接提示词，除了自动测试，再用真实客户端走一遍，把经过写进 PR：
+
+- 在仓库之外的空文件夹里开会话。在仓库里开，它会读到 AGENTS.md 与规格，等于先告诉它答案。
+- 依赖客户端界面的入口（菜单、面板、命令），先在真实客户端里看到，再写进规格的验收。例如 Claude 桌面版输入 `/` 时不列出 MCP 提示词（[#782](https://github.com/zhongwater123/A-NAS/pull/782)）。
+- 单独运行的 `claude.exe` 没有登录，要从桌面版开会话；测试文件夹先在界面上信任。
+- 测完删掉为它加进用户级配置的 MCP 服务。
 
 ## 测试素材
 

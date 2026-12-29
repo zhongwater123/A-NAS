@@ -77,7 +77,7 @@
 
 ## 快速开始
 
-第一次体验网页桌面，只需自己的开发机。下面两条命令在 Linux 终端或 Windows 的 WSL2 终端运行，使用模拟数据，不碰真实磁盘。macOS 请用 [Colima 预览步骤](docs/development/environments/macos.md#fake-预览)。如果要跑检查、复测模型或验收设备，先[按任务选运行环境](CONTRIBUTING.md#按任务选运行环境)。
+第一次体验网页桌面，只需自己的开发机。下面两条命令在 Linux 终端或 Windows 的 WSL2 终端运行，使用模拟数据，不碰真实磁盘。macOS 请用 [Colima 预览步骤](docs/development/environments/macos.md#fake-预览)。如果要跑检查、复测模型或验收设备，先[按任务选运行环境](docs/development/LOCAL_ENVIRONMENT.md#按任务选运行环境)。
 
 在检出根目录执行，需要 Go（版本见 `.go-version`）、Node（见 `.nvmrc`）与 gcc：
 
@@ -86,7 +86,7 @@ make web-build
 ANAS_HOSTSTATE_MODE=fake go run ./cmd/anas-api
 ```
 
-然后在浏览器中打开 `http://127.0.0.1:8080/`，按页面提示创建管理员。`ANAS_HOSTSTATE_MODE` 没有默认值，不设置时服务拒绝启动。其他变量、终端与 Docker 的本地模式见 [CONTRIBUTING.md](CONTRIBUTING.md#在本地运行)。
+然后在浏览器中打开 `http://127.0.0.1:8080/`，按页面提示创建管理员。`ANAS_HOSTSTATE_MODE` 没有默认值，不设置时服务拒绝启动。其他变量、终端与 Docker 的本地模式见 [开发环境](docs/development/LOCAL_ENVIRONMENT.md#在本地运行)。
 
 ## 部署到设备
 
@@ -121,7 +121,7 @@ A-NAS 以签名软件源中的 Debian 软件包发布（[ADR 0034](docs/adr/0034
 
 ## 参与开发
 
-- 开发者：从[按任务选运行环境](CONTRIBUTING.md#按任务选运行环境)开始；提交改动见[提交与 PR](CONTRIBUTING.md#提交与-pr)。
+- 开发者：从[按任务选运行环境](docs/development/LOCAL_ENVIRONMENT.md#按任务选运行环境)开始；提交改动见[提交与 PR](CONTRIBUTING.md#提交与-pr)。
 - AI Agent：从 [AGENTS.md](AGENTS.md) 开始，它是唯一的项目指令文件，Claude Code 直接读取。
 
 ## 文档导航
