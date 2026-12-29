@@ -4,6 +4,7 @@ import { HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setSession } from "../api/client";
+import { deferred } from "../test/deferred";
 import { session } from "../test/fixtures";
 import { entry, filesHandlers, fileWrites, folder, sharedSpace, space } from "../test/handlers/files";
 import { type MediaOptions, mediaHandlers, mediaHome, mediaLibrary, playback } from "../test/handlers/media";
@@ -766,7 +767,8 @@ describe("renaming", () => {
       ["PATCH shows/show:blossoms", { name: "Blossoms (2023)" }],
       ["PATCH videos/video:blossoms-1", { fileName: "第一集.mkv" }],
     ]);
-    // The first press of the double-click did not play the episode.
+    // The first press of the double-click does not play the episode, nor a moment later.
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 300)));
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 });
@@ -914,6 +916,7 @@ describe("uploads", () => {
     kind: "movies",
     folders: [{ entryId: "file:movies", name: "电影", path: "电影" }],
   });
+  const shows = mediaLibrary({ id: "library:shows", name: "追剧", kind: "shows" });
   const clipFile = (name: string) => new File(["video"], name);
   // pick chooses files in the upload window, by its 选择文件 or 选择文件夹.
   const pick = (files: File[], by = "选择要上传的文件") =>
@@ -921,7 +924,7 @@ describe("uploads", () => {
   const sent = () => tus.uploads.map((upload) => upload.options.metadata);
   const list = () => texts("listitem", screen.getByRole("list", { name: "上传列表" }));
   // dropped is a drag of files, of which the browser cannot read "unreadable".
-  const dropped = (...files: Array<File | "unreadable">) => ({
+  const dropped = (...files: Array<File | Promise<File> | "unreadable">) => ({
     types: ["Files"],
     files: [],
     items: files.map((file) => ({
@@ -929,7 +932,9 @@ describe("uploads", () => {
       webkitGetAsEntry: () => ({
         isFile: true,
         file: (done: (file: File) => void, fail: (error: unknown) => void) =>
-          file === "unreadable" ? fail(new DOMException("synthetic", "NotReadableError")) : done(file),
+          file === "unreadable"
+            ? fail(new DOMException("synthetic", "NotReadableError"))
+            : void Promise.resolve(file).then(done),
       }),
     })),
   });
@@ -942,7 +947,6 @@ describe("uploads", () => {
   }
 
   it("uploads films from the movies page into a library that holds them", async () => {
-    const shows = mediaLibrary({ id: "library:shows", name: "追剧", kind: "shows" });
     serve({ libraries: [library, movies, shows] });
     await open("电影");
     await press("上传");
@@ -1044,20 +1048,23 @@ describe("uploads", () => {
     expect(await screen.findByText("已上传 2 个，1 个已取消")).toBeVisible();
   });
 
-  it("takes files dropped on a page into an upload", async () => {
+  it("takes files dropped on a page into one upload, with those still being read", async () => {
     serve();
     await open();
     await region("精选");
+    const slow = deferred<File>();
+    await drop(dropped(slow.promise));
     await drop(dropped(clipFile("Up (2009).mp4")));
     const form = await dialog("上传视频");
     expect(await within(form).findByText("Up (2009).mp4")).toBeVisible();
     // The window has the keyboard, so Escape closes it.
     expect(form).toHaveFocus();
-    await press("上传 1 个文件", form);
+    slow.resolve(clipFile("Coco (2017).mp4"));
+    await press("上传 2 个文件", form);
     fireEvent.keyDown(form, { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
-    act(() => tus.uploads[0].options.onSuccess());
-    expect(await screen.findByText("已上传 1 个文件，新视频稍后出现在影视中心")).toBeVisible();
+    act(() => tus.uploads.forEach((upload) => upload.options.onSuccess()));
+    expect(await screen.findByText("已上传 2 个文件，新视频稍后出现在影视中心")).toBeVisible();
     expect(screen.queryByRole("button", { name: /查看上传列表/ })).toBeNull();
   });
 
@@ -1080,6 +1087,16 @@ describe("uploads", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     await press("打开上传");
     expect(within(await dialog("上传视频")).queryByRole("list", { name: "上传列表" })).toBeNull();
+  });
+
+  it("offers the libraries of the page dropped on, not of an earlier drop that could not be read", async () => {
+    serve({ libraries: [library, movies, shows] });
+    await open("电影");
+    await drop(dropped("unreadable"));
+    await screen.findByText("无法读取拖入的文件");
+    await press(/^电视剧/, nav());
+    await drop(dropped(clipFile("三体 S01E01.mp4")));
+    expect(texts("radio", await dialog("上传视频"))).toEqual(["家庭影院混合 · 共享", "追剧电视剧 · 共享"]);
   });
 
   it("keeps the chosen files and library when a drop on the window cannot be read", async () => {
@@ -1199,17 +1216,24 @@ describe("the player", () => {
     await waitFor(() => expect(writes).toEqual([632, 642, 644, 646].map((position) => saved(position))));
   });
 
+  it("starts a file over when told so before it has loaded", async () => {
+    serve({ playback: () => playback("/file") });
+    const { video } = await watch(resuming.id);
+    await press("从头播放");
+    fireEvent.loadedMetadata(video);
+    expect(video.currentTime).toBe(0);
+  });
+
+  // startsOver plays the video from a time of its own clock, then from the beginning.
+  const startsOver = (at: number) => async (video: HTMLVideoElement) => {
+    runs(video, at);
+    await press("从头播放");
+  };
   it.each([
     { after: "it never played", watched: () => {}, positions: [] },
-    {
-      after: "从头播放",
-      watched: async (video: HTMLVideoElement) => {
-        runs(video, 640);
-        await press("从头播放");
-        expect(video.currentTime).toBe(0);
-      },
-      positions: [0],
-    },
+    { after: "从头播放", watched: startsOver(640), positions: [0] },
+    // Its new stream has not played yet.
+    { after: "从头播放 of a converted one", decision: remuxed, watched: startsOver(40), positions: [0] },
     {
       after: "the end",
       watched: (video: HTMLVideoElement) => {
@@ -1218,11 +1242,11 @@ describe("the player", () => {
       },
       positions: [9300],
     },
-  ])("saves $positions when a file played as it is closes after $after", async ({ watched, positions }) => {
-    serve({ playback: () => playback("/file", { duration: 9300 }) });
+  ])("saves $positions when a video closes after $after", async ({ decision, watched, positions }) => {
+    serve({ playback: () => decision ?? playback("/file", { duration: 9300 }) });
     const { video, close } = await watch(resuming.id);
     fireEvent.loadedMetadata(video);
-    expect(video.currentTime).toBe(600);
+    expect(video.currentTime).toBe(decision ? 0 : 600);
     await watched(video);
     close();
     await waitFor(() => expect(writes).toEqual(positions.map((position) => saved(position))));

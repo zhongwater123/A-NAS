@@ -27,6 +27,7 @@ import {
 } from "../test/handlers/shares";
 import { apiError, http, pathOf, server } from "../test/server";
 import { fixToday, TODAY } from "../test/today";
+import { kindOf } from "./parts";
 import { SaveDialog } from "./SaveDialog";
 import { SharesPanel } from "./SharesPanel";
 import { SharesProvider, useShares } from "./SharesProvider";
@@ -375,27 +376,20 @@ describe("the lists", () => {
 });
 
 describe("a share", () => {
+  it("tells the kind of a file by its name", () => {
+    const names = "a.HEIC b.mkv c.flac d.pdf e.xlsx f.pptx g.docx h.md i.zip j.exe k".split(" ");
+    expect(names.map((name) => kindOf(name, false).label).join()).toBe(
+      "图片,视频,音频,PDF,表格,演示文稿,文档,文本,压缩包,EXE 文件,文件",
+    );
+  });
+
   it("lists the files with their kind, folders first, and moves through the folders", async () => {
-    const names = "第10集.mp4 第2集.mkv a.HEIC b.flac c.pdf d.xlsx e.pptx f.docx g.md h.zip i.exe j".split(" ");
-    const entries = [...names.map((name) => file(name)), dir("照片"), file("照片/海边.jpg", 2048), dir("照片/空")];
+    const names = ["第10集.mp4", "第2集.mkv", "照片/海边.jpg"];
+    const entries = [...names.map((name) => file(name, 2048)), dir("照片"), dir("照片/空")];
     serve({ received: [memberShare({ entries })] });
     await openShare("第10集.mp4");
     const rows = () => texts("listitem", files());
-    expect(rows()).toEqual([
-      "照片文件夹—",
-      "第2集.mkv视频2 B",
-      "第10集.mp4视频2 B",
-      "a.HEIC图片2 B",
-      "b.flac音频2 B",
-      "c.pdfPDF2 B",
-      "d.xlsx表格2 B",
-      "e.pptx演示文稿2 B",
-      "f.docx文档2 B",
-      "g.md文本2 B",
-      "h.zip压缩包2 B",
-      "i.exeEXE 文件2 B",
-      "j文件2 B",
-    ]);
+    expect(rows()).toEqual(["照片文件夹—", "第2集.mkv视频2.0 KiB", "第10集.mp4视频2.0 KiB"]);
     await press("照片", files());
     expect(rows()).toEqual(["空文件夹—", "海边.jpg图片2.0 KiB"]);
     await userEvent.type(within(files()).getByRole("searchbox", { name: "搜索分享文件" }), "山");
@@ -406,7 +400,7 @@ describe("a share", () => {
     await press("照片", files());
     expect(rows()).toHaveLength(2);
     await press("全部文件", files());
-    expect(rows()).toHaveLength(13);
+    expect(rows()).toHaveLength(3);
   });
 
   it.each([
@@ -644,6 +638,10 @@ describe("saving", () => {
     await openShare("资料 等 3 项");
     await check("选择 空目录", files());
     await press("资料", files());
+    // The button of a row is for that file alone, whatever is selected.
+    await press("保存 另一个.txt", files());
+    expect(within(await saver()).getByText("另一个.txt")).toBeVisible();
+    await press("取消", await saver());
     await press("子目录", files());
     await check("选择 计划.txt", files());
     await press("资料", files());

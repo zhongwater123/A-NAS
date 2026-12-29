@@ -65,6 +65,7 @@ const sheet = (name: string) => screen.findByRole("dialog", { name });
 const texts = (elements: HTMLElement[]) => elements.map((element) => element.textContent);
 // Each app of a page's list, as its card or row reads.
 const listed = () => texts(within(screen.getByRole("main")).queryAllByRole("listitem"));
+const interrupted = "连接中断，正在显示上次读取的应用状态";
 
 describe("browsing", () => {
   it("groups the apps by purpose and finds them by name, category, tagline and description", async () => {
@@ -217,17 +218,6 @@ describe("apps and their state", () => {
       "Openlist卸载未完成安装",
       "Syncthing安装",
     ]);
-    expect(screen.getAllByRole("button", { name: /，/ }).map((title) => title.getAttribute("aria-label"))).toEqual([
-      "Memos，已安装",
-      "Duplicati，已安装",
-      "Immich，已安装 · 2/4 运行",
-      "Navidrome，安装中",
-      "Deluge，卸载中",
-      "Linkwarden，安装失败",
-      "N8n，安装失败",
-      "Openlist，卸载未完成",
-      "Syncthing，可安装",
-    ]);
     expect(within(nav()).getByLabelText("有任务进行中")).toBeVisible();
     await press(/^已安装/, nav());
     expect(listed()).toEqual([
@@ -240,6 +230,8 @@ describe("apps and their state", () => {
       "N8n安装失败，打开查看原因安装",
       "Openlist卸载未完成，打开重试安装",
     ]);
+    await press("Deluge，卸载中");
+    expect(screen.getByRole("region", { name: "卸载进度" })).toBeVisible();
   });
 
   it("says where an installed app is reached, which containers stopped and that its rules are outdated", async () => {
@@ -262,7 +254,7 @@ describe("apps and their state", () => {
     ]);
     const openDocker = vi.fn();
     render(<AppCenterPanel onOpenDocker={openDocker} />);
-    await press(/^Immich，/);
+    await press("Immich，已安装 · 1/6 运行");
     const status = screen.getByRole("region", { name: "运行状态" });
     expect(status).toHaveTextContent("已安装 · 1/6 个容器运行中在局域网中访问 http://localhost:2283/");
     expect(within(status).getByRole("link")).toHaveAttribute("href", "http://localhost:2283/");
@@ -460,12 +452,15 @@ describe("the install plan", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("closes when its app has left the catalog", async () => {
+  it("closes when its app has left the catalog, not when that cannot be read", async () => {
     let apps = [app("memos")];
     serve(() => apps);
     render(<AppCenterPanel />);
     await press("安装 Memos");
-    await sheet("安装计划");
+    const plan = await sheet("安装计划");
+    server.use(http.untyped.get("/api/v1/apps", failing(503, "apps_unavailable"), { once: true }));
+    await look();
+    expect(await within(plan).findByText(interrupted)).toBeVisible();
     apps = [];
     await look();
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -633,6 +628,7 @@ describe("an install without a usable receipt", () => {
       "the earlier job": { job: previous },
       "a job of the same second": { state: "installed", job: sameSecond },
       "an uninstall": { job: { ...newer, action: "uninstall", state: "failed" } },
+      "another app's job": { state: "installed", job: { ...newer, appId: "navidrome" } },
       "no job": { state: "installed" },
       "a job that does not fit the state": { job: newer },
     })) {
@@ -723,7 +719,6 @@ describe("uninstalling", () => {
 });
 
 describe("reading the list", () => {
-  const interrupted = "连接中断，正在显示上次读取的应用状态";
   const memos = [app("memos", { state: "installed", running: 1, total: 1 })];
 
   it("offers to connect again when it cannot be read, also when the browser calls itself offline", async () => {

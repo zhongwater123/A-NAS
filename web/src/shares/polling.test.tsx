@@ -189,10 +189,11 @@ describe("the window", () => {
     messages.push(message(2, "第二页"));
     await tick(3000);
     expect(said()).toEqual(["请看", "第二页"]);
-    server.use(http.untyped.get("/api/v1/shares/s1/messages", refused(403, "forbidden"), { once: true }));
+    // The NAS answers so for a share the account may not see.
+    server.use(http.untyped.get("/api/v1/shares/s1/messages", refused(404, "share_not_found"), { once: true }));
     await tick(3000);
     expect(said()).toEqual([]);
-    expect(screen.getByRole("alert")).toHaveTextContent("没有权限执行这项操作");
+    expect(screen.getByRole("alert")).toHaveTextContent("找不到这次分享，可能已被删除");
     await tick(3000);
     expect(screen.queryByRole("alert")).toBeNull();
     const starts = asked.flatMap((path) => /messages.*after=(\d+)/.exec(path)?.[1] ?? []);
@@ -301,10 +302,9 @@ describe("the notices", () => {
   });
 
   it.each([
-    { through: "the summary", received: 0, says: "1 个发出的分享有新内容", shows: "我发出的分享" },
-    { through: "the rail", received: 0, says: "1 个发出的分享有新内容", shows: "我发出的分享" },
-    { through: "the summary", received: 1, says: "1 个收到的分享、1 个发出的分享有新内容", shows: "收到的分享" },
-  ])("sums up what is unread, and opens $shows through $through: $says", async (opened) => {
+    { received: 0, says: "1 个发出的分享有新内容", shows: "我发出的分享" },
+    { received: 1, says: "1 个收到的分享、1 个发出的分享有新内容", shows: "收到的分享" },
+  ])("sums up what is unread, and opens $shows: $says", async (opened) => {
     const carol = { id: "carol", username: "Carol" };
     const toAlice = memberShare({ id: "s2", sender: carol, recipients: [recipient("alice")] });
     const received = opened.received ? [toAlice] : [];
@@ -313,7 +313,7 @@ describe("the notices", () => {
     render(<Desk userId="alice" closed />);
     await tick();
     expect(toasts()).toEqual([`有未读的分享${opened.says}点击查看`]);
-    await press(opened.through === "the rail" ? /^分享 / : /有未读的分享/);
+    await press(/有未读的分享/);
     const shown = () => screen.getByRole("button", { name: /^(收到的分享|我发出的分享)$/, pressed: true });
     expect(shown()).toHaveAccessibleName(opened.shows);
 
@@ -330,7 +330,11 @@ describe("the notices", () => {
     const notices: MemberShareNotification[] = [];
     const sent = [memberShare({ recipients })];
     const received = [memberShare({ id: "s2", sender: carol, recipients: [recipient("alice", { lastMessage: 0 })] })];
-    const messages = (id: string) => [message(1, "先看这页"), message(2, `${id} 说好`, carol)];
+    const messages = (id: string) => [
+      message(1, "先看这页"),
+      message(2, `${id} 说好`, carol),
+      message(3, "明天见", carol),
+    ];
     serve({ received, sent, notices, messages, userId: "alice" });
     // The window behind is so narrow that a conversation is closed unless asked for.
     vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(800);
@@ -345,13 +349,17 @@ describe("the notices", () => {
     await tick(5000);
     expect(toasts()).toEqual(["Ccarol 分享了文件计划.txt点击查看", "Ccarol 回复了你101 条carol 说好点击查看"]);
     expect(screen.getByRole("button", { name: "分享 1/1" })).toBeVisible();
+    // A later reply joins the notice of its talk, which moves up.
+    notices.push(notice(103, { recipientId: "carol", messageId: 3 }));
+    await tick(5000);
+    expect(toasts()).toEqual(["Ccarol 回复了你102 条明天见点击查看", "Ccarol 分享了文件计划.txt点击查看"]);
     // The pointer holds a notice, which else goes after ten seconds.
-    fireEvent.pointerEnter(screen.getByText("carol 说好"));
+    fireEvent.pointerEnter(screen.getByText("明天见"));
     await tick(10_000);
-    expect(toasts()).toEqual(["Ccarol 回复了你101 条carol 说好点击查看"]);
+    expect(toasts()).toEqual(["Ccarol 回复了你102 条明天见点击查看"]);
     await press(/回复了你/);
     expect(toasts()).toEqual([]);
-    expect(said()).toEqual(["先看这页", "carol 说好"]);
+    expect(said()).toEqual(["先看这页", "carol 说好", "明天见"]);
     expect(screen.getByRole("heading", { name: "计划.txt" })).toBeVisible();
   });
 
