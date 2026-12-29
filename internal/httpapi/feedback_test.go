@@ -70,22 +70,6 @@ func openFeedback(t *testing.T) *feedback.Store {
 	return store
 }
 
-// feedbackRequest sends a request as a signed-in account; csrf adds the
-// session's token.
-func feedbackRequest(account signedIn, method, path, contentType, body string, csrf bool) *httptest.ResponseRecorder {
-	request := httptest.NewRequest(method, path, strings.NewReader(body))
-	request.AddCookie(account.cookie)
-	if contentType != "" {
-		request.Header.Set("Content-Type", contentType)
-	}
-	if csrf {
-		request.Header.Set("X-CSRF-Token", account.csrf)
-	}
-	recorder := httptest.NewRecorder()
-	account.handler.ServeHTTP(recorder, request)
-	return recorder
-}
-
 const feedbackPath = "/api/v1/feedback"
 
 // sendFeedback sends a form and checks the answer; the item it answers is
