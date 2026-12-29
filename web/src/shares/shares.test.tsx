@@ -293,42 +293,43 @@ describe("sending", () => {
 
 describe("the lists", () => {
   const seen = recipient("bob", { viewedAt: at(-1), lastMessage: 0 });
+  const shared = (change: Parameters<typeof memberShare>[0]) => memberShare({ createdAt: at(-72), ...change });
 
   it.each([
     {
       page: "收到的分享",
       userId: "bob",
       shares: [
-        memberShare({ createdAt: at(-1) }),
-        memberShare({ createdAt: at(-24), expiresAt: at(60), recipients: [seen] }),
-        memberShare({ createdAt: at(-96), expiresAt: at(4.5), recipients: [{ ...seen, lastMessage: 1 }] }),
-        memberShare({ expiresAt: at(0.5), recipients: [seen] }),
-        memberShare({ expiresAt: at(-1), recipients: [seen], entries: [dir("资料"), file("资料/a"), file("b")] }),
-        memberShare({ status: "revoked", recipients: [seen] }),
+        shared({ createdAt: at(-1) }),
+        shared({ createdAt: at(-24), expiresAt: at(60), recipients: [seen] }),
+        shared({ createdAt: at(-96), expiresAt: at(4.5), recipients: [{ ...seen, lastMessage: 1 }] }),
+        shared({ expiresAt: at(0.5), recipients: [seen] }),
+        shared({ expiresAt: at(-1), recipients: [seen], entries: [dir("资料"), file("资料/a"), file("b")] }),
+        shared({ status: "revoked", recipients: [seen] }),
       ],
       rows: [
         "AAlice11:00计划.txt新分享未读",
         "AAlice昨天计划.txt还剩 3 天",
         "AAlice10月8日计划.txt5 小时后到期未读",
-        "AAlice10月15日计划.txt1 小时内到期",
-        "AAlice10月15日资料 等 2 项已到期",
-        "AAlice10月15日计划.txt已撤回",
+        "AAlice10月9日计划.txt1 小时内到期",
+        "AAlice10月9日资料 等 2 项已到期",
+        "AAlice10月9日计划.txt已撤回",
       ],
     },
     {
       page: "我发出的分享",
       userId: "alice",
       shares: [
-        memberShare({ status: "preparing", entries: [] }),
-        memberShare({ status: "failed", entries: [] }),
-        memberShare({ recipients: [{ ...seen, lastMessage: 2, senderReadThrough: 1 }] }),
-        memberShare({ recipients: [seen, recipient("carol", { saved: true, savedFiles: 2 }), recipient("dan")] }),
+        shared({ status: "preparing", entries: [] }),
+        shared({ status: "failed", entries: [] }),
+        shared({ recipients: [{ ...seen, lastMessage: 2, senderReadThrough: 1 }] }),
+        shared({ recipients: [seen, recipient("carol", { saved: true, savedFiles: 2 }), recipient("dan")] }),
       ],
       rows: [
-        "B给 bob10月15日正在准备文件…正在准备副本…未读",
-        "B给 bob10月15日没有发出的分享未能发出未读",
-        "B给 bob10月15日计划.txt已查看未读",
-        "BCD给 bob、carol 等 3 人10月15日计划.txt1/3 人已查看 · 1 人已保存未读",
+        "B给 bob10月9日正在准备文件…正在准备副本…未读",
+        "B给 bob10月9日没有发出的分享未能发出未读",
+        "B给 bob10月9日计划.txt已查看未读",
+        "BCD给 bob、carol 等 3 人10月9日计划.txt1/3 人已查看 · 1 人已保存未读",
       ],
     },
   ])("says of each share under $page with whom, when and how it stands", async ({ page, userId, shares, rows }) => {
