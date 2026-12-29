@@ -508,9 +508,11 @@ ai-test:
 
 # The companion's, the desktop's and VideoCut's MCP servers, and the planning
 # evaluation's, under the real MCP SDK (ai/tests/test_companion_mcp.py,
-# test_desktop_mcp.py, test_videocut_mcp.py, test_videocut_plan_server.py), which make ai-test has
+# test_desktop_mcp.py, test_videocut_mcp.py, test_videocut_plan_server.py), and
+# the planner's calls of the model under the real openai
+# (test_videocut_pictures.py), which make ai-test has
 # not got and the assistant's runtime is not built here for: a virtual
-# environment of its own with the SDK Hermes's lock pins
+# environment of its own with the SDKs Hermes's lock pins
 # (ai/assistant/companion-mcp-sdk.txt). Without the SDK it fails. A test that
 # skips without the SDK runs nowhere in make check unless it is named here.
 AI_SDK_VENV ?= $(BUILD_DIR)/companion-mcp-sdk
@@ -520,7 +522,7 @@ $(AI_SDK_STAMP): ai/assistant/companion-mcp-sdk.txt
 	$(call pinned-venv,$(AI_SDK_VENV),$<)
 
 ai-sdk-test: $(AI_SDK_STAMP)
-	cd ai && ANAS_COMPANION_MCP_SDK=required PYTHONDONTWRITEBYTECODE=1 $(abspath $(AI_SDK_VENV))/bin/python -m unittest tests.test_companion_mcp tests.test_desktop_mcp tests.test_videocut_mcp.SdkRoundTests tests.test_videocut_plan_server tests.test_worker.ScorerBundleTest
+	cd ai && ANAS_COMPANION_MCP_SDK=required PYTHONDONTWRITEBYTECODE=1 $(abspath $(AI_SDK_VENV))/bin/python -m unittest tests.test_companion_mcp tests.test_desktop_mcp tests.test_videocut_mcp.SdkRoundTests tests.test_videocut_plan_server tests.test_videocut_pictures tests.test_worker.ScorerBundleTest
 
 # Modifies accounts, groups, and Samba state: disposable privileged container only.
 root-integration-test:

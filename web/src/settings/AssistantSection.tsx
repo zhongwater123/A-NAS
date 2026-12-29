@@ -10,7 +10,7 @@ import styles from "./settings.module.css";
 // What goes to DeepSeek while a key is saved: the administrator reads it here and confirms it
 // before saving (docs/decisions/2026-11-17-assistant-v1-cloud-model.md, decision 6).
 const disclosure =
-  "成员与 VNAS 的对话、VNAS 为回答读取的文件内容和照片信息、它查看的照片和桌面画面，都会发到 DeepSeek 的服务器处理。";
+  "成员与 VNAS 的对话、VNAS 为回答读取的文件内容和照片信息、它查看的照片和桌面画面，都会发到 DeepSeek 的服务器处理。剪辑时会把视频的关键帧发给模型。";
 
 const gatewayText: Record<AssistantKeyState["gateway"], { text: string; tone: Tone } | undefined> = {
   running: undefined,

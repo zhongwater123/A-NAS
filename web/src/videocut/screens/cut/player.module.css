@@ -25,6 +25,8 @@
   overflow: hidden;
   border-radius: var(--radius-sm);
   background: #000;
+  /* In a transition the picture going out lies under the others, at z-index -1. */
+  isolation: isolate;
 }
 
 /* Full screen, the browser sizes it to the screen; the picture keeps its

@@ -20,9 +20,8 @@ func overlapsFootage(shot VenusShot, film []VenusShot) bool {
 // freeWindow places a shot in the nearest gap in [start, end], preserving
 // its duration and speed. Use the same millisecond grid as persisted edits.
 func freeWindow(shot VenusShot, start, end float64, film []VenusShot) (VenusShot, bool) {
-	ms := func(t float64) int { return int(math.Round(t * 1000)) }
-	lo, hi := ms(max(0, start)), ms(min(end, shot.SourceDuration))
-	from, length := ms(shot.From), ms(shot.To)-ms(shot.From)
+	lo, hi := venusMs(max(0, start)), venusMs(min(end, shot.SourceDuration))
+	from, length := venusMs(shot.From), venusMs(shot.To)-venusMs(shot.From)
 	if length <= 0 || lo+length > hi {
 		return shot, false
 	}
@@ -32,7 +31,7 @@ func freeWindow(shot VenusShot, start, end float64, film []VenusShot) (VenusShot
 	var used [][2]int
 	for _, other := range film {
 		if other.AssetID == shot.AssetID && other.To > start && other.From < end {
-			used = append(used, [2]int{ms(other.From), ms(other.To)})
+			used = append(used, [2]int{venusMs(other.From), venusMs(other.To)})
 		}
 	}
 	slices.SortFunc(used, func(a, b [2]int) int { return cmp.Compare(a[0], b[0]) })

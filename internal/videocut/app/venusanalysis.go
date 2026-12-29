@@ -28,6 +28,8 @@ const (
 
 // advanceVenusAnalysis reads the analysis of every video still running in a
 // project uploading, interrupted, queued or generating, project by project.
+// Only the stages a film is made from count (pictureStages): the photo
+// library describes the videos afterwards, on its own.
 func (s *Store) advanceVenusAnalysis(ctx context.Context) error {
 	files, err := s.db.VenusAnalysing(ctx)
 	if err != nil {

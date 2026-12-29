@@ -47,6 +47,9 @@ type library struct {
 	removed  []string
 	// asked are the videos an analysis was asked for, other than again.
 	asked []string
+	// writing is how far a video's descriptions are, where that is not how
+	// far the rest of its analysis is.
+	writing map[string]photos.AnalysisState
 	// described, when set, changes a video's analysis before it is read.
 	described func(assetID string, analysis *photos.GrantAnalysis)
 	// analysisFault, when set, is what reading an analysis fails with,
@@ -197,12 +200,16 @@ func (l *library) Lookup(_ context.Context, grantID string, ids []string) ([]pho
 			if !ok {
 				state = photos.AnalysisDone
 			}
+			described, ok := l.writing[id]
+			if !ok {
+				described = state
+			}
 			seconds := 10.0
 			if v.seconds > 0 {
 				seconds = v.seconds
 			}
 			out = append(out, photos.GrantedAsset{AssetID: id, Status: photos.GrantAvailable, NAS: v.nas, ObjectID: v.object, Duration: seconds, TakenAt: &taken,
-				Width: 1920, Height: 1080, Windows: state, Cards: state, Quality: state, Descriptions: state})
+				Width: 1920, Height: 1080, Windows: state, Cards: state, Quality: state, Descriptions: described})
 		}
 	}
 	return out, nil

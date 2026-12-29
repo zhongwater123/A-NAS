@@ -333,18 +333,32 @@ func (p proxyFiles) Open(ctx context.Context, projectID, assetID, objectID strin
 // another one is ErrNotFound, and "" takes the one there. A grant revoked is
 // ErrGrantRevoked, as GrantError says.
 func (s *Store) frameOf(ctx context.Context, grantID, assetID, object string, ms int64) ([]byte, error) {
-	file, opened, err := s.grants.Open(ctx, grantID, assetID)
-	if assetGone(err) {
-		return nil, domain.ErrNotFound // there is no frame of it
+	file, err := s.openContent(ctx, grantID, assetID, object)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil, err // there is no frame of it
 	}
 	if err != nil {
 		return nil, domain.GrantError(err)
 	}
 	defer func() { _ = file.Close() }()
-	if object != "" && opened != object {
-		return nil, domain.ErrNotFound // the video is not the one the project holds
-	}
 	return s.frameFrom(ctx, file, ms)
+}
+
+// openContent opens grant grantID's video assetID while it is still of
+// content object, "" for any: one gone or of another content is ErrNotFound,
+// and another error is as the photo library gave it.
+func (s *Store) openContent(ctx context.Context, grantID, assetID, object string) (*os.File, error) {
+	file, opened, err := s.grants.Open(ctx, grantID, assetID)
+	if assetGone(err) {
+		return nil, domain.ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if object != "" && opened != object {
+		return nil, errors.Join(domain.ErrNotFound, file.Close())
+	}
+	return file, nil
 }
 
 // frameFrom is a frame of the video in file at ms milliseconds, a JPEG whose

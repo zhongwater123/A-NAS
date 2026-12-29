@@ -12,7 +12,7 @@ After=anas-host-agent.service anas-videocut.service
 
 [Service]
 Type=simple
-# The Hermes runtime's Python has websockets, for Hermes's own JSON-RPC on /api/ws.
+# The Hermes runtime's Python has websockets, for Hermes's own JSON-RPC on /api/ws, and openai, for the model.
 ExecStart=/usr/lib/a-nas/assistant/runtime/venv/bin/python -I /usr/lib/a-nas/assistant/videocut-planner.py
 Restart=always
 RestartSec=10s

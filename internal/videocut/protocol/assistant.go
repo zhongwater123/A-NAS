@@ -54,6 +54,15 @@ func Assistant(store *app.Store, logger *slog.Logger) http.Handler {
 		"POST /tools/outline":            h.tool(app.StepOutline, true),
 		"POST /tools/shots-brief":        h.tool(app.StepShots, false),
 		"POST /tools/shots":              h.tool(app.StepShots, true),
+		// Picking a Venus film's shots by their pictures
+		// (docs/specs/venus-pick-by-pictures.md): root's planner asks what to
+		// put to the model, takes the sheets and hands the answers back.
+		"POST /pictures/next":   h.nextPictures,
+		"POST /pictures/sheet":  h.pictureSheet,
+		"POST /pictures/answer": h.answerPictures,
+		// The film itself, which the member's VNAS picks and hands back by
+		// the tool videocut_submit_film.
+		"POST /tools/film": h.film,
 		// The film page's assistant (#887 12e, docs/architecture/venus-assistant.md
 		// 决策 2): the table of its tools, and a call of one of them, which
 		// carries the round's token.
@@ -109,6 +118,12 @@ func (h *assistantHandler) fail(w http.ResponseWriter, r *http.Request, err erro
 		httpjson.WriteError(w, http.StatusBadRequest, "validation_failed", "the request is not valid")
 	case errors.Is(err, domain.ErrAssistantUnavailable):
 		httpjson.WriteError(w, http.StatusServiceUnavailable, "assistant_unavailable", "the film page's assistant is not available")
+	case errors.Is(err, domain.ErrMediaUnavailable):
+		h.logger.WarnContext(r.Context(), "media worker unavailable", "error", err)
+		httpjson.WriteError(w, http.StatusServiceUnavailable, "media_unavailable", "the media worker is not available")
+	case errors.Is(err, domain.ErrPhotosUnavailable):
+		h.logger.WarnContext(r.Context(), "photo library unavailable", "error", err)
+		httpjson.WriteError(w, http.StatusServiceUnavailable, "photos_unavailable", "the photo library is not available")
 	default:
 		httpjson.WriteInternal(w, r, h.logger, err)
 	}
@@ -243,4 +258,79 @@ func (h *assistantHandler) tool(step string, submit bool) func(http.ResponseWrit
 		}
 		httpjson.Write(w, http.StatusOK, answer)
 	}
+}
+
+// film takes the film the model of a round picked by the pictures.
+func (h *assistantHandler) film(w http.ResponseWriter, r *http.Request, owner string) {
+	var request toolRequest
+	if !httpjson.Read(w, r, maxAssistantBytes, &request) {
+		return
+	}
+	said, err := h.store.SubmitFilm(r.Context(), owner, request.JobID, request.AttemptToken, request.Answer)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	httpjson.Write(w, http.StatusOK, said)
+}
+
+// picturesRequest is the planner's call about a round's pictures: the round,
+// and what each of the three needs besides.
+type picturesRequest struct {
+	JobID        string `json:"jobId"`
+	AttemptToken string `json:"attemptToken"`
+}
+
+func (h *assistantHandler) nextPictures(w http.ResponseWriter, r *http.Request, owner string) {
+	var request struct {
+		picturesRequest
+		Model string `json:"model"`
+	}
+	if !httpjson.Read(w, r, maxAssistantBytes, &request) {
+		return
+	}
+	next, err := h.store.NextPictures(r.Context(), owner, request.JobID, request.AttemptToken, request.Model)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	httpjson.Write(w, http.StatusOK, next)
+}
+
+func (h *assistantHandler) pictureSheet(w http.ResponseWriter, r *http.Request, owner string) {
+	var request struct {
+		picturesRequest
+		Key   string `json:"key"`
+		Sheet int    `json:"sheet"`
+	}
+	if !httpjson.Read(w, r, maxAssistantBytes, &request) {
+		return
+	}
+	sheet, err := h.store.PictureSheet(r.Context(), owner, request.JobID, request.AttemptToken, request.Key, request.Sheet)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	w.Header().Set("Content-Type", "image/jpeg")
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	_, _ = w.Write(sheet)
+}
+
+func (h *assistantHandler) answerPictures(w http.ResponseWriter, r *http.Request, owner string) {
+	var request struct {
+		picturesRequest
+		Key    string          `json:"key"`
+		Model  string          `json:"model"`
+		Answer json.RawMessage `json:"answer"`
+	}
+	if !httpjson.Read(w, r, maxAssistantBytes, &request) {
+		return
+	}
+	said, err := h.store.AnswerPictures(r.Context(), owner, request.JobID, request.AttemptToken, request.Key, request.Model, request.Answer)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	httpjson.Write(w, http.StatusOK, said)
 }

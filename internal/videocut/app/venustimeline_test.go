@@ -30,7 +30,7 @@ func TestTheFilmPageReadsTheTimelineGeneratingWrote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := domain.VenusTimelineAnswer{Revision: 1, Duration: kept.Duration, Parts: kept.Parts, Shots: kept.Shots}
+	want := domain.VenusTimelineAnswer{Revision: 1, Duration: kept.Duration, Parts: kept.Parts, Shots: kept.Answer(false, false).Shots}
 	if len(read.Shots) == 0 || len(read.Parts) == 0 || !reflect.DeepEqual(read, want) {
 		t.Fatalf("read %+v\nkept %+v", read, kept)
 	}
@@ -79,9 +79,11 @@ func TestThereIsNoTimelineBeforeTheFilmIsMade(t *testing.T) {
 			t.Fatalf("%s: %v", id, err)
 		}
 	}
-	// One video is too few: generating fails, and writes no timeline.
+	// One video is too few for a film of the whole verse and chorus:
+	// generating fails, and writes no timeline.
 	f := newVenusJobEnv(t)
 	failed := f.generating("k", "a.mov")
+	f.wantsLongFilm(failed.ID)
 	f.sweepAfter(time.Second)
 	if made := f.runVenus(failed.ID); made.State != domain.VenusFailed {
 		t.Fatalf("one video: %s", made.State)

@@ -221,6 +221,53 @@ retrieval.providers = lambda: (encode, list)
 	}
 }
 
+// Documents no one has described are found by their pictures, without word
+// scores; ai/tests/test_videocut_retrieval.py reads the same sample.
+func TestRetrieveAcrossWorkerWithoutDescriptions(t *testing.T) {
+	raw, err := os.ReadFile("../../ai/tests/jd-undescribed.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var request videocutcompute.RetrievalRequest
+	if err := json.Unmarshal(raw, &request); err != nil {
+		t.Fatal(err)
+	}
+	client := startWorker(t, `
+from anas_videocut import retrieval
+import numpy as np
+retrieval.providers = lambda: (lambda texts: np.array([[1, 0] if "鲸鱼" in t else [0, 1] for t in texts]), list)
+`)
+	got, err := client.Retrieve(t.Context(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found []int
+	for _, m := range got {
+		found = append(found, m.Index)
+		if (m.Text == nil) != request.Documents[m.Index].Undescribed {
+			t.Errorf("document %d: words %v", m.Index, m.Text)
+		}
+	}
+	if !slices.Equal(found, []int{3, 1, 0, 4}) {
+		t.Fatalf("found %v", found)
+	}
+}
+
+// Word scores for a document without words, or none for one with, are not an
+// answer.
+func TestRetrieveRejectsWordScoresThatDoNotFitTheDocument(t *testing.T) {
+	for _, c := range []struct {
+		text        string
+		undescribed bool
+	}{{"None", false}, {`{"dense": .5, "bm25": 0}`, true}} {
+		client := startWorker(t, `worker.OPS["retrieve"] = lambda request, arrays: {"matches": [{"index": 0, "score": .01, "text": `+c.text+`}]}`)
+		_, err := client.Retrieve(t.Context(), videocutcompute.RetrievalRequest{Query: "鲸鱼", Peak: .8, Documents: []videocutcompute.SearchDocument{{Undescribed: c.undescribed}}})
+		if !errors.Is(err, videocutcompute.ErrWorkerRefused) {
+			t.Fatalf("%+v: %v", c, err)
+		}
+	}
+}
+
 func TestRetrieveRejectsLegacyWorkerWithoutRawScores(t *testing.T) {
 	client := startWorker(t, `worker.OPS["retrieve"] = lambda request, arrays: {"matches": [{"index": 0, "score": .02}]}`)
 	_, err := client.Retrieve(t.Context(), videocutcompute.RetrievalRequest{Query: "鲸鱼", Documents: []videocutcompute.SearchDocument{{Scene: "海面"}}})

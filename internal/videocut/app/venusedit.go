@@ -341,7 +341,7 @@ func (s *Store) addCutSource(ctx context.Context, project *venusProject, file db
 	if len(looked) != 1 || !grantAvailable(looked[0]) || looked[0].ObjectID != file.ObjectID {
 		return nil
 	}
-	video, err := s.readVideoAnalysis(ctx, project.row.GrantID, file.AssetID, file.ObjectID, looked[0], addedPrefix(file))
+	video, err := s.readVideoAnalysis(ctx, project.row.GrantID, file.AssetID, file.ObjectID, looked[0], addedPrefix(file), true)
 	if err != nil {
 		return addCutReadError(err)
 	}

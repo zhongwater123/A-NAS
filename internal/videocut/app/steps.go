@@ -76,9 +76,10 @@ type jobRun struct {
 	timeline timelineResult
 	render   renderResult
 	// A Venus job's (#852): the song's structure its venus-song key read,
-	// and the step's result.
+	// the step's result, and the film picked.
 	venusStructure *videocutcompute.Structure
 	venusSong      venusSongResult
+	venusFilm      domain.VenusPickedFilm
 }
 
 // stepKey names a step's input for a run: a step whose key is the one its
@@ -487,7 +488,9 @@ func (s *Store) assetTrashed(ctx context.Context, grantID, assetID string) (bool
 
 // assetState is how the photo library stands on a video, as Venus's
 // analysis and checks read it (#852): whether it is there for the grant, of
-// which content, and where its analysis is.
+// which content, and where the analysis its film is made from is
+// (pictureStages). Unasked is of every stage: the descriptions hold up no
+// film, but are still to be written.
 type assetState struct {
 	Available                          bool
 	ObjectID                           string
@@ -504,10 +507,10 @@ func (s *Store) assetStates(ctx context.Context, grantID string, ids []string) (
 	states := make(map[string]assetState, len(looked))
 	about := make(map[string]photos.GrantedAsset, len(looked))
 	for _, asset := range looked {
-		stages := allStages(asset)
+		stages := pictureStages(asset)
 		states[asset.AssetID] = assetState{Available: asset.Status == photos.GrantAvailable, ObjectID: asset.ObjectID,
 			Done: allDone(stages...), Failed: slices.Contains(stages, photos.AnalysisFailed),
-			Unavailable: slices.Contains(stages, photos.AnalysisUnavailable), Unasked: slices.Contains(stages, photos.AnalysisNone)}
+			Unavailable: slices.Contains(stages, photos.AnalysisUnavailable), Unasked: slices.Contains(allStages(asset), photos.AnalysisNone)}
 		about[asset.AssetID] = asset
 	}
 	return states, about, nil
@@ -647,6 +650,13 @@ func allDone(states ...photos.AnalysisState) bool {
 	return !slices.ContainsFunc(states, func(state photos.AnalysisState) bool { return state != photos.AnalysisDone })
 }
 
+// pictureStages are the stages a Venus film is made from: it is picked by its
+// pictures, so the descriptions, which the photo library writes after them,
+// hold up nothing (docs/decisions/2026-12-25-venus-pick-by-pictures.md).
+func pictureStages(video photos.GrantedAsset) []photos.AnalysisState {
+	return []photos.AnalysisState{video.Windows, video.Cards, video.Quality}
+}
+
 // allStages are every stage of a video's analysis: what planning reads.
 func allStages(video photos.GrantedAsset) []photos.AnalysisState {
 	return []photos.AnalysisState{video.Windows, video.Cards, video.Quality, video.Descriptions}
@@ -728,7 +738,7 @@ func (s *Store) analysisKey(ctx context.Context, run *jobRun) (string, error) {
 	if err := s.analysisReady(ctx, run.grantID, available, allStages); err != nil {
 		return "", err
 	}
-	result, err := s.readAnalyses(ctx, run, about, nil)
+	result, err := s.readAnalyses(ctx, run, about, nil, false)
 	if err != nil {
 		return "", err
 	}
@@ -739,14 +749,15 @@ func (s *Store) analysisKey(ctx context.Context, run *jobRun) (string, error) {
 // readAnalyses reads the photo library's analysis of the job's videos that
 // include takes (every one when nil), each looked up as about has it: a
 // card is named by its video's place among all the job's videos, so that
-// leaving one out does not rename the others' cards.
-func (s *Store) readAnalyses(ctx context.Context, run *jobRun, about map[string]photos.GrantedAsset, include func(assetID string) bool) (analysisResult, error) {
+// leaving one out does not rename the others' cards. pictures is
+// readVideoAnalysis's.
+func (s *Store) readAnalyses(ctx context.Context, run *jobRun, about map[string]photos.GrantedAsset, include func(assetID string) bool, pictures bool) (analysisResult, error) {
 	result := analysisResult{}
 	for n, asset := range run.assets {
 		if include != nil && !include(asset.AssetID) {
 			continue
 		}
-		video, err := s.readVideoAnalysis(ctx, run.grantID, asset.AssetID, asset.ObjectID, about[asset.AssetID], fmt.Sprintf("v%d", n+1))
+		video, err := s.readVideoAnalysis(ctx, run.grantID, asset.AssetID, asset.ObjectID, about[asset.AssetID], fmt.Sprintf("v%d", n+1), pictures)
 		if err != nil {
 			return analysisResult{}, err
 		}
@@ -757,8 +768,13 @@ func (s *Store) readAnalyses(ctx context.Context, run *jobRun, about map[string]
 
 // readVideoAnalysis reads the photo library's analysis of the video
 // assetID, of content objectID, looked up as about: its cards are named
-// prefix-<card>, which no other video of the project's is.
-func (s *Store) readVideoAnalysis(ctx context.Context, grantID, assetID, objectID string, about photos.GrantedAsset, prefix string) (analysedVideo, error) {
+// prefix-<card>, which no other video of the project's is. With pictures, as
+// Venus reads them, the cards are every one there is and their beats as the
+// cards were cut, whether or not they are described, and no description is
+// among them (searching reads those live, describeFootage): a video reads
+// the same before its descriptions come and after. Without, they are the
+// cards described and the beats their descriptions name.
+func (s *Store) readVideoAnalysis(ctx context.Context, grantID, assetID, objectID string, about photos.GrantedAsset, prefix string, pictures bool) (analysedVideo, error) {
 	analysis, _, err := s.grants.Analysis(ctx, grantID, assetID)
 	if err != nil {
 		return analysedVideo{}, jobGrantError(err, []string{assetID})
@@ -771,7 +787,7 @@ func (s *Store) readVideoAnalysis(ctx context.Context, grantID, assetID, objectI
 	// with its state and leaves out what is no longer current. Planning
 	// from that would leave the video's cards out, or find no footage
 	// at all; the next round's lookup decides again.
-	if !allDone(analysis.Windows, analysis.Cards, analysis.Quality, analysis.Described) {
+	if !allDone(analysis.Windows, analysis.Cards, analysis.Quality) || !pictures && !allDone(analysis.Described) {
 		s.logger.InfoContext(ctx, "a video's analysis changed after it was looked up; waiting for it again", "asset", assetID,
 			"windows", analysis.Windows, "cards", analysis.Cards, "quality", analysis.Quality, "descriptions", analysis.Described)
 		return analysedVideo{}, &stepWait{reason: WaitAnalysis, delay: waitPoll}
@@ -780,22 +796,26 @@ func (s *Store) readVideoAnalysis(ctx context.Context, grantID, assetID, objectI
 		CardsIdentity: analysis.CardsIdentity, QualityIdentity: analysis.QualityIdentity, DescriptionsIdentity: analysis.DescriptionsIdentity,
 		Duration: about.Duration, Width: about.Width, Height: about.Height,
 		TakenAt: about.TakenAt, Windows: analysis.List, Measures: map[string]json.RawMessage{}}
-	described := map[int]json.RawMessage{}
-	for _, d := range analysis.Descriptions {
-		if d.Error == "" && len(d.Description) > 0 {
-			described[d.Card] = d.Description
-		}
+	described := cardDescriptions(analysis)
+	if pictures {
+		described, video.DescriptionsIdentity = nil, ""
 	}
 	for _, card := range analysis.CardList {
 		answer, ok := described[card.Index]
-		if !ok {
+		var seen []float64
+		switch {
+		case pictures:
+			for _, i := range card.BeatFrames() {
+				seen = append(seen, card.Times[i])
+			}
+		case !ok:
 			continue // a card the reader could not describe cannot be planned
-		}
-		seen, ok := beatTimes(answer, card.Times)
-		if !ok {
-			s.logger.WarnContext(ctx, "a card's description does not place its beats among the key frames",
-				"asset", assetID, "card", card.Index)
-			continue
+		default:
+			if seen, ok = beatTimes(answer, card.Times); !ok {
+				s.logger.WarnContext(ctx, "a card's description does not place its beats among the key frames",
+					"asset", assetID, "card", card.Index)
+				continue
+			}
 		}
 		id := fmt.Sprintf("%s-%d", prefix, card.Index)
 		frames := make([]string, len(seen))
@@ -813,6 +833,18 @@ func (s *Store) readVideoAnalysis(ctx context.Context, grantID, assetID, objectI
 		}
 	}
 	return video, nil
+}
+
+// cardDescriptions are what the analysis describes, by the card's index: none
+// of a card the reader could not describe.
+func cardDescriptions(analysis photos.GrantAnalysis) map[int]json.RawMessage {
+	described := map[int]json.RawMessage{}
+	for _, d := range analysis.Descriptions {
+		if d.Error == "" && len(d.Description) > 0 {
+			described[d.Card] = d.Description
+		}
+	}
+	return described
 }
 
 // beatTimes are the instants a description's beats were seen at, one a beat:
@@ -973,12 +1005,7 @@ func (s *Store) planInput(run *jobRun, step string) domain.PlanInput {
 	for _, id := range run.catalog.Catalog {
 		cards = append(cards, run.catalog.Cards[id])
 	}
-	music := run.excerpt.Music
-	if run.settings.Venus != nil {
-		// A Venus job's music is its venus-song step's (#852).
-		music = venusPlanMusic(run.venusSong)
-	}
-	return domain.PlanInput{JobID: run.id, Plan: run.plan, Cards: cards, Music: music, Settings: run.settings, Picked: run.picked,
+	return domain.PlanInput{JobID: run.id, Plan: run.plan, Cards: cards, Music: run.excerpt.Music, Settings: run.settings, Picked: run.picked,
 		StepKey: run.keys[planStep(step, run.plan)], PickKey: run.keys["pick"]}
 }
 
@@ -996,24 +1023,30 @@ func (s *Store) plan(ctx context.Context, run *jobRun, step string, ask func(con
 		return answer, err
 	}
 	answer, err := ask(ctx, s.planInput(run, step))
-	switch {
-	case errors.Is(err, domain.ErrPlanPending):
-		return nil, &stepWait{reason: WaitVNAS, delay: waitPoll, detail: planDetail(err)}
-	case errors.Is(err, domain.ErrPlanUnknown):
-		return nil, &stepNeeds{reason: NeedVNASUnknown, err: err}
-	case errors.Is(err, domain.ErrPlanInvalid):
-		return nil, &stepNeeds{reason: NeedPlanInvalid, err: err}
-	case errors.Is(err, domain.ErrPlanFailed):
-		// Planned as many rounds as a job is, none finished: the job fails
-		// and says why, and the member plans it again with one click (Replan).
-		return nil, &domain.StepFailed{Err: err, Reason: FailPlanning}
-	case err != nil:
-		return nil, err
+	if err != nil {
+		return nil, planStepError(err)
 	}
 	if !json.Valid(answer) {
 		return nil, &stepNeeds{reason: NeedPlanInvalid, err: errors.New("the plan is not JSON")}
 	}
 	return answer, s.db.AcceptPlan(ctx, run.id, run.plan, step, run.keys["catalog"], string(answer), s.now())
+}
+
+// planStepError is what a planning step makes of the planner's err.
+func planStepError(err error) error {
+	switch {
+	case errors.Is(err, domain.ErrPlanPending):
+		return &stepWait{reason: WaitVNAS, delay: waitPoll, detail: planDetail(err)}
+	case errors.Is(err, domain.ErrPlanUnknown):
+		return &stepNeeds{reason: NeedVNASUnknown, err: err}
+	case errors.Is(err, domain.ErrPlanInvalid):
+		return &stepNeeds{reason: NeedPlanInvalid, err: err}
+	case errors.Is(err, domain.ErrPlanFailed):
+		// Planned as many rounds as a job is, none finished: the job fails
+		// and says why, and the member plans it again with one click (Replan).
+		return &domain.StepFailed{Err: err, Reason: FailPlanning}
+	}
+	return err
 }
 
 func (s *Store) pick(ctx context.Context, run *jobRun) (any, error) {

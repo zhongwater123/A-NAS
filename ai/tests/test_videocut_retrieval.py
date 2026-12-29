@@ -64,3 +64,35 @@ class Retrieval(unittest.TestCase):
             jd.retrieve(request, {})
             self.assertEqual(len(encoded), 5)
             self.assertEqual(encoded[3], ["海面。近景。船"])
+
+    @unittest.skipUnless(importlib.util.find_spec("numpy"), "needs numpy")
+    def test_documents_no_one_has_described_go_by_their_pictures(self):
+        import numpy as np
+
+        def encode(texts):
+            return np.array([[1, 0] if "鲸鱼" in t else [0, 1] for t in texts])
+
+        request = json.loads(Path(__file__).with_name("jd-undescribed.json").read_text("utf8"))
+        rows = request["documents"]
+        described = [i for i, r in enumerate(rows) if not r.get("undescribed")]
+        self.addCleanup(jd.index.cache_clear)
+        self.addCleanup(jd._vectors.clear)
+        with patch.object(jd, "providers", return_value=(encode, list)):
+            matches = jd.retrieve(request, {})["matches"]
+            # The one with neither words nor a picture score cannot be found.
+            self.assertEqual([m["index"] for m in matches], [3, 1, 0, 4])
+            self.assertEqual([m["text"] is None for m in matches], [False, False, True, True])
+            # Those described pass and rank as if they were alone.
+            alone = jd.retrieve({**request, "documents": [rows[i] for i in described]}, {})["matches"]
+            self.assertEqual([{**m, "index": described[m["index"]]} for m in alone],
+                             [m for m in matches if m["text"] is not None])
+            # A picture not good enough finds nothing by itself, whatever the words do.
+            matches = jd.retrieve({**request, "peak": .7}, {})["matches"]
+            self.assertTrue(matches and all(m["text"] for m in matches))
+
+    def test_nothing_described_needs_no_text_model(self):
+        rows = [{"scene": "", "summary": "", "what": "", "visual": .8, "undescribed": True}]
+        with patch.object(jd, "providers", side_effect=AssertionError("loaded")):
+            self.assertEqual(jd.retrieve({"query": "鲸鱼", "peak": .8, "documents": rows}, {}),
+                             {"matches": [{"index": 0, "score": 1 / 61, "text": None}]})
+            self.assertEqual(jd.retrieve({"query": "鲸鱼", "peak": .7, "documents": rows}, {}), {"matches": []})

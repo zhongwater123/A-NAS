@@ -55,8 +55,8 @@ plans=/var/lib/a-nas-host/assistant/plans
 check "without VNAS a planning request reaches VideoCut, and leaves no planning grant" \
   test "$(replan /tmp/alice.jar "$alice_csrf")" = 404 -a ! -e "$plans/alice"
 
-# The scripted model stands where the gateway would reach DeepSeek. Planning VideoCut's
-# job below, its first call takes longer than two minutes.
+# The scripted model stands where the gateway would reach DeepSeek. Picking the Venus film
+# below, the conversation's first call takes longer than two minutes.
 systemd-run --unit fake-model --quiet --setenv=FAKE_MODEL_PLAN_SLEEP=130 \
   python3 /spike/fake_model.py tcp:127.0.0.1:18090 /var/log/fake-model.jsonl || true
 install -d /etc/systemd/system/anas-assistant-gateway.service.d
@@ -633,77 +633,125 @@ if "$real_runtime"; then
   echo "INFO assistant run now: $(journalctl -u anas-assistant-cron@alice.service -o cat --no-pager | grep 'queued to run now' | tail -n 1 || true)"
   check "she deletes the task" \
     test "$(status_of -b /tmp/alice.jar -H "X-CSRF-Token: $alice_csrf" -X DELETE "$api/api/v1/assistant/tasks/$task_id")" = 204
-  # --- VideoCut's planning (docs/architecture/videocut-planning-session.md): a job of
-  # hers comes to its planning step; root's planner claims a round for her and hands it to her
-  # planning instance as a conversation; the scripted model plays VNAS and plans both 方案 with
-  # the four videocut tools, one of its calls taking longer than two minutes; the job goes on
-  # with what it handed in, the conversation stays in her VNAS history, and Hermes's background
-  # review writes what it learned as a skill.
+  # --- A Venus film from her videos to its timeline (docs/specs/venus-pick-by-pictures.md,
+  # docs/architecture/videocut-planning-session.md): the photo library analyses two videos of
+  # hers, VideoCut takes their key frames, and root's planner has the model score the pictures
+  # and group the repeated ones, then hands the film to her planning instance as a conversation
+  # with the sheets attached; the scripted model plays both. Its first film is refused and
+  # corrected, one of its calls takes longer than two minutes, the job goes on to the timeline
+  # with what the tool took, the conversation stays in her VNAS history, Hermes's background
+  # review writes what it learned as a skill, and the pictures go once the instance stops.
   #
-  # What comes before planning needs models this test does not install: the photo library's
-  # analysis of her video and allin1's analysis of her song. With the VideoCut service stopped,
-  # the test gives the job what those steps would have kept, a catalog of four cards, and her
-  # song an analysis (montage-plan-seed.py); from there the job works out its keys and asks for
-  # its briefs itself, whose data and schema the compute Worker's stand-in writes
-  # (scripts/system-test.sh). Nothing in the product is opened for the test. The real compute
-  # Worker would take the four cards for real ones, so with the real content this is left out.
+  # Only the models are stand-ins: the AI Worker's fake providers, and the compute Worker's
+  # fixture (scripts/system-test.sh), which cuts a card every eight seconds. The songs are tones
+  # with a structure written here, put together and installed as
+  # docs/runbooks/install-videocut-catalog.md says. The real models would find nothing to
+  # describe in test pictures, so with the real content this is left out.
   for _ in $(seq 1 60); do round_over && break; sleep 2; done
-  # Venus's generating is not served yet (#694): no job can be started to plan, so the
-  # steps below, which start one through the first version's routes, wait for it.
-  videocut_generates=no
   if [[ "${ANAS_SYSTEM_TEST_AI:-}" == real ]]; then
-    echo "INFO VideoCut planning: left out with the real compute Worker, which the seeded cards are not for"
-  elif [[ $videocut_generates != yes ]]; then
-    echo "INFO VideoCut planning: left out until Venus generates films (#694)"
+    echo "INFO Venus film: left out with the real models, which test pictures are not for"
   else
-    videocut_job() { curl -fsS -b /tmp/alice.jar "$api/api/v1/videocut/jobs/$plan_job" || true; }
-    plan_project=$(curl -fsS -b /tmp/alice.jar -H "X-CSRF-Token: $alice_csrf" -H 'Content-Type: application/json' \
-      -d "{\"requestKey\":\"system-test-plan\",\"assetIds\":[\"$clip\"]}" "$api/api/v1/videocut/projects" | jq -r .id || true)
-    check "she makes a VideoCut project of her video and her song" \
-      test "$(status_of -X PUT -b /tmp/alice.jar -H "X-CSRF-Token: $alice_csrf" -H 'Content-Type: application/json' \
-        -d "{\"trackId\":\"$alice_track\"}" "$api/api/v1/videocut/projects/$plan_project/song")" = 200
-    plan_name=$(curl -fsS -b /tmp/alice.jar "$api/api/v1/videocut/projects/$plan_project" | jq -r .name || true)
-    plan_job=$(curl -fsS -b /tmp/alice.jar -H "X-CSRF-Token: $alice_csrf" -H 'Content-Type: application/json' \
-      -d '{"requestKey":"system-test-plan"}' "$api/api/v1/videocut/projects/$plan_project/generate" | jq -r .id || true)
-    check "she starts it, which registers her planning grant on the way" \
-      bash -c "[[ -n '$plan_job' && '$plan_job' != null ]] && jq -e '(.issuedAt | fromdateiso8601) > (now - 120)' '$plans/alice' >/dev/null"
-    systemctl stop anas-videocut-assistant.socket anas-videocut.service || true
-    seeded=$(setpriv --reuid=a-nas-videocut --regid=a-nas-videocut --clear-groups \
-      python3 /spike/montage-plan-seed.py "$data/videocut/videocut.db" "$plan_job" "$clip" 2>&1 || true)
-    systemctl start anas-videocut.service anas-videocut-assistant.socket || true
-    check "the test gives her job a catalog and her song an analysis" grep -q '^seeded ' <<<"$seeded"
-    echo "INFO VideoCut planning: $seeded"
-    waits_for_vnas() { [[ "$(videocut_job | jq -r '.state + " " + (.waitReason // "")')" == "waiting vnas" ]]; }
-    for _ in $(seq 1 60); do waits_for_vnas && break; sleep 2; done
-    check "her job comes to planning by itself and waits for VNAS" waits_for_vnas
-    echo "INFO VideoCut planning: the job before its round: $(videocut_job | jq -c '{state, step, waitReason, error}' || true)"
-    # This test expects one round for its new job. Keep that round's
-    # terminal result even if the planner claims an automatic retry.
+    songs=$(mktemp -d)
+    python3 - "$songs" <<'PY'
+import json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+listed = []
+# 120 beats a minute: two bars of intro, a verse and a chorus of eight each.
+structure = {"model": "system-test", "bpm": 120.0, "beats": [i / 2 for i in range(72)], "downbeats": [2.0 * i for i in range(18)],
+             "segments": [{"start": 0.0, "end": 4.0, "label": "intro"}, {"start": 4.0, "end": 20.0, "label": "verse"},
+                          {"start": 20.0, "end": 36.0, "label": "chorus"}]}
+for tempo, mood in (("fast", "欢快"), ("medium", "轻松"), ("slow", "静谧")):
+    (root / tempo).mkdir()
+    (root / tempo / f"structure-{tempo}.json").write_text(json.dumps(structure), encoding="utf-8")
+    listed.append({"dir": tempo, "id": f"tone-{tempo}", "title": f"测试音·{tempo}", "mood": mood, "tempo": tempo, "pinned": True})
+(root / "list.json").write_text(json.dumps({"default": "tone-fast", "songs": listed}, ensure_ascii=False), encoding="utf-8")
+PY
+    pitch=330
+    for tempo in fast medium slow; do
+      ffmpeg -hide_banner -loglevel error -y -f lavfi -i "sine=frequency=$pitch:duration=36" -ar 44100 "$songs/$tempo/$tempo.wav" || true
+      pitch=$((pitch + 110))
+    done
+    check "the script puts a song catalog together" quiet python3 /src/scripts/videocut-catalog.py "$songs" "$songs/list.json" "$songs/out"
+    install -d -o a-nas-videocut -g a-nas-videocut -m 0700 "$data/videocut/catalog"
+    install -o a-nas-videocut -g a-nas-videocut -m 0600 "$songs"/out/* "$data/videocut/catalog/" || true
+    rm -r "$songs"
+    systemctl restart anas-videocut.service
+    catalog_served() { curl -fsS -b /tmp/alice.jar "$api/api/v1/videocut/catalog" | jq -e '.defaults.song == "tone-fast"' >/dev/null 2>&1; }
+    for _ in $(seq 1 30); do catalog_served && break; sleep 1; done
+    check "VideoCut serves the installed catalog" catalog_served
+
+    film_files='[]'
+    declare -A film_assets=()
+    for source in testsrc testsrc2; do
+      ffmpeg -hide_banner -loglevel error -y -f lavfi -i "$source=size=640x360:rate=25:duration=24" -c:v libx264 -preset veryfast \
+        -pix_fmt yuv420p -metadata creation_time="2026-11-20T0$((8 + ${#film_assets[@]})):00:00Z" "/tmp/$source.mp4" || true
+      film_assets[$source]=$(curl -fsS -b /tmp/alice.jar -H "X-CSRF-Token: $alice_csrf" -F file=@"/tmp/$source.mp4" \
+        "$api/api/v1/photos/libraries/$alice_library/uploads" | jq -r .id || true)
+      film_files=$(jq -c --arg name "$source.mp4" --argjson size "$(stat -c %s "/tmp/$source.mp4")" \
+        '. + [{name: $name, size: $size, modifiedAt: "2026-11-20T08:00:00Z", read: true, duration: 24, width: 640, height: 360}]' <<<"$film_files")
+    done
+    film_post() { # PATH BODY: the answer
+      curl -fsS -b /tmp/alice.jar -H "X-CSRF-Token: $alice_csrf" -H 'Content-Type: application/json' -d "$2" \
+        "$api/api/v1/videocut/projects$1" || true
+    }
+    film_get() { curl -fsS -b /tmp/alice.jar "$api/api/v1/videocut/projects/$film_project$1" || true; }
+    film=$(film_post "" "{\"requestKey\":\"system-test-film\",\"files\":$film_files}")
+    film_project=$(jq -r .id <<<"$film" || true)
+    film_name=$(jq -r .name <<<"$film" || true)
+    check "her new Venus project takes the catalog's song and the short length its two videos fill" \
+      jq -e '.state == "pending" and .settings.song.id == "tone-fast" and .settings.length == "short" and .settings.lengthMode == "auto"
+        and (.settings.lengths | length) >= 2' <<<"$film"
+    film_from=$(date +%s)
+    check "she asks for the film" test \
+      "$(film_post "/$film_project/generate" '{"requestKey":"system-test-film-generate"}' | jq -r .state)" = uploading
+    # shellcheck disable=SC2016 # $from is jq's.
+    check "which registers her planning grant on the way" \
+      jq -e --argjson from "$film_from" '(.issuedAt | fromdateiso8601) >= $from - 2' "$plans/alice"
+    for source in testsrc testsrc2; do
+      film_post "/$film_project/assets" "$(jq -nc --arg asset "${film_assets[$source]}" --arg key "system-test-$source" \
+        --arg file "$(jq -r --arg name "$source.mp4" '.files[] | select(.name == $name) | .id' <<<"$film")" \
+        '{requestKey: $key, assetId: $asset, fileId: $file}')" >/dev/null
+    done
+    check "with both videos given, her film is being made" jq -e '.state | IN("queued", "generating")' <<<"$(film_get "")"
+
+    # A picture of her own beside those the planner attaches.
+    pictures="$data/assistant/alice/hermes/images"
+    runuser -u alice -- bash -c "mkdir -p '$pictures' && printf own > '$pictures/upload_own_1.jpg'" || true
+    pictures_before=$(find "$pictures" -type f -printf '%f\n' 2>/dev/null | sort || true)
+    # This test expects one round for the film. Keep that round's terminal result even if the
+    # planner claims an automatic retry.
     read_plan_round() {
       local state
-      # shellcheck disable=SC2016 # The field references are awk's.
-      state=$(journalctl -u anas-videocut-planner.service -o cat --no-pager |
-        awk -v job="$plan_job" '
+      state=$(journalctl -u anas-videocut-planner.service -o cat --no-pager --since "@$film_from" |
+        awk '
           $1 == "alice:" && $2 == "round" {
-            if (round == "" && $4 == "of" && $5 == "job" && $6 == job && $7 == "claimed") round = $3
+            if (round == "" && $4 == "of" && $5 == "job" && $7 == "claimed") { round = $3; job = $6 }
             if ($3 != round || (result != "" && result != "running")) next
             if ($4 == "handed" && $8 == "conversation") { session = $9; result = "running" }
             if ($4 == "ended:" && NF >= 5) result = $5
             if ($4 == "not" && $5 == "started") result = "abandoned"
             if ($4 == "was" && $5 == "not" && $6 == "recorded" && $8 == "started") result = "not-recorded"
           }
-          END { if (result != "") print round, result, session }') || true
-      read -r plan_round plan_result plan_session <<<"$state" || true
+          END { if (round != "") print round, job, (result == "" ? "claimed" : result), session }') || true
+      read -r plan_round plan_job plan_result plan_session <<<"$state" || true
     }
-    for _ in $(seq 1 30); do
+    plan_round="" plan_job="" plan_result="" plan_session=""
+    film_stopped() { [[ "$(film_get "" | jq -r .state)" =~ ^(failed|ready)$ ]]; }
+    # The analysis of both videos, the frames, the scores and the groups come first.
+    for _ in $(seq 1 180); do
       read_plan_round
-      [[ -n $plan_result ]] && break
+      [[ -n $plan_result && $plan_result != claimed ]] && break
+      film_stopped && break
       sleep 2
     done
-    check "root's planner hands this job's round to her planning instance" test -n "$plan_session"
+    echo "INFO Venus film: before the conversation: $(film_get "" | jq -c '{state, progress, failure}' || true)"
+    check "root's planner hands her film to her planning instance" test -n "$plan_session"
     if [[ -n $plan_session ]]; then
       check "her planning instance runs apart from her ordinary one" \
         test "$(systemctl show -p ActiveEnterTimestampMonotonic --value anas-assistant-plan@alice.service)" != 0
+      check "the page says the film is being planned" test "$(film_get "" | jq -r .progress.stage)" = planning
+      attached() { find "$pictures" -type f -printf '%f\n' 2>/dev/null | sort | comm -13 <(echo "$pictures_before") - | grep -cE '^upload_[A-Za-z0-9_]+\.jpe?g$' || true; }
+      check "Hermes keeps the three sheets attached to it as files of hers" test "$(attached)" = 3
     fi
     if [[ $plan_result == running ]]; then
       for _ in $(seq 1 240); do
@@ -713,47 +761,75 @@ if "$real_runtime"; then
       done
     fi
     plan_round_succeeded() { [[ $plan_result == complete && -n $plan_session ]]; }
-    check "the round ends with both 方案 handed in" plan_round_succeeded
-    if plan_round_succeeded; then
-      check "VideoCut took both steps of both 方案" test "$(journalctl -u anas-videocut.service -o cat --no-pager |
-        grep 'planning step taken' | grep -cF "$plan_job")" = 4
-      past_planning() {
-        videocut_job | jq -e '([.steps[] | select(.name == "pick" or .name == "shots") | .state] == ["done", "done"])
-          and (.step | IN("pick", "shots") | not)' >/dev/null
-      }
-      for _ in $(seq 1 60); do past_planning && break; sleep 2; done
-      check "her job goes past planning with what VNAS handed in" past_planning
-      echo "INFO VideoCut planning: the job after its round: $(videocut_job | jq -c '{state, step, waitReason, error}' || true)"
-      plan_requests=$(jq -sc '[.[] | select(.plan and (.review | not) and (.tools | length) > 0)]' /var/log/fake-model.jsonl || true)
-      plan_tools=$(jq -c '[.[].tools[]] | unique' <<<"$plan_requests" || true)
-      check "the model was offered the videocut, memory and skill tools alone" test "$plan_tools" = \
-        '["mcp__videocut__videocut_submit_outline","mcp__videocut__videocut_submit_shots","memory","skill_manage","skill_view","skills_list"]'
-      echo "INFO VideoCut planning: tools offered: $plan_tools"
-      # What the scripted VNAS did, step by step, and what each step answered to.
-      jq -c '.[] | {decision: (.decision | {tool, text: ((.text // "") | .[0:160]), args: ((.args // "") | .[0:160])}),
-        after: [(.tail // [])[] | {role, calls, text: (.text | .[0:200])}]}' <<<"$plan_requests" 2>/dev/null |
-        sed 's/^/INFO VideoCut planning step: /' || true
-      check "a model call of more than two minutes in the round was waited out" \
-        jq -e 'any(.[]; (.decision.sleep // 0) >= 120)' <<<"$plan_requests"
-      # shellcheck disable=SC2016 # $id, $round and $title are jq's.
-      check "her VNAS history stores the completed round's conversation with its exact title" jq -e \
-        --arg id "$plan_session" --arg round "${plan_round#round:}" --arg title "剪辑规划 · $plan_name · ${plan_round#round:}" \
-        '($id != "" and $round != "") and any(.sessions[]; .id == $id and .title == $title)' \
-        <<<"$(curl -fsS -b /tmp/alice.jar "$api/api/v1/assistant/sessions" || true)"
-      check "Hermes's background review of the planning ran" \
-        jq -es 'any(.[]; .plan and .review and .decision.tool == "skill_manage")' /var/log/fake-model.jsonl
-      check "and wrote what it learned as a skill of hers" \
-        test -n "$(find "$data/assistant/alice/hermes/skills" -path '*/videocut-planning-notes/SKILL.md' 2>/dev/null)"
-      check "the planner counted the round on her grant" \
-        jq -e '[.counts | to_entries[] | select(.key | startswith("alice|")) | .value] == [1]' /var/lib/anas-videocut-planner/state.json
-      check "no marker is left for her" test ! -e /run/a-nas-videocut/plans/alice
-      for _ in $(seq 1 90); do systemctl is-active --quiet anas-assistant-plan@alice.service || break; sleep 2; done
-      check "her planning instance stops once the planner has left it" \
-        test "$(systemctl is-active anas-assistant-plan@alice.service || true)" != active
-    else
-      echo "INFO VideoCut planning: round ${plan_round:-not claimed} returned ${plan_result:-no result}"
-    fi
-    echo "INFO VideoCut planning: $(journalctl -u anas-videocut-planner.service -o cat --no-pager | tail -n 6 | tr '\n' ';' || true)"
+    check "the round ends with the film handed in" plan_round_succeeded
+    for _ in $(seq 1 60); do film_stopped && break; sleep 2; done
+    film=$(film_get "")
+    echo "INFO Venus film: after the round: $(jq -c '{state, progress, failure}' <<<"$film" || true)"
+    check "her film is ready" test "$(jq -r .state <<<"$film")" = ready
+    timeline=$(film_get /timeline)
+    # shellcheck disable=SC2016 # $first and $second are jq's.
+    check "its timeline has a shot a bar for the verse, each another picture of her two videos" jq -e \
+      --arg first "${film_assets[testsrc]}" --arg second "${film_assets[testsrc2]}" \
+      '(.shots | length) == 8 and ([.shots[].beat] | unique | length) == 8 and .duration == 16
+        and all(.shots[]; .assetId == $first or .assetId == $second)' <<<"$timeline"
+    check "its song is cut to the film's length" jq -e '.to - .from == 16' <<<"$(film_get /song)"
+    # The requests of the round as the scripted model had them.
+    film_requests=$(jq -sc '[.[] | select(.step != "" and (.review | not) and (.step != "film" or (.tools | length) > 0))]' /var/log/fake-model.jsonl || true)
+    # shellcheck disable=SC2016 # $score and $dedup are jq's.
+    check "the model scored every picture once and compared those good enough" jq -e \
+      '[.[] | select(.step == "score")] as $score | [.[] | select(.step == "dedup")] as $dedup
+        | ($score | length) == 1 and ($score[0].pictures | length) == 24 and $score[0].image_parts == 3 and $score[0].tools == []
+        and ($dedup | length) == 1 and $dedup[0].pictures == $score[0].pictures[1:]' <<<"$film_requests"
+    # shellcheck disable=SC2016 # $all is jq's.
+    check "her VNAS was shown the pictures left alone, with their sheets" jq -e \
+      '([.[] | select(.step == "score")][0].pictures) as $all | [.[] | select(.step == "film")]
+        | length > 0 and all(.[]; .pictures == $all[1:2] + $all[3:] and .image_parts == 3)' <<<"$film_requests"
+    # The film page's tools are the same server's (#887 12e).
+    film_tools=$(jq -c '[.[] | select(.step == "film") | .tools[]] | unique' <<<"$film_requests" || true)
+    echo "INFO Venus film: tools offered: $film_tools"
+    check "and was offered the videocut, memory and skill tools alone" jq -e \
+      'index("mcp__videocut__videocut_submit_film") != null
+        and all(.[]; startswith("mcp__videocut__") or IN("memory", "skill_manage", "skill_view", "skills_list"))' <<<"$film_tools"
+    # What the scripted VNAS did, step by step, and what each step answered to.
+    jq -c '.[] | {step, decision: (.decision | {tool, text: ((.text // "") | .[0:160]), args: ((.args // "") | .[0:160])}),
+      after: [(.tail // [])[] | {role, calls, text: (.text | .[0:200])}]}' <<<"$film_requests" 2>/dev/null |
+      sed 's/^/INFO Venus film step: /' || true
+    check "a film a picture short is refused, and the next is taken" test \
+      "$(jq '[.[] | select(.step == "film" and (.decision.tool // "" | endswith("videocut_submit_film")))] | length' <<<"$film_requests" || true
+      ):$(journalctl -u anas-videocut.service -o cat --no-pager --since "@$film_from" | grep -cF "a Venus film's pictures taken" || true)" = 2:1
+    check "a model call of more than two minutes in the round was waited out" \
+      jq -e 'any(.[]; (.decision.sleep // 0) >= 120)' <<<"$film_requests"
+    # shellcheck disable=SC2016 # $id, $round and $title are jq's.
+    check "her VNAS history stores the completed round's conversation with its exact title" jq -e \
+      --arg id "$plan_session" --arg round "${plan_round#round:}" --arg title "剪辑规划 · $film_name · ${plan_round#round:}" \
+      '($id != "" and $round != "") and any(.sessions[]; .id == $id and .title == $title)' \
+      <<<"$(curl -fsS -b /tmp/alice.jar "$api/api/v1/assistant/sessions" || true)"
+    film_steps() {
+      python3 - "$data/videocut/videocut.db" "$plan_job" <<'PY'
+import sqlite3
+import sys
+db = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
+print(" ".join(f"{name}:{state}" for name, state in db.execute("SELECT name, state FROM steps WHERE job_id = ? ORDER BY started_at", (sys.argv[2],))))
+PY
+    }
+    check "the job went through its six steps" test "$(film_steps)" = \
+      "analysis:done catalog:done venus-song:done venus-pictures:done pick:done arrange:done"
+    check "and left no frames behind" test -n "$plan_job" -a ! -e "$data/videocut/tmp/$plan_job"
+    reviewed() { jq -es 'any(.[]; .plan and .review and .decision.tool == "skill_manage")' /var/log/fake-model.jsonl >/dev/null; }
+    for _ in $(seq 1 60); do reviewed && break; sleep 2; done
+    check "Hermes's background review of the planning ran" reviewed
+    check "the planner counted the round on her grant" \
+      jq -e '[.counts | to_entries[] | select(.key | startswith("alice|")) | .value] == [1]' /var/lib/anas-videocut-planner/state.json
+    check "no marker is left for her" test ! -e /run/a-nas-videocut/plans/alice
+    for _ in $(seq 1 150); do [[ "$(systemctl is-active anas-assistant-plan@alice.service)" =~ ^(inactive|failed)$ ]] && break; sleep 2; done
+    check "her planning instance stops once the planner has left it" \
+      test "$(systemctl is-active anas-assistant-plan@alice.service || true)" = inactive
+    check "and the review wrote what it learned as a skill of hers" \
+      test -n "$(find "$data/assistant/alice/hermes/skills" -path '*/videocut-planning-notes/SKILL.md' 2>/dev/null)"
+    check "the round's pictures went with it, and hers stays" \
+      test "$(find "$pictures" -type f -printf '%f\n' 2>/dev/null | sort || true)" = "$pictures_before" -a -s "$pictures/upload_own_1.jpg"
+    echo "INFO Venus film: $(journalctl -u anas-assistant-plan@alice.service -o cat --no-pager | grep 'of plannings' | tail -n 1 || true)"
+    echo "INFO Venus film: $(journalctl -u anas-videocut-planner.service -o cat --no-pager --since "@$film_from" | tail -n 8 | tr '\n' ';' || true)"
   fi
   # --- The film page's assistant (#887 12e, docs/architecture/venus-assistant.md 决策 2): alice
   # says 撤销 on the sample's film page; the Product Service registers the round with VideoCut and

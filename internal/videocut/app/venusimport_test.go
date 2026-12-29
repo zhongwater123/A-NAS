@@ -140,7 +140,8 @@ func TestAnImportedSongIsReadyOnceAllin1FoundItsVerseAndChorus(t *testing.T) {
 	// allin1 found a verse to 40 s and a chorus to 80 s; no compute Worker
 	// is needed for Venus.
 	project = e.project("user:alice", project.ID)
-	if project.Settings.Song.Status != "ready" || project.Settings.FilmDuration == nil || *project.Settings.FilmDuration != 80 {
+	if project.Settings.Song.Status != "ready" || project.Settings.FilmDuration == nil || *project.Settings.FilmDuration != 30 ||
+		len(project.Settings.Lengths) != 3 || project.Settings.Lengths[2].Seconds != 80 {
 		t.Fatalf("analysed = %+v, length %v", project.Settings.Song, project.Settings.FilmDuration)
 	}
 	// 试听 plays its highlight as a song of the catalog's: the beat at its

@@ -10,10 +10,12 @@ from pathlib import Path
 MEAN = (0.7016488435700183, 0.4691185243721083, 0.812671134859435)
 STD = (0.04708461107414872, 0.13792787858023453, 0.9302456935720301)
 CUT = -0.12081946731080653
+# The least best picture score a query passes with when no word is shared.
+PEAK = .71
 
 
 def passes(peak, dense, keyword):
-    if not keyword and (peak < .71 or dense < MEAN[1]):
+    if not keyword and (peak < PEAK or dense < MEAN[1]):
         return False
     features = peak, dense, math.log1p(keyword)
     return sum((x - m) / s for x, m, s in zip(features, MEAN, STD, strict=True)) / 3 >= CUT
@@ -156,10 +158,24 @@ def index(documents, encode, cut):
     return Index(documents, encode, cut)
 
 
+def by_picture(peak, rows):
+    """Matches among the documents no one has described yet, which have no words to go by: under the gate's own bound
+    for a query that shares no word, by their picture score. Go keeps those whose score is enough alone."""
+    if peak < PEAK:
+        return []
+    seen = sorted((i for i, r in enumerate(rows) if r.get("undescribed") and r.get("visual") is not None),
+                  key=lambda i: -rows[i]["visual"])
+    return [{**match, "text": None} for match in fuse(seen)]
+
+
 def retrieve(request, _arrays):
-    rows = request["documents"]
-    if not rows:
-        return {"matches": []}
-    documents = tuple((r["scene"], r["summary"], r["what"]) for r in rows)
-    visual = [r.get("visual") for r in rows]
-    return {"matches": index(documents, *providers()).search(request["query"], request["peak"], visual)}
+    rows, peak = request["documents"], request["peak"]
+    matches = by_picture(peak, rows)
+    # Those described are searched among themselves: how they pass and rank is fitted, and others do not move it.
+    described = [i for i, r in enumerate(rows) if not r.get("undescribed")]
+    if described:
+        documents = tuple((rows[i]["scene"], rows[i]["summary"], rows[i]["what"]) for i in described)
+        found = index(documents, *providers()).search(request["query"], peak, [rows[i].get("visual") for i in described])
+        matches = [{**match, "index": described[match["index"]]} for match in found] + matches
+        matches.sort(key=lambda match: -match["score"])  # stable: a tie stays the described one's
+    return {"matches": matches}
