@@ -34,6 +34,8 @@ export function usePaneWidths(managerRef: RefObject<HTMLDivElement | null>, wind
     if (event.button !== 0 || endDrag.current) return;
     event.preventDefault();
     event.currentTarget.focus();
+    // Over the PDF in the details pane the moves and the release would go to its frame.
+    event.currentTarget.setPointerCapture(event.pointerId);
     const { clientX: startX, pointerId } = event;
     const startWidth = paneWidths[side];
     const move = (moveEvent: PointerEvent) => {

@@ -53,6 +53,14 @@ describe("file pane drag", () => {
     expect([unrelatedWidth, width()]).toEqual(["205px", "225px"]);
   });
 
+  // jsdom does not redirect a captured pointer, so this can only see that it is captured.
+  it("captures the pointer, whose release the PDF in the details pane would take", () => {
+    const { left } = setup();
+    const capture = vi.spyOn(left, "setPointerCapture");
+    pointer(left, "pointerdown", 1, 100);
+    expect(capture).toHaveBeenCalledWith(1);
+  });
+
   it("does not resize again after cancellation", () => {
     const { left, width } = setup();
     pointer(left, "pointerdown", 1, 100);
