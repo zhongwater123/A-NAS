@@ -16,10 +16,17 @@ as JSON:
 and each song's file as <id><extension>; VideoCut checks the rest when it
 opens the catalog (internal/videocut/domain/venuscatalog.go).
 
+Each song also gets "energy", how loud it is every tenth of a second, 0 to 1:
+the waveform of the film page. --energy measures the songs of a catalog built
+before it had them, and writes its catalog.json again. A VideoCut older than
+"energy" refuses the catalog: update VideoCut first.
+
 Usage: scripts/videocut-catalog.py SONGS LIST OUT
+       scripts/videocut-catalog.py --energy CATALOG
 """
 
 import json
+import math
 import shutil
 import subprocess
 import sys
@@ -27,6 +34,9 @@ from pathlib import Path
 
 AUDIO = {".mp3", ".m4a", ".wav", ".flac"}
 KEYS = {"dir", "id", "title", "mood", "tempo", "pinned", "highlightStart"}
+# A window of a tenth of a second.
+ENERGY = "aformat=sample_rates=8000:channel_layouts=mono,asetnsamples=n=800,astats=metadata=1:reset=1,"
+ENERGY += "ametadata=print:key=lavfi.astats.Overall.RMS_level:file=-"
 
 
 def duration(path: Path) -> float:
@@ -34,6 +44,24 @@ def duration(path: Path) -> float:
         ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", str(path)]
     )
     return round(float(out), 3)
+
+
+def energy(path: Path) -> list[float]:
+    """The song's RMS level every tenth of a second over its whole length, 1 the loudest."""
+    out = subprocess.check_output(
+        ["ffmpeg", "-v", "error", "-nostdin", "-i", str(path), "-map", "0:a:0", "-af", ENERGY, "-f", "null", "-"], text=True
+    )
+    # Digital silence is -inf dB, which 10 ** makes 0.
+    levels = [10 ** (float(line.partition("=")[2]) / 20) for line in out.splitlines() if "RMS_level=" in line]
+    loudest = max(levels, default=0)
+    if not math.isfinite(loudest) or loudest <= 0:
+        sys.exit(f"{path}: has no sound to measure")
+    return [round(level / loudest, 3) for level in levels]
+
+
+def write(out: Path, catalog: dict) -> None:
+    (out / "catalog.json").write_text(json.dumps(catalog, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    print(f"{out / 'catalog.json'}: {len(catalog['songs'])} songs")
 
 
 def song(songs: Path, out: Path, entry: dict) -> dict:
@@ -57,6 +85,7 @@ def song(songs: Path, out: Path, entry: dict) -> dict:
         "mood": entry["mood"],
         "pinned": bool(entry.get("pinned", False)),
         "structure": structure,
+        "energy": energy(audio[0]),
     }
     if entry.get("tempo"):
         built["tempo"] = entry["tempo"]
@@ -66,15 +95,21 @@ def song(songs: Path, out: Path, entry: dict) -> dict:
 
 
 def main() -> None:
+    if len(sys.argv) == 3 and sys.argv[1] == "--energy":
+        out = Path(sys.argv[2])
+        catalog = json.loads((out / "catalog.json").read_text(encoding="utf-8"))
+        for entry in catalog["songs"]:
+            entry["energy"] = energy(out / entry["file"])
+        write(out, catalog)
+        return
     if len(sys.argv) != 4:
-        sys.exit(__doc__.strip().splitlines()[-1])
+        sys.exit(__doc__[__doc__.index("Usage:") :].strip())
     songs, listed, out = Path(sys.argv[1]), json.loads(Path(sys.argv[2]).read_text(encoding="utf-8")), Path(sys.argv[3])
     out.mkdir(parents=True, exist_ok=True)
     catalog = {"songs": [song(songs, out, entry) for entry in listed["songs"]]}
     if listed.get("default"):
         catalog["default"] = listed["default"]
-    (out / "catalog.json").write_text(json.dumps(catalog, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
-    print(f"{out / 'catalog.json'}: {len(catalog['songs'])} songs")
+    write(out, catalog)
 
 
 if __name__ == "__main__":

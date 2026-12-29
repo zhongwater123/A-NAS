@@ -311,23 +311,6 @@ func VenusStructureOf(song VenusSong, music VenusMusic) VenusSongStructure {
 	return VenusSongStructure{Song: song, From: music.Span.Start, To: music.Span.End, Parts: VenusPartsOf(music), Beats: music.Beats}
 }
 
-// SongStructure also draws the waveform of the recording the film plays.
-// Earlier timelines may still use only an excerpt of a built-in song.
-func (c *VenusSongs) SongStructure(song VenusSong, music VenusMusic) VenusSongStructure {
-	answer := VenusStructureOf(song, music)
-	track, ok := c.Song(song.ID)
-	if !ok || song.Source != VenusSongBuiltin || len(track.energy) == 0 ||
-		!(answer.From >= 0 && answer.From < answer.To && answer.To <= track.Duration) {
-		return answer
-	}
-	count := len(track.energy)
-	first := int(math.Floor(answer.From / track.Duration * float64(count)))
-	end := int(math.Ceil(answer.To / track.Duration * float64(count)))
-	answer.Energy = slices.Clone(track.energy[first:end])
-	answer.EnergyStep = track.Duration / float64(count)
-	return answer
-}
-
 // VenusPlanMusic is music as the planning reads it (决策 2): the first
 // release's shape (ai/anas_videocut/algo/music.py from_structure), each
 // part's start, end, level and slots in seconds into the film, with the

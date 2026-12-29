@@ -3,6 +3,7 @@ package domain
 import (
 	"errors"
 	"fmt"
+	"math"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -268,6 +269,24 @@ func (c *VenusSongs) Song(id string) (VenusBuiltinSong, bool) {
 		return VenusBuiltinSong{}, false
 	}
 	return c.songs[i], true
+}
+
+// SongStructure is VenusStructureOf with the waveform of the part of the
+// recording the film plays: Energy covers From to To. An imported song and a
+// catalog built without energy have none.
+func (c *VenusSongs) SongStructure(song VenusSong, music VenusMusic) VenusSongStructure {
+	answer := VenusStructureOf(song, music)
+	track, ok := c.Song(song.ID)
+	if !ok || song.Source != VenusSongBuiltin || len(track.energy) == 0 ||
+		!(answer.From >= 0 && answer.From < answer.To && answer.To <= track.Duration) {
+		return answer
+	}
+	count := len(track.energy)
+	first := int(math.Floor(answer.From / track.Duration * float64(count)))
+	end := int(math.Ceil(answer.To / track.Duration * float64(count)))
+	answer.Energy = slices.Clone(track.energy[first:end])
+	answer.EnergyStep = track.Duration / float64(count)
+	return answer
 }
 
 // Initial is the song a new project starts with.
