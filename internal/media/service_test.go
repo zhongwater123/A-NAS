@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -348,22 +349,22 @@ func TestWebChangesRescanTheLibrariesOfTheirSpace(t *testing.T) {
 		env.write(t, env.alices, "我的视频/旅行.mp4", "video")
 		env.library(t, env.admin, env.shared, LibraryMovies, "电影")
 		env.library(t, env.alice, env.alices, LibraryOther, "我的视频")
-		scans := 0
-		env.media.files = hooked{Files: env.files, tree: func(string) error { scans++; return nil }}
+		var scans atomic.Int32
+		env.media.files = hooked{Files: env.files, tree: func(string) error { scans.Add(1); return nil }}
 		env.write(t, env.shared, "电影/Up (2009).mkv", "video")
 		env.write(t, env.alices, "我的视频/生日.mp4", "video")
 		for range 3 {
 			env.media.SpaceChanged(env.ctx, env.alice, env.shared.ID)
 			time.Sleep(900 * time.Millisecond)
 		}
-		if scans != 0 {
-			t.Errorf("%d scans during the burst", scans)
+		if n := scans.Load(); n != 0 {
+			t.Errorf("%d scans during the burst", n)
 		}
 		time.Sleep(time.Second)
 		synctest.Wait()
 		titles := env.titles(env.alice)
-		if scans != 1 || titles["Up"].ID == "" || titles["生日"].ID != "" {
-			t.Errorf("%d scans, then titles %v; want one of the shared library", scans, titles)
+		if n := scans.Load(); n != 1 || titles["Up"].ID == "" || titles["生日"].ID != "" {
+			t.Errorf("%d scans, then titles %v; want one of the shared library", n, titles)
 		}
 	})
 }

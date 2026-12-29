@@ -133,14 +133,6 @@ func TestRenamingAShowRenamesItsFolderAndEpisodesAndKeepsItsID(t *testing.T) {
 		_, err := rename(tc.id, tc.name)
 		wantErr(t, tc.name, err, tc.want)
 	}
-	// A title another show has is a conflict before any file is looked at:
-	// right after a rename the episodes name files the scan has not caught
-	// up with, which reported a missing file (CI, 2026-10-14).
-	env.media.files = nil
-	_, err := env.media.RenameShow(env.ctx, env.bob, blossoms, "漫长 的季节")
-	env.media.files = env.files
-	wantErr(t, "a taken title", err, files.ErrConflict)
-	env.media.background.Wait()
 	env.wantShared(t, "after the refusals", "影视", before...)
 
 	got := must(rename(long, "The Long Season (2024)"))
@@ -161,4 +153,10 @@ func TestRenamingAShowRenamesItsFolderAndEpisodesAndKeepsItsID(t *testing.T) {
 	if env.titles(env.bob)["Blossoms"].ID != blossoms || !slices.Contains(env.sharedFiles("影视/剧集"), "Blossoms 第02集.mkv") {
 		t.Errorf("the show without a folder: files %q", env.sharedFiles("影视"))
 	}
+	// A title another show has is a conflict before any file is looked at:
+	// right after a rename the episodes name files the scan has not caught
+	// up with, which reported a missing file (CI, 2026-10-14).
+	change(env.media, "UPDATE videos SET entry_id = 'gone:' || id WHERE show_id = ?", blossoms)
+	_, err := rename(blossoms, "the long season")
+	wantErr(t, "a taken title", err, files.ErrConflict)
 }
