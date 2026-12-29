@@ -4,7 +4,7 @@
 
 ## 从空电脑开始
 
-装完能打开网页桌面、改网页和跑单个测试，不需要服务器账号。命令除第 1 步外都在 Ubuntu 终端里运行。
+装完能打开网页桌面、改网页、跑单个测试与文档检查，并推送分支开 PR，不需要服务器账号。命令除第 1 步外都在 Ubuntu 终端里运行。
 
 1. 以管理员身份打开 PowerShell，装 WSL2 与 Ubuntu，重启后按提示建一个 Linux 用户：
 
@@ -16,7 +16,7 @@
 
    ```bash
    sudo apt-get update
-   sudo apt-get install -y git build-essential curl ca-certificates xz-utils
+   sudo apt-get install -y git gh build-essential curl ca-certificates xz-utils
    ```
 
 3. 把仓库克隆到 WSL 自己的目录，不放在 `/mnt/c`、`/mnt/d` 下：Windows 盘上的 Vitest 会超时，Vite 也看不到文件修改。
@@ -30,10 +30,10 @@
 
    ```bash
    go=$(cat .go-version) node=$(cat .nvmrc)
-   mkdir -p ~/.local/opt
+   mkdir -p ~/.local/opt/bin
    curl -fsSL "https://go.dev/dl/go$go.linux-amd64.tar.gz" | tar -xz -C ~/.local/opt
    curl -fsSL "https://nodejs.org/dist/v$node/node-v$node-linux-x64.tar.xz" | tar -xJ -C ~/.local/opt
-   echo "export PATH=\"\$HOME/.local/opt/go/bin:\$HOME/.local/opt/node-v$node-linux-x64/bin:\$PATH\"" > ~/.anas-env
+   echo "export PATH=\"\$HOME/.local/opt/bin:\$HOME/.local/opt/go/bin:\$HOME/.local/opt/node-v$node-linux-x64/bin:\$PATH\"" > ~/.anas-env
    echo '. ~/.anas-env' >> ~/.bashrc
    . ~/.anas-env
    bash scripts/check-node-runtime.sh
@@ -47,8 +47,18 @@
    ```
 
 6. 改网页时让上一步的服务开着，另开一个终端运行 `cd ~/src/A-NAS/web && npm run dev`，打开它打印的地址，保存后页面自动更新。
+7. 装 `make docs-check` 要的 lychee：照[静态检查](../testing.md#静态检查)中的四行命令，放进第 4 步建好的 `~/.local/opt/bin`。
+8. 准备推送。把 GitHub 用户名告诉维护者，开通仓库的写权限后，分支直接推到本仓库，不用 fork；登录时选 HTTPS，并同意由 `gh` 提供 Git 凭据：
 
-编辑器经 WSL 扩展打开这个目录，或在资源管理器里打开 `\\wsl.localhost\Ubuntu\home\<用户>\src\A-NAS`。这样的检出直接运行 `make` 目标；[check-in-wsl](../../../.agents/skills/check-in-wsl/SKILL.md) 与 [fake-preview](../../../.agents/skills/fake-preview/SKILL.md) 是给放在 Windows 盘上的检出用的。
+   ```bash
+   gh auth login
+   git config --global user.name "<提交时显示的名字>"
+   git config --global user.email "<愿意公开的邮箱>"
+   ```
+
+   仓库是公开的，提交里的邮箱谁都看得到；不想公开就用 GitHub 设置里给的 `noreply` 地址。
+
+编辑器经 WSL 扩展打开这个目录，或在资源管理器里打开 `\\wsl.localhost\Ubuntu\home\<用户>\src\A-NAS`。这样的检出直接运行 `make` 目标；[check-in-wsl](../../../.agents/skills/check-in-wsl/SKILL.md) 与 [fake-preview](../../../.agents/skills/fake-preview/SKILL.md) 的脚本是给放在 Windows 盘上的检出用的，这里的 Fake 预览就是第 5 步。
 
 完整门禁另要一批工具：`bash scripts/check-dev-env.sh` 列出还缺什么，固定的版本与装法见[静态检查](../testing.md#静态检查)。没配齐也能开 PR，见[按改动选检查](../testing.md#按改动选检查)。
 
