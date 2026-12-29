@@ -1,5 +1,13 @@
+"""V1's composition check: the perceptual hash, the lines pick draws with it, and the command that hashes a set."""
+
+import contextlib
+import io
+import json
+import os
+import tempfile
 import unittest
 from datetime import datetime, timedelta
+from unittest import mock
 
 try:
     import numpy as np
@@ -7,112 +15,69 @@ try:
 except ImportError:  # make ai-test runs on the standard library; the evaluation needs these
     raise unittest.SkipTest("the evaluation needs NumPy and Pillow") from None
 
-from eval import memories_layout as layout, memories_select as select
+from eval import memories_data, memories_layout as layout, memories_select as select
 from eval.memories_types import Photo
 
 
 def scene(shift=0, flip=False, seed=0):
     """A 128 x 96 picture: a bright block on a gradient, moved `shift` pixels, or mirrored."""
-    rng = np.random.default_rng(seed)
     a = np.tile(np.linspace(40, 200, 128), (96, 1))
     a[20:60, 30 + shift:70 + shift] = 250
-    a += rng.normal(0, 3, a.shape)
-    if flip:
-        a = a[:, ::-1]
-    return Image.fromarray(np.clip(a, 0, 255).astype(np.uint8)).convert("RGB")
+    a += np.random.default_rng(seed).normal(0, 3, a.shape)
+    return Image.fromarray(np.clip(a[:, ::-1] if flip else a, 0, 255).astype(np.uint8)).convert("RGB")
 
 
 def distance(a, b):
     return (a ^ b).bit_count()
 
 
-class PhashTest(unittest.TestCase):
+class LayoutTest(unittest.TestCase):
     def test_same_composition_is_close_and_a_different_one_is_not(self):
         base = layout.phash(scene())
+        self.assertEqual(f"{base:016x}", "0fcf3030cf3032cf")  # PHASH_BITS was set on this definition
         self.assertLessEqual(distance(base, layout.phash(scene(shift=2, seed=1))), layout.PHASH_BITS)
         self.assertGreater(distance(base, layout.phash(scene(flip=True))), layout.PHASH_BITS)
-        self.assertLess(base, 1 << 63)
 
-    def test_dct_matrix_is_orthonormal(self):
-        m = layout.dct_matrix(8)
-        self.assertTrue(np.allclose(m @ m.T, np.eye(8)))
+    def test_pick_drops_a_composition_copy_and_a_burst_copy_the_cosine_line_lets_through(self):
+        # Photos 1 and 2 have a cosine of 0.94 to photo 0: under the 0.95 line, over BURST_COS. Photo 1 also has
+        # photo 0's composition and is 7 s later; photo 2 is 20 min later and laid out differently.
+        full, a = (1 << 63) - 1, int("10" * 31 + "1", 2)
+        photos = [Photo(f"u/{i}", "u", datetime(2024, 5, 1, 22) + timedelta(seconds=s),
+                        vector=np.array(v) / np.linalg.norm(v), phash=h)
+                  for i, (v, h, s) in enumerate((([1, 0, 0, 0], a, 0), ([0.94, 0.34, 0, 0], a, 7),
+                                                 ([0.94, 0, 0.34, 0], a ^ full, 1200),
+                                                 ([0, 0, 0, 1], full - (1 << 31), 3600)))]
 
+        def picks(**lines):
+            return select.pick(photos, [1.0, 0.9, 0.5, 0.4], count=4, max_cos=0.95, **lines)
 
-A = int("10" * 31 + "1", 2)  # 63 bits; the other hashes differ from it and each other in 31+ bits
-FULL = (1 << 63) - 1
-
-
-class CompositionLineTest(unittest.TestCase):
-    def test_pick_drops_a_composition_copy_the_cosine_line_lets_through(self):
-        when = datetime(2024, 5, 1, 10)
-        vectors = np.eye(4)
-        vectors[1] = [0.94, 0.34, 0, 0]  # cosine 0.94 to photo 0: under the 0.95 line
-        photos = [Photo(f"u/{i}", "u", when + timedelta(minutes=i), vector=v / np.linalg.norm(v), phash=h)
-                  for i, (v, h) in enumerate(zip(vectors, (A, A, A ^ FULL, FULL - (1 << 31)), strict=False))]
-        scores = [1.0, 0.9, 0.5, 0.4]
-        self.assertEqual(select.pick(photos, scores, count=4, max_cos=0.95), [0, 1, 2, 3])
-        self.assertEqual(select.pick(photos, scores, count=4, max_cos=0.95, phash_bits=layout.PHASH_BITS), [0, 2, 3])
-        # photos without a hash are never copies by it
-        for p in photos:
+        self.assertEqual(picks(), [0, 1, 2, 3])
+        self.assertEqual(picks(phash_bits=layout.PHASH_BITS), [0, 2, 3])
+        self.assertEqual(picks(burst=(select.BURST_SECONDS, select.BURST_COS)), [0, 2, 3])
+        for p in photos:  # photos without a hash are never copies by it
             p.phash = None
-        self.assertEqual(select.pick(photos, scores, count=4, max_cos=0.95, phash_bits=layout.PHASH_BITS),
-                         [0, 1, 2, 3])
+        self.assertEqual(picks(phash_bits=layout.PHASH_BITS), [0, 1, 2, 3])
 
-
-class BurstLineTest(unittest.TestCase):
-    def test_pick_drops_a_burst_copy_and_keeps_the_same_look_minutes_apart(self):
-        when = datetime(2024, 5, 1, 22)
-        vectors = np.eye(4)
-        vectors[1] = [0.94, 0.34, 0, 0]  # cosine 0.94 to photo 0: under 0.95, over BURST_COS
-        vectors[2] = [0.94, 0, 0.34, 0]  # as close to photo 0, but taken 20 min later
-        gaps = (0, 7, 1200, 3600)  # seconds after the first photo
-        photos = [Photo(f"u/{i}", "u", when + timedelta(seconds=s), vector=v / np.linalg.norm(v))
-                  for i, (v, s) in enumerate(zip(vectors, gaps, strict=True))]
-        scores = [1.0, 0.9, 0.5, 0.4]
-        burst = (select.BURST_SECONDS, select.BURST_COS)
-        self.assertEqual(select.pick(photos, scores, count=4, max_cos=0.95), [0, 1, 2, 3])
-        self.assertEqual(select.pick(photos, scores, count=4, max_cos=0.95, burst=burst), [0, 2, 3])
-
-
-class CommandTest(unittest.TestCase):
-    """The pHash command runs on this layer's own modules (the reader is memories_data.PhotoFiles)."""
-
-    def test_hashes_a_picture_and_skips_a_missing_and_an_unreadable_one(self):
-        import contextlib
-        import io
-        import json
-        import os
-        import tempfile
-        from unittest import mock
-
-        from eval import memories_data
-
-        base = tempfile.mkdtemp()
-        folder = os.path.join(base, "teamlib", "P1")
-        os.makedirs(folder)
-        picture = io.BytesIO()
-        scene().save(picture, format="JPEG", quality=95)
-        with open(os.path.join(folder, "a.jpg"), "wb") as file:
-            file.write(picture.getvalue())
-        with open(os.path.join(folder, "bad.jpg"), "wb") as file:
-            file.write(picture.getvalue()[:20])
-        keys = ["teamlib:P1/a.jpg", "teamlib:P1/bad.jpg", "teamlib:P1/gone.jpg"]
-        out = os.path.join(base, "phash.json")
-        with memories_data.PhotoFiles(base) as files, contextlib.redirect_stdout(io.StringIO()):
-            found = {}
-            self.assertEqual(layout.hash_keys(keys, files, found), (1, 1))
-        self.assertEqual(list(found), ["teamlib:P1/a.jpg"])
-        self.assertLessEqual(distance(int(found["teamlib:P1/a.jpg"], 16), layout.phash(scene())), 2)
-        # The command end to end: a signal table with these keys, the hashes written to --out.
-        table = os.path.join(base, "signals.csv")
-        with open(table, "w", encoding="utf-8") as file:
-            file.write("key,library\n" + "".join(f"{k},P1\n" for k in keys))
-        argv = ["memories_layout", "--signals", table, "--out", out]
-        with mock.patch("sys.argv", argv), mock.patch.object(layout.datasets, "ROOT", base), \
-                contextlib.redirect_stdout(io.StringIO()):
-            layout.main()
-        with open(out, encoding="utf-8") as file:
-            self.assertEqual(json.load(file), found)
+    def test_the_command_hashes_a_picture_and_skips_a_missing_and_an_unreadable_one(self):
+        with tempfile.TemporaryDirectory() as base, contextlib.redirect_stdout(io.StringIO()):
+            folder, table, out = (os.path.join(base, *parts)
+                                  for parts in (("teamlib", "P1"), ("signals.csv",), ("phash.json",)))
+            os.makedirs(folder)
+            scene().save(os.path.join(folder, "a.jpg"), quality=95)
+            with open(os.path.join(folder, "a.jpg"), "rb") as file, open(os.path.join(folder, "bad.jpg"), "wb") as cut:
+                cut.write(file.read(20))
+            keys = ["teamlib:P1/a.jpg", "teamlib:P1/bad.jpg", "teamlib:P1/gone.jpg"]
+            with open(table, "w", encoding="utf-8") as file:
+                file.write("key,library\n" + "".join(f"{key},P1\n" for key in keys))
+            with mock.patch("sys.argv", ["memories_layout", "--signals", table, "--out", out]), \
+                    mock.patch.object(layout.datasets, "ROOT", base):
+                layout.main()
+            with open(out, encoding="utf-8") as file:
+                found = json.load(file)
+            with memories_data.PhotoFiles(base) as files:
+                self.assertEqual(layout.hash_keys(keys, files, {}), (1, 1))
+        self.assertEqual(list(found), keys[:1])
+        self.assertLessEqual(distance(int(found[keys[0]], 16), layout.phash(scene())), 2)
 
 
 if __name__ == "__main__":

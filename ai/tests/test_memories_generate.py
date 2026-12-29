@@ -1,10 +1,12 @@
 """Stage 5's driver on synthetic stories, with a fake model."""
 
+import contextlib
+import io
 import json
 import os
 import tempfile
 import unittest
-from datetime import date, datetime
+from datetime import datetime
 from unittest import mock
 
 try:
@@ -15,246 +17,203 @@ except ImportError:  # make ai-test runs on the standard library; the evaluation
 
 from eval import memories_generate as gen
 
-
-def row(key, when, city=None, place=None, library="u1"):
-    return {"library": library, "taken_at": when, "place_name": city, "place": place}
+DALI = {"place": 2, "name": "大理", "days": 2}
 
 
 def context():
-    table = {f"camroll:u1/{i}": row(f"camroll:u1/{i}", f"2020-05-{1 + i // 2:02d} 1{i % 10}:00:00", "白鹭", 1)
+    """A library at home in 白鹭 (May 2020) with a trip to 大理 in July 2021."""
+    table = {f"camroll:u1/{i}": {"library": "u1", "taken_at": f"2020-05-{1 + i // 2:02d} 1{i % 10}:00:00",
+                                 "place_name": "白鹭", "place": 1}
              for i in range(30)}
-    table["camroll:u1/90"] = row("camroll:u1/90", "2021-07-01 09:00:00", "大理", 2)
-    table["camroll:u1/91"] = row("camroll:u1/91", "2021-07-02 10:00:00", "大理", 2)
-    trips = {("u1", "trip:2021-07-01"): {"key": "trip:2021-07-01", "start": "2021-07-01 09:00:00",
-                                         "end": "2021-07-03 18:00:00", "days": 3,
-                                         "destinations": [{"place": 2, "name": "大理", "days": 2}]}}
-    return gen.Context(table, trips, gen.home_names(table))
+    for i, day in ((90, "2021-07-01 09:00:00"), (91, "2021-07-02 10:00:00")):
+        table[f"camroll:u1/{i}"] = {"library": "u1", "taken_at": day, "place_name": "大理", "place": 2}
+    trip = {"key": "trip:2021-07-01", "start": "2021-07-01 09:00:00", "end": "2021-07-03 18:00:00", "days": 3,
+            "destinations": [DALI]}
+    return gen.Context(table, {("u1", trip["key"]): trip}, gen.home_names(table))
+
+
+def event(first=0):
+    return {"kind": "event", "key": "event:2020-05-01T10:00", "user": "u1", "day": "2021-05-01",
+            "picks": [f"camroll:u1/{i}" for i in range(first, first + 3)], "cover": f"camroll:u1/{first + 1}"}
+
+
+TRIP = {"kind": "trip", "key": "trip:2021-07-01", "user": "u1", "day": "2022-07-01",
+        "picks": ["camroll:u1/90", "camroll:u1/91"], "cover": "camroll:u1/90"}
 
 
 class FakeClient:
-    def __init__(self, answers):
-        self.answers = list(answers)
-        self.prompts = []
+    """Answers titles in turn; the captions it gives are "seen", or an error."""
+
+    def __init__(self, *answers, seen="两个人在湖边散步"):
+        self.answers, self.seen, self.prompts = list(answers), seen, []
 
     def chat(self, prompt, _tokens, _schema=None):
         self.prompts.append(prompt)
-        return self.answers.pop(0)
+        segments = [{"photos": ["p1"], "line": "", "weight": 5}]
+        return json.dumps({"title": self.answers.pop(0), "subtitle": "", "segments": segments}, ensure_ascii=False)
 
     def caption(self, _jpeg, prompt=None):
+        if isinstance(self.seen, Exception):
+            raise self.seen
         self.prompts.append(prompt)
-        return "两个人站在湖边" if prompt == gen.memories_titles.CAPTION_PROMPT_VISIBLE else "两个人在湖边散步"
+        return "两个人站在湖边" if prompt == gen.memories_titles.CAPTION_PROMPT_VISIBLE else self.seen
 
 
-def plan(title, subtitle="", line="", photos=("p1",)):
-    return json.dumps({"title": title, "subtitle": subtitle,
-                       "segments": [{"photos": list(photos), "line": line, "weight": 5}]}, ensure_ascii=False)
+class SampleTest(unittest.TestCase):
+    def test_a_sample_repeats_leaves_out_judged_stories_and_fills_from_other_kinds(self):
+        def stories(**counts):
+            return [{"kind": kind, "user": "u1", "key": f"{kind}:{i}"} for kind, count in counts.items()
+                    for i in range(count)]
+
+        def kinds(sampled):
+            return [s["kind"] for s in sampled]
+
+        first = gen.sample(stories(event=10, trip=2), 2)
+        self.assertEqual(kinds(first), ["event"] * 2 + ["trip"] * 2)
+        self.assertEqual(gen.sample(stories(event=10, trip=2)[::-1], 2), first)
+        fresh = gen.sample(stories(event=10, trip=2), 2, {f"u1|{s['key']}" for s in first})
+        self.assertEqual(kinds(fresh), ["event"] * 4)  # no trip is left: event fills all four places
+        self.assertFalse([s for s in fresh if s in first])
+        self.assertEqual(len(gen.sample(stories(event=3, trip=2), 4)), 5)  # all there are
 
 
-class GenerateTest(unittest.TestCase):
-    def test_sample_takes_the_same_stories_per_kind(self):
-        stories = [{"kind": k, "user": "u1", "key": f"{k}:{i}"} for k in ("event", "trip") for i in range(10)]
-        first = gen.sample(stories, 3)
-        self.assertEqual([s["kind"] for s in first], ["event"] * 3 + ["trip"] * 3)
-        self.assertEqual(first, gen.sample(list(reversed(stories)), 3))
-
-    def test_sample_leaves_out_judged_stories_and_fills_from_other_kinds(self):
-        stories = [{"kind": "event", "user": "u1", "key": f"event:{i}"} for i in range(10)]
-        stories += [{"kind": "trip", "user": "u1", "key": f"trip:{i}"} for i in range(2)]
-        judged = {f"u1|{s['key']}" for s in gen.sample(stories, 3)}
-        fresh = gen.sample(stories, 3, frozenset(judged))
-        self.assertFalse(judged & {f"u1|{s['key']}" for s in fresh})
-        # No trip is left: event fills all six places.
-        self.assertEqual([s["kind"] for s in fresh], ["event"] * 6)
-        self.assertEqual(len(gen.sample(stories, 4)), 8)  # two trips, six events
-
+class ResumeTest(unittest.TestCase):
     def test_a_resumed_run_keeps_finished_stories_but_not_unreachable_ones(self):
-        stories = [{"user": "u1", "key": f"event:{i}", "kind": "event"} for i in range(4)]
-        ids = {("u1", s["key"]): f"id{i}" for i, s in enumerate(stories)}
         ok = {"source": "model", "rejected": []}
-        down = {"source": "template", "rejected": [["模型不可用：timed out"]]}
-        rejected = {"source": "template", "rejected": [["出现了卡片之外的国家“梵蒂冈”"]] * 2}
-        no_caption = {"source": "template", "rejected": [["图片描述失败：p2"]], "caption_failed": ["p2"]}
-        rows = [{"user": "u1", "key": "event:2", "input_id": "id2", "captioned": ok},
-                {"user": "u1", "key": "event:0", "input_id": "id0", "captioned": down},
-                {"user": "u1", "key": "event:3", "input_id": "id3", "captioned": rejected},
-                {"user": "u1", "key": "event:1", "input_id": "id1", "captioned": no_caption},
-                {"user": "u1", "key": "event:9", "input_id": "id9", "captioned": ok}]
-        unchecked = {"user": "u1", "key": "event:2", "input_id": "id2", "captioned": {**ok, "look_failed": ["p1"]}}
-        self.assertEqual(gen.finished(ids, [unchecked]), [])
-        kept = gen.finished(ids, rows)
-        self.assertEqual([r["key"] for r in kept], ["event:2", "event:3"])  # a real fall-back stays; event:9 is not sampled
-        self.assertEqual([r["key"] for r in gen.in_order(stories, [*kept, {"user": "u1", "key": "event:1"}])],
-                         ["event:1", "event:2", "event:3"])
-        # Other inputs under the same key, or a row from before input_id: written again.
-        self.assertEqual(gen.finished({**ids, ("u1", "event:2"): "other"}, rows[:1]), [])
-        self.assertEqual(gen.finished(ids, [{k: v for k, v in rows[0].items() if k != "input_id"}]), [])
+        ids = {("u1", f"event:{i}"): f"id{i}" for i in range(4)}
 
-    def test_the_input_id_follows_the_picked_photos(self):
+        def row(number, written, **changes):
+            return {"user": "u1", "key": f"event:{number}", "input_id": f"id{number}", "captioned": written, **changes}
+
+        for name, written, changes, kept in (
+                ("written by the model", ok, {}, True),
+                ("a real fall-back", {"source": "template", "rejected": [["出现了卡片之外的国家“梵蒂冈”"]] * 2}, {}, True),
+                ("the model was down", {"source": "template", "rejected": [["模型不可用：timed out"]]}, {}, False),
+                ("a photo without a description",
+                 {"source": "template", "rejected": [["图片描述失败：p2"]], "caption_failed": ["p2"]}, {}, False),
+                ("a photo not looked at again", {**ok, "look_failed": ["p1"]}, {}, False),
+                ("other inputs under the same key", ok, {"input_id": "other"}, False),
+                ("a row from before input_id", ok, {"input_id": None}, False),
+                ("a story not in this sample", ok, {"key": "event:9"}, False)):
+            with self.subTest(name):
+                self.assertEqual(len(gen.finished(ids, [row(2, written, **changes)])), int(kept))
+        stories = [{"user": "u1", "key": f"event:{i}"} for i in range(4)]
+        self.assertEqual([r["key"] for r in gen.in_order(stories, [row(2, ok), row(3, ok), row(1, ok)])],
+                         ["event:1", "event:2", "event:3"])
+
+    def test_the_input_id_follows_everything_a_story_is_written_from(self):
         ctx = context()
-        story = {"kind": "event", "key": "event:2020-05-01T10:00", "user": "u1", "day": "2021-05-01",
-                 "picks": [f"camroll:u1/{i}" for i in range(3)], "cover": "camroll:u1/1"}
-        same = gen.input_id(dict(story), ctx)
-        self.assertEqual(gen.input_id(story, ctx), same)
+        same = gen.input_id(event(), ctx)
+        self.assertEqual(gen.input_id(event(), context()), same)
         # Stage 4 picked three other photos under the same story key (before: the old row was kept).
-        other = {**story, "picks": [f"camroll:u1/{i}" for i in range(3, 6)], "cover": "camroll:u1/3"}
-        self.assertNotEqual(gen.input_id(other, ctx), same)
-        self.assertNotEqual(gen.input_id({**story, "cover": "camroll:u1/2"}, ctx), same)  # key photo order
-        self.assertNotEqual(gen.input_id(story, ctx, check=True), same)
+        self.assertNotEqual(gen.input_id(event(first=3), ctx), same)
+        self.assertNotEqual(gen.input_id({**event(), "cover": "camroll:u1/2"}, ctx), same)  # key photo order
+        self.assertNotEqual(gen.input_id(event(), ctx, check=True), same)
         before = ctx.table["camroll:u1/1"]
-        ctx.table["camroll:u1/1"] = {**before, "place_name": "青石"}  # the card changed
-        self.assertNotEqual(gen.input_id(story, ctx), same)
-        for field, value in (("utc_offset", 480.0), ("lat", -33.9), ("lon", 151.2)):  # not on the card, but G4 reads them
+        # The place is on the card; the others are not, but G4 reads them.
+        for field, value in (("place_name", "青石"), ("utc_offset", 480.0), ("lat", -33.9), ("lon", 151.2)):
             with self.subTest(field=field):
                 ctx.table["camroll:u1/1"] = {**before, field: value}
-                self.assertNotEqual(gen.input_id(story, ctx), same)
+                self.assertNotEqual(gen.input_id(event(), ctx), same)
 
-    def test_a_key_photo_without_a_caption_sends_the_story_to_the_template(self):
-        ctx = context()
-        story = {"kind": "event", "key": "event:2020-05-01T10:00", "user": "u1", "day": "2021-05-01",
-                 "picks": [f"camroll:u1/{i}" for i in range(3)], "cover": "camroll:u1/1"}
 
-        class Blind(FakeClient):
-            def caption(self, _jpeg, prompt=None):
-                raise OSError("vision down")
-
-        client = Blind([])
-        captions = gen.Captions(os.path.join(tempfile.mkdtemp(), "c.json"), client)
-        with mock.patch.object(gen, "thumbnail", return_value=b""):
-            (result,) = gen.generate([story], ctx, client, captions)
-        written = result["captioned"]
-        self.assertEqual((written["source"], written["caption_failed"]), ("template", ["p1", "p2", "p3"]))
-        self.assertEqual(written["title"], result["template_title"])
-        self.assertEqual(written["rejected"], [["图片描述失败：p1、p2、p3"]])
-        self.assertEqual(client.prompts, [])  # no title is asked for
-        summary = gen.summary([result], captions)
-        self.assertEqual((summary["captioned"]["template"], summary["captioned"]["caption_failed"]), (1, 1))
-        self.assertEqual(summary["captions"]["failed"], 3)
-        # Left for --resume to ask again.
-        self.assertEqual(gen.finished({("u1", story["key"]): result["input_id"]}, [result]), [])
-        self.assertEqual(result["input_id"], gen.input_id(story, ctx))
-
-    def test_the_summary_counts_the_stories_not_looked_at(self):
-        written = {"source": "model", "rejected": [], "seconds": 1.0}
-        results = [{"kind": "event", "captioned": {**written, "look_failed": ["p1"]}}, {"kind": "event", "captioned": written}]
-        captions = gen.Captions(os.path.join(tempfile.mkdtemp(), "c.json"), None)
-        self.assertEqual(gen.summary(results, captions)["captioned"]["look_failed"], 1)
-
-    def test_problem_kinds_drop_the_quoted_words(self):
-        self.assertEqual(gen.problem_kind("出现了卡片之外的国家“波兰”"), "出现了卡片之外的国家")
-        self.assertEqual(gen.problem_kind("“五地”和卡片对不上：卡片上目的地是 3 个"), "和卡片对不上")
-        self.assertEqual(gen.problem_kind("模型不可用：timed out"), "模型不可用")
-
-    def test_key_order_puts_the_cover_first(self):
-        story = {"picks": ["a", "b", "c", "d"], "cover": "c"}
-        self.assertEqual(gen.key_order(story, 3), ["c", "a", "b"])
-        self.assertEqual(gen.key_order({"picks": ["a"], "cover": None}, 3), ["a"])
-
-    def test_facts_take_trip_bounds_and_home_cities(self):
+class FactsTest(unittest.TestCase):
+    def test_a_trip_s_facts_are_its_own_bounds_destinations_and_visit(self):
         ctx = context()
         self.assertEqual(ctx.homes["u1"][2020 * 12 + 4], frozenset({"白鹭"}))
-        trip = {"kind": "trip", "key": "trip:2021-07-01", "user": "u1", "day": "2022-07-01",
-                "picks": ["camroll:u1/90", "camroll:u1/91"], "cover": "camroll:u1/90"}
-        facts = gen.facts_for(trip, ctx)
-        self.assertEqual((facts.start, facts.end.date(), facts.days), (datetime(2021, 7, 1, 9), date(2021, 7, 3), 3))
-        self.assertEqual(facts.destinations, ["大理"])
-        self.assertEqual((facts.cities, facts.located), ([("大理", 2)], 2))
-
-    def test_a_trip_to_a_main_destination_seen_before_carries_its_visit(self):
-        ctx = context()
-        self.assertEqual(gen.facts_for({"kind": "trip", "key": "trip:2021-07-01", "user": "u1", "day": "2022-07-01",
-                                        "picks": ["camroll:u1/90"], "cover": "camroll:u1/90"}, ctx).visit, None)
-        for start in ("2018-12-25 09:00:00", "2019-01-07 09:00:00"):
-            ctx.trips[("u1", f"trip:{start[:10]}")] = {"key": f"trip:{start[:10]}", "start": start, "end": start,
-                                                       "days": 2, "destinations": [{"place": 2, "name": "大理"}]}
-        ctx.trips[("u2", "trip:2015-01-01")] = {"key": "trip:2015-01-01", "start": "2015-01-01 09:00:00",
-                                                "end": "2015-01-02 09:00:00", "destinations": [{"name": "大理"}]}
-        facts = gen.facts_for({"kind": "trip", "key": "trip:2021-07-01", "user": "u1", "day": "2022-07-01",
-                               "picks": ["camroll:u1/90"], "cover": "camroll:u1/90"}, ctx)
-        # The third of this library's trips to 大理; another library's trip does not count.
+        facts = gen.facts_for(TRIP, ctx)
+        self.assertEqual((facts.start, facts.end, facts.days), (datetime(2021, 7, 1, 9), datetime(2021, 7, 3, 18), 3))
+        self.assertEqual((facts.destinations, facts.destination_days, facts.cities, facts.located),
+                         (["大理"], [2], [("大理", 2)], 2))
+        self.assertEqual((facts.visit, facts.previous_visit), (None, None))
+        # The third of this library's trips to 大理; another library's trip does not count, nor a later one.
+        for user, day in (("u1", "2018-12-25"), ("u1", "2019-01-07"), ("u2", "2015-01-01"), ("u1", "2022-01-01")):
+            ctx.trips[(user, f"trip:{day}")] = {"key": f"trip:{day}", "start": f"{day} 09:00:00",
+                                                "destinations": [DALI]}
+        facts = gen.facts_for(TRIP, ctx)
         self.assertEqual((facts.visit, facts.previous_visit), (3, datetime(2019, 1, 7, 9)))
 
     def test_a_main_destination_without_a_chinese_name_lists_none(self):
         ctx = context()
-        ctx.trips[("u1", "trip:2021-07-01")]["destinations"] = [
-            {"place": 9, "name": "Haad Rin", "days": 3}, {"place": 2, "name": "曼诺", "days": 1},
-            {"place": 3, "name": "西安", "days": 1}]
-        story = {"kind": "trip", "key": "trip:2021-07-01", "user": "u1", "day": "2022-07-01",
-                 "picks": ["camroll:u1/90"], "cover": "camroll:u1/90"}
-        facts = gen.facts_for(story, ctx)
+        places = [{"name": "Haad Rin", "days": 3}, {"name": "曼诺", "days": 1}, {"name": "西安", "days": 1}]
+        ctx.trips[("u1", TRIP["key"])]["destinations"] = places
+        facts = gen.facts_for(TRIP, ctx)
         self.assertEqual((facts.destinations, facts.destination_days, facts.visit), ([], [], None))
-        ctx.trips[("u1", "trip:2021-07-01")]["destinations"][0].update(name="帕岸岛", level="place")
-        facts = gen.facts_for(story, ctx)
+        places[0].update(name="帕岸岛", level="place")
+        facts = gen.facts_for(TRIP, ctx)
         self.assertEqual((facts.destinations, facts.destination_days, facts.main_level),
                          (["帕岸岛", "曼诺", "西安"], [3, 1, 1], "place"))
 
-    def test_trip_countries_by_days(self):
-        table = {"camroll:u1/1": {"country": "NA", "taken_at": "2007-03-10 10:00:00"},
-                 "camroll:u1/2": {"country": "NA", "taken_at": "2007-03-11 10:00:00"},
-                 "camroll:u1/3": {"country": "ZA", "taken_at": "2007-03-02 10:00:00"},
-                 "camroll:u1/4": {"country": "XX", "taken_at": "2007-03-03 10:00:00"}}
+    def test_a_trip_s_countries_are_its_own_or_else_its_photos_by_days(self):
+        table = {f"camroll:u1/{day}": {"country": code, "taken_at": f"2007-03-0{day} 10:00:00"}
+                 for day, code in enumerate(("ZA", "ZA", "ZA", "NA", "XX"), start=1)}
         ctx = gen.Context(table, {}, {})
-        self.assertEqual(gen.trip_countries({"photos": list(table)}, ctx), ["纳米比亚", "南非"])
+        self.assertEqual(gen.trip_countries({"photos": list(table)}, ctx), ["南非", "纳米比亚"])  # an older trips file
+        # R5's own, its places corrected; XX is a code the card has no name for.
+        countries = [{"country": "NA", "days": 3}, {"country": "XX", "days": 2}, {"country": "ZA", "days": 1}]
+        self.assertEqual(gen.trip_countries({"photos": list(table), "countries": countries}, ctx), ["纳米比亚", "南非"])
 
-    def test_trip_countries_come_from_the_trips_own_countries_when_it_has_them(self):
-        # Photos say 3 days in ZA and 1 in NA; R5's countries, with its places corrected,
-        # say NA for 3 days, then a code the card has no name for, then ZA.
-        table = {f"camroll:u1/{i}": {"country": code, "taken_at": f"2007-03-0{day} 10:00:00"}
-                 for i, (code, day) in enumerate([("ZA", 1), ("ZA", 2), ("ZA", 3), ("NA", 4)])}
-        trip = {"photos": list(table), "destinations": [{"name": "温得和克", "days": 3, "country": "NA"}],
-                "countries": [{"country": "NA", "days": 3}, {"country": "XX", "days": 2}, {"country": "ZA", "days": 1}]}
-        ctx = gen.Context(table, {}, {})
-        self.assertEqual(gen.trip_countries(trip, ctx), ["纳米比亚", "南非"])
-        # An older trips file without the field still counts the photos.
-        del trip["countries"]
-        self.assertEqual(gen.trip_countries(trip, ctx), ["南非", "纳米比亚"])
 
-    def test_a_caption_that_failed_is_asked_for_again(self):
-        directory = tempfile.mkdtemp()
-        captions = gen.Captions(os.path.join(directory, "c.json"), FakeClient([]))
-        captions.cache = {"camroll:u1/1": {"caption": None, "seconds": 5.0},
-                          "camroll:u1/2": {"caption": "旧描述", "seconds": 1.0},
-                          "camroll:u1/3": {"caption": "", "seconds": 1.0}}
-        old = gen.thumbnail
-        gen.thumbnail = lambda _key: b"jpeg"
-        try:
-            self.assertEqual(captions.get("camroll:u1/1"), "两个人在湖边散步")
-            self.assertEqual(captions.get("camroll:u1/2"), "旧描述")
-            self.assertEqual(captions.get("camroll:u1/3"), "两个人在湖边散步")
-        finally:
-            gen.thumbnail = old
+class WriteTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = os.path.join(folder.name, "captions.json")
+        patch = mock.patch.object(gen, "thumbnail", return_value=b"jpeg")
+        patch.start()
+        self.addCleanup(patch.stop)
 
-    def test_a_caption_that_guesses_is_asked_again_with_the_visible_prompt(self):
-        directory = tempfile.mkdtemp()
-        client = FakeClient([])
-        captions = gen.Captions(os.path.join(directory, "c.json"), client)
-        captions.cache = {"camroll:u1/1": {"caption": "傍晚桥上，有人扶着栏杆远眺", "seconds": 1.0},
-                          "camroll:u1/2": {"caption": "工作人员在停机坪旁作业", "seconds": 1.0}}
-        old = gen.thumbnail
-        gen.thumbnail = lambda _key: b"jpeg"
-        try:
-            self.assertEqual(captions.get("camroll:u1/1"), "两个人站在湖边")
-            self.assertEqual(captions.cache["camroll:u1/1"]["first"], "傍晚桥上，有人扶着栏杆远眺")
-            self.assertEqual(captions.get("camroll:u1/1"), "两个人站在湖边")  # asked once only
-            self.assertEqual(captions.get("camroll:u1/2"), "工作人员在停机坪旁作业")
-            self.assertEqual(client.prompts, [gen.memories_titles.CAPTION_PROMPT_VISIBLE])
-        finally:
-            gen.thumbnail = old
+    def generate(self, ctx, client):
+        captions = gen.Captions(self.path, client)
+        with contextlib.redirect_stdout(io.StringIO()):
+            (result,) = gen.generate([event()], ctx, client, captions)
+        return result, gen.summary([result], captions)
+
+    def test_a_caption_is_asked_again_when_it_failed_and_once_when_it_guesses(self):
+        cached = {"camroll:u1/failed": None, "camroll:u1/empty": "", "camroll:u1/good": "工作人员在停机坪旁作业",
+                  "camroll:u1/guess": "傍晚桥上，有人扶着栏杆远眺"}
+        with open(self.path, "w", encoding="utf-8") as file:
+            json.dump({key: {"caption": text, "seconds": 1.0} for key, text in cached.items()}, file)
+        client = FakeClient()
+        for _ in range(2):  # the second run reads what the first one saved
+            captions = gen.Captions(self.path, client)
+            self.assertEqual([captions.get(key) for key in cached],
+                             ["两个人在湖边散步", "两个人在湖边散步", "工作人员在停机坪旁作业", "两个人站在湖边"])
+        self.assertEqual(captions.cache["camroll:u1/guess"]["first"], "傍晚桥上，有人扶着栏杆远眺")
+        self.assertEqual(client.prompts, [None, None, gen.memories_titles.CAPTION_PROMPT_VISIBLE])
 
     def test_a_rejected_answer_is_asked_for_once_more(self):
         ctx = context()
-        story = {"kind": "event", "key": "event:2020-05-01T10:00", "user": "u1", "day": "2021-05-01",
-                 "picks": [f"camroll:u1/{i}" for i in range(3)], "cover": "camroll:u1/1"}
-        client = FakeClient([plan("青石一日"), plan("湖边散步")])  # a made-up place first, then a good one
-        directory = tempfile.mkdtemp()
-        captions = gen.Captions(os.path.join(directory, "c.json"), client)
         ctx.place_names.add("青石")
-        captions.cache = {f"camroll:u1/{i}": {"caption": "两个人在湖边散步", "seconds": 1.0} for i in range(3)}
-        (result,) = gen.generate([story], ctx, client, captions)
-        self.assertEqual(result["captioned"]["title"], "湖边散步")
-        self.assertEqual(len(result["captioned"]["rejected"]), 1)
-        self.assertIn("两个人在湖边散步", result["captioned"]["card"])
-        summary = gen.summary([result], captions)
-        self.assertEqual((summary["captioned"]["first_pass"], summary["captioned"]["after_retry"]), (0, 1))
+        result, summary = self.generate(ctx, FakeClient("青石一日", "湖边散步"))  # a made-up place first, then a good title
+        written = result["captioned"]
+        self.assertEqual((written["title"], written["source"], len(written["rejected"])), ("湖边散步", "model", 1))
+        self.assertIn("两个人在湖边散步", written["card"])
+        self.assertEqual({k: summary["captioned"][k] for k in ("first_pass", "after_retry", "template")},
+                         {"first_pass": 0, "after_retry": 1, "template": 0})
+        self.assertEqual({k: result[k] for k in ("key", "kind", "user", "day", "picks")},
+                         {k: event()[k] for k in ("key", "kind", "user", "day", "picks")})
+        self.assertEqual((result["key_photos"], result["input_id"]),
+                         (["camroll:u1/1", "camroll:u1/0", "camroll:u1/2"], gen.input_id(event(), ctx)))
+
+    def test_a_key_photo_without_a_caption_sends_the_story_to_the_template(self):
+        client = FakeClient(seen=OSError("vision down"))
+        result, summary = self.generate(context(), client)
+        written = result["captioned"]
+        self.assertEqual((written["source"], written["title"], written["caption_failed"], written["rejected"]),
+                         ("template", result["template_title"], ["p1", "p2", "p3"], [["图片描述失败：p1、p2、p3"]]))
+        self.assertEqual(client.prompts, [])  # no title is asked for
+        self.assertEqual((summary["captioned"]["template"], summary["captioned"]["caption_failed"],
+                          summary["captions"]["failed"]), (1, 1, 3))
+
+    def test_the_summary_counts_stories_not_looked_at_and_problems_by_kind(self):
+        rejected = [["出现了卡片之外的国家“波兰”", "“五地”和卡片对不上：卡片上目的地是 3 个"], ["出现了卡片之外的国家“捷克”"]]
+        results = [{"kind": "event",
+                    "captioned": {"source": "model", "rejected": [], "seconds": 1.0, "look_failed": ["p1"]}},
+                   {"kind": "event", "captioned": {"source": "template", "rejected": rejected, "seconds": 1.0}}]
+        counts = gen.summary(results, gen.Captions(self.path, None))["captioned"]
+        self.assertEqual((counts["first_pass"], counts["template"], counts["look_failed"]), (1, 1, 1))
+        self.assertEqual(counts["problems"], {"出现了卡片之外的国家": 2, "和卡片对不上": 1})
 
 
 if __name__ == "__main__":
