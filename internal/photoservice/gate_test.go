@@ -437,3 +437,29 @@ func TestAMembersWorkIsNotHeldBackByUseOfTheLibrary(t *testing.T) {
 		t.Fatalf("ContinueForMember() with memory short = %v, %q", ok, reason)
 	}
 }
+
+// A search nobody asked for yet loads its models whoever uses the library and
+// however busy the device is, but only into memory to spare.
+func TestTheSearchsModelsAreLoadedAheadIntoMemoryToSpare(t *testing.T) {
+	const need = 1536 << 20
+	var free, held uint64
+	gate := NewGate(time.Hour, nil)
+	gate.pressure = func(string) (float64, error) { return 100, nil }
+	gate.available = func() (uint64, error) { return free, nil }
+	gate.workerMemory = func() uint64 { return held }
+	for _, c := range []struct {
+		name       string
+		free, held uint64
+		want       bool
+	}{
+		{"room for the models", MemoryReserve + need, 0, true},
+		{"no room for all of them", MemoryReserve + need - 1, 0, false},
+		{"loaded, the reserve free", MemoryReserve, need, true},
+		{"loaded, memory short", MemoryReserve - 1, need, false},
+	} {
+		free, held = c.free, c.held
+		if got := gate.HasRoom(need); got != c.want {
+			t.Errorf("%s: HasRoom() = %v", c.name, got)
+		}
+	}
+}

@@ -50,8 +50,8 @@ func TestTheGrantSocketOutlastsAFailedAccept(t *testing.T) {
 
 // A search of windows is someone using the photo library, as a photo search
 // is: background AI work waits until the quiet period after it. The other
-// grant requests are the montage center's background work and hold nothing
-// back.
+// grant requests are the montage center's background work, or a search nobody
+// asked for yet, and hold nothing back.
 func TestAWindowSearchHoldsBackgroundAIWorkBack(t *testing.T) {
 	ctx := context.Background()
 	service, err := photos.Open(filepath.Join(t.TempDir(), "photos"), photos.Options{DisableCapacityReserve: true})
@@ -70,6 +70,7 @@ func TestAWindowSearchHoldsBackgroundAIWorkBack(t *testing.T) {
 		{Op: photosapi.GrantLookup, GrantID: "grant:missing", AssetIDs: []string{"photo:1"}},
 		{Op: photosapi.GrantAnalyze, GrantID: "grant:missing", AssetIDs: []string{"photo:1"}},
 		{Op: photosapi.GrantList},
+		{Op: photosapi.GrantPrepareSearch, GrantID: "grant:missing"},
 	} {
 		server.handleWith(ctx, request, nil)
 		if open, reason := gate.Open(ctx, 0); !open {

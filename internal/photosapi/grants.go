@@ -41,6 +41,12 @@ const (
 	// A member waits for it: it holds background AI work back, as a photo
 	// search does.
 	GrantSearchWindows = "searchWindows"
+	// GrantPrepareSearch starts what searchWindows needs, the text encoder
+	// and the vector index, ahead of a search nobody asked for yet, and keeps
+	// it running when asked again. It holds no background AI work back, and
+	// starts nothing while the device is short of memory
+	// (GrantAIUnavailable).
+	GrantPrepareSearch = "prepareSearch"
 )
 
 // Grant error codes. GrantOwnerInactive is a grant whose owner's account is
@@ -292,6 +298,13 @@ func (g Grants) SearchWindows(ctx context.Context, grantID string, texts []strin
 		matches = append(matches, response.Matches...)
 	}
 	return matches, nil
+}
+
+// PrepareSearch starts what SearchWindows needs ahead of it, and answers once
+// it runs.
+func (g Grants) PrepareSearch(ctx context.Context, grantID string) error {
+	_, err := g.plain(ctx, GrantRequest{Op: GrantPrepareSearch, GrantID: grantID})
+	return err
 }
 
 // Remove takes assets out of a grant.
