@@ -159,6 +159,17 @@ func (s *Service) PrepareWindowSearch(ctx context.Context, owner Principal, gran
 	return err
 }
 
+// ReleaseBackgroundModels unloads the models background AI work loaded, not
+// the text encoder a search needs, and reports whether there were any. That
+// work loads them again once its gate finds the memory.
+func (s *Service) ReleaseBackgroundModels(ctx context.Context) (bool, error) {
+	detector, ok := s.embedder.(Detector)
+	if !ok {
+		return false, nil
+	}
+	return s.ai.yieldModels(ctx, detector)
+}
+
 // searchedVideos reads the grant's videos as its owner sees them now: those
 // whose window analysis is done, which a search ranks, and every identity
 // of the windows the available ones have, done or not.
