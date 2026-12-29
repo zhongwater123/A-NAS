@@ -146,6 +146,8 @@ A、B 各用一个浏览器会话登录，B 是没有加入家庭中心的测试
 
 任一步失败时记下使用的入口、预期版本、实际版本和提示，按本手册的验证步骤归档结果。
 
+- 停止时结束 agent 的监听流（[调查](../investigations/2026-12-01-workspace-stop-held-by-mcp-listen-streams.md)）：至少一个 Claude Code 会话连着共享工作区时，升级或由设备所有者执行 `systemctl restart anas-workspace`。`journalctl -u anas-workspace` 中从 `Stopping` 到 `Stopped` 不到 1 秒，没有 `Failed with result`；`journalctl -u caddy` 在那一刻没有 `/api/v1/workspace/mcp` 的 `aborting with incomplete response`；重启后该会话仍能调用 `workspace_context`。
+
 ### 网页搜索
 
 - 网站节奏与暂停（#364 修复，部署后待办 [#409](https://github.com/zhongwater123/A-NAS/issues/409)）：部署对应产品服务与搜索设置后，按[多账号节奏与资源验收](enable-web-search.md#多账号节奏与资源验收364)核对跨分类暂停、两名成员同时搜索、取消后的请求容量与缩略图加载，记录 512 MiB 下的内存峰值、压力和延迟（[调查](../investigations/2026-11-05-web-search-website-pacing.md)）。
@@ -174,10 +176,6 @@ A、B 各用一个浏览器会话登录，B 是没有加入家庭中心的测试
 - 品杰一组：两个方案与第八版直连 Claude 的成片人工对比，记下差异（[规格](../specs/montage-center.md#剪辑行为迁移)）。
 - 渲染时在相册播放一段需要转码的视频，播放不卡；记下 FFmpeg 切片的内存峰值（2026-11-20 到了 3 GiB 上限）。
 - 配乐分析按[手册](enable-montage-music.md)第 5 步实测。
-
-### 共享工作区
-
-- 停止时结束 agent 的监听流（[调查](../investigations/2026-12-01-workspace-stop-held-by-mcp-listen-streams.md)）：至少一个 Claude Code 会话连着共享工作区时，升级或由设备所有者执行 `systemctl restart anas-workspace`。`journalctl -u anas-workspace` 中从 `Stopping` 到 `Stopped` 不到 1 秒，没有 `Failed with result`；`journalctl -u caddy` 在那一刻没有 `/api/v1/workspace/mcp` 的 `aborting with incomplete response`；重启后该会话仍能调用 `workspace_context`。
 
 ## 验证
 
