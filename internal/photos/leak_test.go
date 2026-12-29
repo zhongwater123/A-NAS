@@ -387,6 +387,22 @@ func TestAWindowSearchFindsOnlyTheGrantsVideos(t *testing.T) {
 			}
 		}
 	}
+	// Naming videos narrows the search and never widens it: another's, and
+	// another project's, are as one that does not exist.
+	outside := []string{f.garden.ID, f.hike.ID, "asset:missing"}
+	for _, index := range []photos.VectorIndex{w.index, nil} {
+		photos.UseVectorIndex(f.service, index)
+		for _, id := range outside {
+			matches, err := f.service.SearchWindowsIn(ctx, granting(namedAlice), f.tripGrant.ID, []string{text}, photos.MaxWindowMatches, []string{id})
+			if err != nil || len(matches) != 1 || matches[0] == nil || len(matches[0]) != 0 {
+				t.Fatalf("index %v: a search among %s = %+v, %v; want nothing", index != nil, id, matches, err)
+			}
+		}
+		matches, err := f.service.SearchWindowsIn(ctx, granting(namedAlice), f.tripGrant.ID, []string{text}, photos.MaxWindowMatches, append(outside, f.beach.ID))
+		if err != nil || len(matches[0]) != 35 || slices.ContainsFunc(matches[0], func(match photos.WindowMatch) bool { return match.AssetID != f.beach.ID }) {
+			t.Fatalf("index %v: a search among the beach and what is not the grant's = %+v, %v; want the beach's 35", index != nil, matches, err)
+		}
+	}
 	missing := func(p photos.Principal, grantID string) error {
 		_, err := f.service.SearchWindows(ctx, granting(p), grantID, []string{text}, 5)
 		return err

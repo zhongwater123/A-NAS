@@ -224,7 +224,7 @@ func (g *grantServer) handleWith(ctx context.Context, request photosapi.GrantReq
 		case photosapi.GrantAnalyze:
 			err = service.AnalyzeGrant(ctx, owner, request.GrantID, request.AssetIDs, request.Retry)
 		case photosapi.GrantSearchWindows:
-			response.Matches, err = service.SearchWindows(ctx, owner, request.GrantID, request.Texts, request.K)
+			response.Matches, err = service.SearchWindowsIn(ctx, owner, request.GrantID, request.Texts, request.K, request.AssetIDs)
 		case photosapi.GrantAnalysis:
 			var analysis photos.GrantAnalysis
 			if analysis, opened, err = service.AnalysisOfGrant(ctx, owner, request.GrantID, request.AssetID); err == nil {
