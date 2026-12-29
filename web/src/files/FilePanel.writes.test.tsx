@@ -225,17 +225,4 @@ describe("moving to the recycle bin", () => {
     expect(sent).toEqual([a.id, b.id, c.id]);
     expect(notice).not.toBeInTheDocument();
   });
-
-  it("counts an item that is gone already as moved, and goes on", async () => {
-    const files = setup();
-    const sent = serveRemovals(files, (id) => {
-      if (id !== b.id) return;
-      files.nas.entries.splice(0, 1);
-      return HttpResponse.json(apiError("not_found"), { status: 404 });
-    });
-    await removeAll(files);
-    await waitFor(() => expect(screen.queryByRole("row", { name: /[ABC]\.bin/ })).toBeNull());
-    expect(sent).toEqual([a.id, b.id, c.id]);
-    expect(screen.queryByRole("alert")).toBeNull();
-  });
 });

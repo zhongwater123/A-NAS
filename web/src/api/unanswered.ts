@@ -8,7 +8,8 @@ import { readInTime } from "./readInTime";
 // never sends the write again by itself.
 
 // A dropped connection, an unreadable reply, a server in between or a failure
-// midway states no reason. Neither does a cancel the NAS is still recording.
+// midway states no reason. Neither does a cancel while the NAS is still saving
+// the file or the cancel.
 const noReason = new Set([
   "network_error",
   "malformed_response",

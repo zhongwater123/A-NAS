@@ -13,7 +13,7 @@ import {
 } from "react";
 
 import { APIError } from "../api/client";
-import { afterFailedWrite, alreadyGone, noAnswer, refusalReason, type WriteFailure } from "../api/unanswered";
+import { afterFailedWrite, noAnswer, refusalReason, type WriteFailure } from "../api/unanswered";
 import type { FileEntry, Space } from "../api.generated";
 import { VersionsDialog } from "../backup/VersionsDialog";
 import { useWindowActive } from "../desktop/windowActivation";
@@ -829,9 +829,9 @@ export function FilePanel({
     setActivity(`正在移动 ${pendingDelete.length} 个项目…`);
     try {
       for (const entry of pendingDelete) {
-        await deleteFile(entry).catch((caught) => {
-          if (!alreadyGone(caught)) throw caught;
-        });
+        // not_found stops too: a file saved again over SMB has another ID and
+        // is still in the folder.
+        await deleteFile(entry);
         done++;
       }
     } catch (caught) {
