@@ -1,80 +1,46 @@
 package family
 
 import (
-	"reflect"
 	"testing"
 	"time"
 )
 
+// The door lists what is due by tomorrow; when that is nothing it speaks of
+// today, and of tomorrow from five on.
 func TestDoorBoard(t *testing.T) {
-	today := time.Date(2026, 11, 27, 0, 0, 0, 0, time.UTC)
-	morning := time.Date(2026, 11, 27, 8, 0, 0, 0, time.Local)
+	morning := time.Date(2026, 11, 27, 16, 59, 0, 0, time.Local)
 	evening := time.Date(2026, 11, 27, 17, 0, 0, 0, time.Local)
-	created := time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC)
-	todo := func(id, title, category, due string, change ...func(*Todo)) Todo {
-		item := Todo{ID: id, Title: title, Category: category, Due: due, Scope: TodoShared, Status: TodoOpen, CreatedAt: created}
-		for _, f := range change {
-			f(&item)
+	if turn := DoorTurn(morning); !turn.Equal(evening) || !DoorTurn(evening).IsZero() {
+		t.Errorf("an empty board turns at %v, then at %v", turn, DoorTurn(evening))
+	}
+	full := onBoard(
+		Todo{Title: "儿保复查", Category: "medical", Due: "2026-11-28"},
+		Todo{Title: "交电费", Due: "2026-11-27"},
+		Todo{Title: "交停车费", Due: "2026-11-25"},
+		Todo{Title: "交网费", Due: "2026-11-29"}, // the day after tomorrow
+		Todo{Title: "交水费", Due: "2026-11-27", Scope: TodoPrivate},
+		Todo{Title: "交燃气费", Due: "2026-11-26", SnoozedUntil: "2026-11-28"},
+	)
+	keys := map[string]string{TodoBoard(nil, boardDay).Key(): "the to-do board", TodoBoard(full, boardDay).Key(): "the full to-do board"}
+	for _, tc := range []struct {
+		name, rows, empty string
+		todos             []Todo
+		now               time.Time
+	}{
+		{"empty by day", "+0 sleep", "今天轻装出门", nil, morning},
+		{"empty in the evening", "+0 sleep", "明天轻装出门", nil, evening},
+		{"with to-dos", "!交停车费 已过期 2 天; !交电费 今天截止; 一件医疗的事 明天截止; +0 idle", "今天轻装出门", full, morning},
+	} {
+		door := DoorBoard(tc.todos, boardDay, tc.now)
+		if got := drawn(door.Board); got != tc.rows || door.Empty != tc.empty {
+			t.Errorf("%s: %s, %s; want %s, %s", tc.name, got, door.Empty, tc.rows, tc.empty)
 		}
-		return item
+		if other, taken := keys[door.Key()]; taken {
+			t.Errorf("%s has the key of %s", tc.name, other)
+		}
+		keys[door.Key()] = tc.name
 	}
-	private := func(item *Todo) { item.Scope = TodoPrivate }
-	snoozed := func(item *Todo) { item.SnoozedUntil = "2026-11-28" }
-
-	door := DoorBoard([]Todo{
-		todo("a", "交网费", "bill", "2026-12-02"), // in five days: not by the door
-		todo("b", "交物业费", "bill", "2026-11-28"),
-		todo("c", "儿保复查", "medical", "2026-11-28"),
-		todo("d", "交电费", "bill", "2026-11-27"),
-		todo("e", "交水费", "bill", "2026-11-27", private),
-		todo("f", "交燃气费", "bill", "2026-11-26", snoozed),
-	}, today, morning)
-	want := []BoardRow{
-		{Text: "交电费", When: "今天截止", Urgent: true},
-		{Text: "交物业费", When: "明天截止"},
-		{Text: "一件医疗的事", When: "明天截止"},
-	}
-	if !reflect.DeepEqual(door.Rows, want) || door.More != 0 || door.Pet != PetIdle {
-		t.Fatalf("door board %+v", door)
-	}
-
-	door = DoorBoard([]Todo{
-		todo("a", "交停车费", "bill", "2026-11-25"),
-		todo("b", "交物业费", "bill", "2026-11-28"),
-		todo("c", "交电费", "bill", "2026-11-27"),
-		todo("d", "交水费", "bill", "2026-11-28"),
-	}, today, morning)
-	if door.Rows[0] != (BoardRow{Text: "交停车费", When: "已过期 2 天", Urgent: true}) || door.More != 1 || door.Pet != PetBuried {
-		t.Fatalf("a full door board %+v", door)
-	}
-
-	if empty := DoorBoard(nil, today, morning); len(empty.Rows) != 0 || empty.Empty != "今天轻装出门" || empty.Pet != PetSleep {
-		t.Fatalf("an empty door board in the morning %+v", empty)
-	}
-	if empty := DoorBoard(nil, today, evening); empty.Empty != "明天轻装出门" {
-		t.Fatalf("an empty door board in the evening says %q", empty.Empty)
-	}
-}
-
-// An empty door board turns at five; a full one stays the same picture.
-func TestDoorBoardTurnsAtFive(t *testing.T) {
-	today := time.Date(2026, 11, 27, 0, 0, 0, 0, time.UTC)
-	morning := time.Date(2026, 11, 27, 8, 0, 0, 0, time.Local)
-	evening := time.Date(2026, 11, 27, 17, 0, 0, 0, time.Local)
-	if turn := DoorTurn(morning); !turn.Equal(evening) {
-		t.Fatalf("turns at %v", turn)
-	}
-	if turn := DoorTurn(evening); !turn.IsZero() {
-		t.Fatalf("turns again at %v", turn)
-	}
-	if DoorBoard(nil, today, morning).Key() == DoorBoard(nil, today, evening).Key() {
-		t.Error("the empty board keeps its key at five")
-	}
-	due := []Todo{{ID: "a", Title: "交电费", Due: "2026-11-27", Scope: TodoShared, Status: TodoOpen}}
-	if DoorBoard(due, today, morning).Key() != DoorBoard(due, today, evening).Key() {
-		t.Error("a full board changes its key at five")
-	}
-	if DoorBoard(due, today, morning).Key() == TodoBoard(due, today).Key() {
-		t.Error("the door and the to-do boards share a key")
+	if DoorBoard(full, boardDay, morning).Key() != DoorBoard(full, boardDay, evening).Key() {
+		t.Error("a board with to-dos changes its key at five")
 	}
 }

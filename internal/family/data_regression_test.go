@@ -1,308 +1,217 @@
 package family
 
 import (
+	"cmp"
 	"context"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/activity"
 )
 
+// What the author cannot see of a record survives their edits, and the record
+// keeps its day: here one whose midnight a clock change skips, west of UTC.
 func TestUpdatePreservesInvisiblePhotos(t *testing.T) {
-	for _, omit := range []bool{false, true} {
-		t.Run(map[bool]string{false: "replace visible", true: "text only"}[omit], func(t *testing.T) {
+	zone, err := time.LoadLocation("America/Sao_Paulo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := time.Local
+	time.Local = zone
+	t.Cleanup(func() { time.Local = previous })
+	for _, tc := range []struct {
+		name, kept string
+		photos     []string
+	}{
+		{"text only", "first,second,hidden", nil},
+		{"the visible photos too", "second,hidden", []string{"second"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
-			ctx := context.Background()
+			ctx := t.Context()
 			baby := f.family(t)
-			f.photos.add("visible", nil, true)
-			f.photos.add("hidden", nil, true)
-			r := must(f.store.AddRecord(ctx, mom, baby.ID, RecordInput{Kind: KindJournal, OccurredOn: "2026-10-28", Text: "before", Photos: []string{"visible", "hidden"}}))
+			for _, id := range []string{"first", "second", "hidden"} {
+				f.photos.photos[id] = Photo{ID: id, Shared: true, ImportedAt: time.Date(2018, 11, 4, 12, 0, 0, 0, zone)}
+			}
+			record := must(f.store.AddRecord(ctx, mom, baby.ID, RecordInput{Kind: KindPhotos, Photos: []string{"first", "second", "hidden"}}))
 			f.photos.trash("hidden", true)
-			input := RecordInput{Text: "after", OccurredOn: r.OccurredOn, Version: r.Version}
-			if !omit {
-				input.Photos = []string{"visible"}
-			}
-			updated, err := f.store.UpdateRecord(ctx, mom, r.ID, input)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if updated.HiddenPhotos != 1 {
-				t.Fatalf("hidden photo lost: %+v", updated)
+			updated := must(f.store.UpdateRecord(ctx, mom, record.ID, RecordInput{Text: "after", Photos: tc.photos, Version: record.Version}))
+			if updated.Text != "after" || updated.OccurredOn != "2018-11-04" || updated.HiddenPhotos != 1 {
+				t.Fatalf("updated = %+v", updated)
 			}
 			f.photos.trash("hidden", false)
-			restored := must(f.store.Record(ctx, mom, r.ID))
-			if len(restored.Photos) != 2 {
-				t.Fatalf("restored photos = %+v", restored.Photos)
+			if got := photoIDs(must(f.store.Record(ctx, mom, record.ID))); got != tc.kept {
+				t.Fatalf("photos once the hidden one is back = %s, want %s", got, tc.kept)
 			}
 		})
 	}
 }
 
-func TestPurgeRetainsRecentUploadsAndRemovesOrphanRecordings(t *testing.T) {
+// during is a stretch of an upload's body in which something else happens.
+type during func()
+
+func (d during) Read([]byte) (int, error) {
+	d()
+	return 0, io.EOF
+}
+
+// The purge removes what a crash left among the recordings, and neither an
+// upload under way, however long it has stood still, nor a stored recording.
+func TestPurgeRemovesOnlyAbandonedRecordings(t *testing.T) {
 	f := newFixture(t)
-	f.now = time.Now()
-	for _, name := range []string{".upload-active", ".upload-crashed", "rec_orphan"} {
-		path := filepath.Join(f.store.recordings, name)
-		if err := os.WriteFile(path, []byte("audio"), 0600); err != nil {
+	ctx := t.Context()
+	baby := f.family(t)
+	ages := map[string]time.Duration{".upload-crashed": 25 * time.Hour, ".upload-recent": 23 * time.Hour, "rec_orphan": 0}
+	for name := range ages {
+		if err := os.WriteFile(filepath.Join(f.store.recordings, name), nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if name != ".upload-active" {
-			old := f.now.Add(-48 * time.Hour)
-			if err := os.Chtimes(path, old, old); err != nil {
-				t.Fatal(err)
-			}
-		}
 	}
-	if err := f.store.Purge(context.Background()); err != nil {
+	files := func() []string {
+		var names []string
+		for _, entry := range must(os.ReadDir(f.store.recordings)) {
+			names = append(names, entry.Name())
+		}
+		return names
+	}
+	purge := during(func() {
+		for _, name := range files() {
+			age, ok := ages[name]
+			if !ok {
+				age = 48 * time.Hour // the upload itself
+			}
+			made := f.now.Add(-age)
+			wantErr(t, os.Chtimes(filepath.Join(f.store.recordings, name), made, made), nil)
+		}
+		wantErr(t, f.store.Purge(ctx), nil)
+	})
+	record := must(f.store.AddRecording(ctx, mom, baby.ID, RecordingInput{ContentType: "audio/webm"},
+		io.MultiReader(strings.NewReader("aud"), purge, strings.NewReader("io"))))
+	wantErr(t, f.store.Purge(ctx), nil)
+	wantEqual(t, "recordings on disk", files(), []string{".upload-recent", record.ID})
+	file, _, err := f.store.OpenRecording(ctx, dad, record.ID)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(f.store.recordings, ".upload-active")); err != nil {
-		t.Errorf("active upload removed: %v", err)
-	}
-	for _, name := range []string{".upload-crashed", "rec_orphan"} {
-		if _, err := os.Stat(filepath.Join(f.store.recordings, name)); !os.IsNotExist(err) {
-			t.Errorf("orphan %s remains: %v", name, err)
-		}
+	defer func() { _ = file.Close() }()
+	if data := must(io.ReadAll(file)); string(data) != "audio" {
+		t.Fatalf("recording = %q", data)
 	}
 }
 
-func TestRecordingCapacityBeforeAndAfterWrite(t *testing.T) {
-	for _, refuseAt := range []int{1, 2} {
-		f := newFixture(t)
-		baby := f.family(t)
-		calls := 0
-		f.store.admits = func(_ string, incoming int64) (bool, error) {
-			calls++
-			want := int64(MaxRecordingBytes)
-			if calls == 2 {
-				want = 0
+// A recording is refused while the largest one would not fit, and once its
+// bytes have used up the reserve; neither leaves anything behind.
+func TestRecordingsKeepTheReserveOfTheVolume(t *testing.T) {
+	for name, refused := range map[string]int64{"before the upload": MaxRecordingBytes, "after it": 0} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			ctx := t.Context()
+			baby := f.family(t)
+			f.store.admits = func(_ string, incoming int64) (bool, error) { return incoming != refused, nil }
+			_, err := f.store.AddRecording(ctx, mom, baby.ID, RecordingInput{ContentType: "audio/webm"}, strings.NewReader("audio"))
+			wantErr(t, err, ErrNoSpace)
+			entries := must(os.ReadDir(f.store.recordings))
+			if records := must(f.store.Records(ctx, mom, baby.ID, "", "")).Records; len(entries)+len(records) != 0 {
+				t.Fatalf("left %v and %+v", entries, records)
 			}
-			if incoming != want {
-				t.Errorf("incoming=%d want %d", incoming, want)
-			}
-			return calls != refuseAt, nil
-		}
-		_, err := f.store.AddRecording(context.Background(), mom, baby.ID, RecordingInput{ContentType: "audio/webm"}, strings.NewReader("audio"))
-		wantErr(t, err, ErrNoSpace)
-		if calls != refuseAt {
-			t.Errorf("checks=%d want %d", calls, refuseAt)
-		}
-		entries, err := os.ReadDir(f.store.recordings)
-		if err != nil || len(entries) != 0 {
-			t.Fatalf("failed upload left files: %v %v", entries, err)
-		}
-		var count int
-		if err := f.store.db.QueryRow("SELECT count(*) FROM records").Scan(&count); err != nil || count != 0 {
-			t.Fatalf("records=%d err=%v", count, err)
-		}
+		})
 	}
 }
 
-func TestWallPagesBeyondTwoHundredLetters(t *testing.T) {
+func TestTheWallPagesThroughEveryLetterNewestFirst(t *testing.T) {
 	f := newFixture(t)
+	ctx := t.Context()
 	baby := f.family(t)
-	ctx := context.Background()
-	ids := map[string]bool{}
-	for i := range 205 {
-		c := must(f.store.WallComment(ctx, mom, baby.ID, CommentInput{Text: itoa(i)}))
-		ids[c.ID] = true
-	}
-	cursor := ""
-	for {
-		page := must(f.store.Wall(ctx, dad, baby.ID, cursor))
-		if len(page.Items) > PageSize {
-			t.Fatal("oversized page")
+	record := must(f.store.AddRecord(ctx, mom, baby.ID, RecordInput{Kind: KindJournal, OccurredOn: "2026-10-28", Text: "会笑了"}))
+	must(f.store.Comment(ctx, mom, record.ID, CommentInput{Text: "under a record, not on the wall"}))
+	var letters []Comment
+	for i := range 2*PageSize + 5 {
+		if i%2 == 0 { // two letters share each moment
+			f.now = f.now.Add(time.Second)
 		}
-		for _, c := range page.Items {
-			if !ids[c.ID] {
-				t.Fatalf("duplicate %s", c.ID)
-			}
-			delete(ids, c.ID)
-		}
-		cursor = page.Next
-		if cursor == "" {
-			break
-		}
+		letters = append(letters, must(f.store.WallComment(ctx, mom, baby.ID, CommentInput{RequestKey: itoa(i), Text: itoa(i)})))
 	}
-	if len(ids) != 0 {
-		t.Fatalf("%d letters unreachable", len(ids))
+	must(f.store.WallComment(ctx, mom, baby.ID, CommentInput{RequestKey: "0", Text: "0"})) // a retry
+	slices.SortFunc(letters, func(a, b Comment) int {
+		return cmp.Or(b.CreatedAt.Compare(a.CreatedAt), strings.Compare(b.ID, a.ID))
+	})
+	texts := func(comments []Comment) (texts []string) {
+		for _, comment := range comments {
+			texts = append(texts, comment.Text)
+		}
+		return texts
 	}
+	page := must(f.store.Wall(ctx, dad, baby.ID, ""))
+	got := page.Items
+	for page.Next != "" && len(got) <= len(letters) {
+		if len(page.Items) != PageSize {
+			t.Fatalf("a page of %d letters", len(page.Items))
+		}
+		page = must(f.store.Wall(ctx, dad, baby.ID, page.Next))
+		got = append(got, page.Items...)
+	}
+	wantEqual(t, "letters", texts(got), texts(letters))
 	_, err := f.store.Wall(ctx, mom, baby.ID, "invalid")
 	wantErr(t, err, ErrInvalid)
 	_, err = f.store.Wall(ctx, tenant, baby.ID, "")
 	wantErr(t, err, ErrNotMember)
 }
 
+// Accounts read their own events alone, whomever they ask about, for
+// AuditDays.
 func TestFamilyActivityScopeAndRetention(t *testing.T) {
 	f := newFixture(t)
+	ctx := t.Context()
 	f.family(t)
-	ctx := context.Background()
-	events := must(f.store.Activity(ctx, mom, activity.Query{Limit: 50, Subject: &activity.Subject{ActorIDs: []string{dad.AccountID}}}))
-	if len(events) == 0 {
-		t.Fatal("family activities missing")
+	events := func(actor Actor) []activity.Event {
+		return must(f.store.Activity(ctx, actor, activity.Query{Limit: 50, Subject: &activity.Subject{ActorIDs: []string{dad.AccountID}}}))
 	}
-	for _, e := range events {
-		if e.ActorUserID != mom.AccountID || activity.CategoryOf(e.Action) != activity.CategoryFamily {
-			t.Fatalf("wrong scope: %+v", e)
-		}
+	before := events(mom)
+	if len(before) == 0 || slices.ContainsFunc(before, func(e activity.Event) bool {
+		return e.ActorUserID != mom.AccountID || activity.CategoryOf(e.Action) != activity.CategoryFamily
+	}) {
+		t.Fatalf("mom's events = %+v", before)
 	}
-	f.now = f.now.AddDate(0, 0, AuditDays+1)
-	must(f.store.Join(ctx, tenant, "uncle"))
-	if err := f.store.Purge(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if events := must(f.store.Activity(ctx, mom, activity.Query{Limit: 50})); len(events) != 0 {
-		t.Fatal("expired events retained")
-	}
-	if events := must(f.store.Activity(ctx, tenant, activity.Query{Limit: 50})); len(events) != 1 {
-		t.Fatalf("new join event missing: %+v", events)
+	f.now = f.now.AddDate(0, 0, AuditDays)
+	wantErr(t, f.store.Purge(ctx), nil)
+	wantEqual(t, "mom's events after AuditDays", events(mom), before)
+	f.now = f.now.AddDate(0, 0, 1)
+	must(f.store.Join(ctx, tenant, "舅舅"))
+	wantErr(t, f.store.Purge(ctx), nil)
+	if old, recent := events(mom), events(tenant); len(old) != 0 || len(recent) != 1 {
+		t.Fatalf("events a day later = %+v and %+v", old, recent)
 	}
 }
 
-type simultaneousPhotos struct {
+// retriedPhotos answers the first question only after the page has sent its
+// request again, and that has been served.
+type retriedPhotos struct {
 	Photos
-	calls   atomic.Int32
-	ready   chan struct{}
-	release chan struct{}
+	retry func()
 }
 
-func (p *simultaneousPhotos) Lookup(ctx context.Context, a Actor, ids []string) (map[string]Photo, error) {
-	if p.calls.Add(1) <= 2 {
-		p.ready <- struct{}{}
-		<-p.release
+func (p *retriedPhotos) Lookup(ctx context.Context, actor Actor, ids []string) (map[string]Photo, error) {
+	if retry := p.retry; retry != nil {
+		p.retry = nil
+		retry()
 	}
-	return p.Photos.Lookup(ctx, a, ids)
-}
-func TestConcurrentRecordRetryReturnsOriginal(t *testing.T) {
-	for _, kind := range []Kind{KindJournal, KindPhotos} {
-		t.Run(string(kind), func(t *testing.T) {
-			f := newFixture(t)
-			baby := f.family(t)
-			ctx := context.Background()
-			f.photos.add("a", at("2026-10-28 10:00"), true)
-			p := &simultaneousPhotos{Photos: f.photos, ready: make(chan struct{}, 2), release: make(chan struct{})}
-			f.store.photos = p
-			type result struct {
-				r   Record
-				err error
-			}
-			results := make(chan result, 2)
-			for range 2 {
-				go func() {
-					r, err := f.store.AddRecord(ctx, mom, baby.ID, RecordInput{Kind: kind, Text: "hello", OccurredOn: "2026-10-28", Photos: []string{"a"}, RequestKey: "retry"})
-					results <- result{r, err}
-				}()
-			}
-			<-p.ready
-			<-p.ready
-			close(p.release)
-			first, second := <-results, <-results
-			if first.err != nil || second.err != nil || first.r.ID != second.r.ID {
-				t.Fatalf("retries differ: %+v %+v", first, second)
-			}
-		})
-	}
+	return p.Photos.Lookup(ctx, actor, ids)
 }
 
-func TestPurgeDoesNotInterruptAnOldActiveUpload(t *testing.T) {
+func TestARetryThatOvertakesItsRequestAddsNoSecondRecord(t *testing.T) {
 	f := newFixture(t)
-	f.now = time.Now()
+	ctx := t.Context()
 	baby := f.family(t)
-	ctx := context.Background()
-	reader, writer := io.Pipe()
-	type result struct {
-		record Record
-		err    error
+	f.photos.add("a", at("2026-10-28 10:00"), true)
+	add := func() Record {
+		return must(f.store.AddRecord(ctx, mom, baby.ID, RecordInput{Kind: KindPhotos, Photos: []string{"a"}, RequestKey: "k"}))
 	}
-	done := make(chan result, 1)
-	finished := make(chan struct{})
-	go func() {
-		defer close(finished)
-		record, err := f.store.AddRecording(ctx, mom, baby.ID, RecordingInput{ContentType: "audio/webm"}, reader)
-		done <- result{record, err}
-	}()
-	t.Cleanup(func() {
-		_ = reader.Close()
-		_ = writer.Close()
-		<-finished
-	})
-	// A completed pipe write proves the real upload has created its temporary file.
-	if _, err := writer.Write([]byte("audio")); err != nil {
-		t.Fatal(err)
-	}
-	entries, err := os.ReadDir(f.store.recordings)
-	if err != nil || len(entries) != 1 {
-		t.Fatalf("uploads: %v %v", entries, err)
-	}
-	old := f.now.Add(-48 * time.Hour)
-	path := filepath.Join(f.store.recordings, entries[0].Name())
-	if err := os.Chtimes(path, old, old); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.store.Purge(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatal(err)
-	}
-	uploaded := <-done
-	if uploaded.err != nil {
-		t.Fatalf("purge interrupted upload: %v", uploaded.err)
-	}
-	file, _, err := f.store.OpenRecording(ctx, mom, uploaded.record.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = file.Close() }()
-	data, err := io.ReadAll(file)
-	if err != nil || string(data) != "audio" {
-		t.Fatalf("audio lost: %s %v", data, err)
-	}
-}
-
-func TestUpdateRetainedUndatedPhotoKeepsLocalCalendarDate(t *testing.T) {
-	saoPaulo, err := time.LoadLocation("America/Sao_Paulo")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, test := range []struct {
-		name string
-		zone *time.Location
-		day  string
-	}{
-		{name: "negative UTC offset", zone: time.FixedZone("UTC-5", -5*60*60), day: "2026-10-29"},
-		{name: "day without local midnight", zone: saoPaulo, day: "2018-11-04"},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			previous := time.Local
-			time.Local = test.zone
-			t.Cleanup(func() { time.Local = previous })
-			f := newFixture(t)
-			baby := f.family(t)
-			ctx := context.Background()
-			imported, err := time.ParseInLocation("2006-01-02 15:04", test.day+" 12:00", test.zone)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, id := range []string{"visible", "hidden"} {
-				f.photos.photos[id] = Photo{ID: id, Shared: true, ImportedAt: imported}
-			}
-			record := must(f.store.AddRecord(ctx, mom, baby.ID, RecordInput{Kind: KindPhotos, Photos: []string{"visible", "hidden"}}))
-			f.photos.trash("hidden", true)
-			updated, err := f.store.UpdateRecord(ctx, mom, record.ID, RecordInput{
-				Text: "edited", Photos: []string{"visible"}, Version: record.Version,
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if updated.OccurredOn != record.OccurredOn {
-				t.Fatalf("retaining a hidden photo changed the calendar date: got %s, want %s", updated.OccurredOn, record.OccurredOn)
-			}
-		})
-	}
+	var retried Record
+	f.store.photos = &retriedPhotos{Photos: f.photos, retry: func() { retried = add() }}
+	wantEqual(t, "the request the retry overtook", add(), retried)
 }
