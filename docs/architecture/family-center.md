@@ -1,7 +1,6 @@
 # 家庭中心技术设计
 
 状态：M1 implemented；M2（认领、隐藏、从图库加入频道）未实现
-更新时间：2026-10-29
 
 产品行为以[家庭中心规格](../specs/family-center.md)为准；身份、照片与记录的归属见 [ADR 0029](../adr/0029-keep-the-baby-as-a-profile-and-channel-photos-in-the-shared-library.md)。
 
