@@ -267,7 +267,7 @@ describe("a place another window asks for", () => {
 
 describe("what is shown", () => {
   it("names each item's type, date and size, and counts the folder and the data volume", async () => {
-    const own = { spaceId: ownSpace.id, modifiedAt: "2025-03-04T05:06:00Z" };
+    const own = { spaceId: ownSpace.id, modifiedAt: new Date(2025, 2, 4, 13, 6).toISOString() };
     const volumes = [volume({ capacityBytes: 480 * 1024 ** 3, availableBytes: 278 * 1024 ** 3 })];
     const { user } = openFiles([folder("家庭", own), entry("报告.docx", { ...own, sizeBytes: 2048 })], {
       spaces: [ownSpace],
@@ -277,7 +277,7 @@ describe("what is shown", () => {
       within(await row(name))
         .getAllByRole("cell")
         .map((cell) => cell.textContent);
-    const date = expect.stringMatching(/^2025\/03\/04 \d\d:06$/);
+    const date = "2025/03/04 13:06";
     expect(await cells("家庭")).toEqual(["家庭文件夹", date, "文件夹", "—"]);
     expect(await cells("报告.docx")).toEqual(["报告.docx双击下载", date, "文档", "2.0 KiB"]);
     expect(await cells("图库")).toEqual(["图库快捷方式在相册中打开", "—", "快捷方式", "—"]);
