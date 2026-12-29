@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse } from "msw";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
@@ -617,7 +617,9 @@ describe("VersionsDialog", () => {
 
   it("copies a version beside the file under a new name", async () => {
     const restored = restores(({ body }) => ({ ...plan, id: "file:copy", name: body.name }));
+    const slow = deferred<void>();
     server.use(
+      http.post("/api/v1/snapshots/{snapshotId}/entries/{entryId}/restore", () => slow.promise),
       ...backupHandlers({ versions: () => versions(plan.id) }),
       // The copy goes beside the file, into 文档.
       ...filesHandlers({
@@ -644,7 +646,21 @@ describe("VersionsDialog", () => {
     const name = within(restore).getByRole("textbox", { name: "恢复后的名称" }) as HTMLInputElement;
     expect(name.value).toMatch(/^计划 \(恢复 \d\d-\d\d \d\d\.\d\d\)\.docx$/);
     await waitFor(() => expect(within(restore).getByText("个人空间 / 文档")).toBeTruthy());
-    await user.click(within(restore).getByRole("button", { name: "恢复" }));
+
+    // Closing 历史版本 would lose the result of a copy left to the background, so
+    // a slow one keeps its dialog.
+    const submit = within(restore).getByRole("button", { name: "恢复" });
+    await waitFor(() => expect(submit).toBeEnabled());
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      fireEvent.click(submit);
+      await act(() => vi.advanceTimersByTimeAsync(2000));
+      expect(within(restore).getByRole("button", { name: "正在恢复…" })).toBeDisabled();
+      expect(within(restore).queryByRole("button", { name: "在后台继续" })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+      slow.resolve();
+    }
 
     expect(await screen.findByText(`已另存为“${name.value}”。`)).toBeTruthy();
     expect(restored.sent).toEqual([

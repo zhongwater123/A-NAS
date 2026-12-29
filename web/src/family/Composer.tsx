@@ -80,7 +80,10 @@ export function Composer({
   const [occurredOn, setOccurredOn] = useState(editing?.occurredOn ?? draft.milestone?.date ?? today());
   const [text, setText] = useState(editing?.text ?? draft.text ?? "");
   const [kept, setKept] = useState(editing?.photos ?? []);
-  const [files, setFiles] = useState<Pending[]>(() => pendingOf(draft.files ?? []));
+  const [files, setFiles] = useState<Pending[]>(() => pendingOf(draft.files ?? [], maxPhotos));
+  // How many of the files last added were left out, being over the limit:
+  // the record is refused with more, after all of them were uploaded.
+  const [leftOut, setLeftOut] = useState(Math.max(0, (draft.files?.length ?? 0) - maxPhotos));
   const [picked, setPicked] = useState<PhotoAsset[]>([]);
   const [choosing, setChoosing] = useState(false);
   // The shared copies made of picked photos, kept for another try.
@@ -158,8 +161,10 @@ export function Composer({
   // The list is read at once: the picker empties its FileList for the next
   // choice before React runs an update that is not the first in line.
   const addFiles = (list: FileList | File[]) => {
-    const added = pendingOf(list);
+    const room = maxPhotos - photoCount;
+    const added = pendingOf(list, room);
     setFiles((current) => [...current, ...added]);
+    setLeftOut(Math.max(0, list.length - room));
   };
 
   // sharedLibrary is where a record's photos live.
@@ -344,7 +349,13 @@ export function Composer({
       onClose={onClose}
       footer={
         <>
-          <span className={styles.fcGrow} />
+          {leftOut > 0 ? (
+            <p className={`${styles.fcProblem} ${styles.fcGrow}`} role="alert">
+              最多放 {maxPhotos} 张，超出的 {leftOut} 张没有加入
+            </p>
+          ) : (
+            <span className={styles.fcGrow} />
+          )}
           <ModalClose className={styles.fcSecondary} disabled={busy}>
             取消
           </ModalClose>
@@ -552,10 +563,10 @@ export function Composer({
   );
 }
 
-// pendingOf lists chosen files to upload, with a preview for the images a
-// browser shows.
-function pendingOf(list: FileList | File[]): Pending[] {
-  return [...list].map((file) => ({
+// pendingOf lists the first chosen files, as many as there is room for, to
+// upload, with a preview for the images a browser shows.
+function pendingOf(list: FileList | File[], room: number): Pending[] {
+  return [...list].slice(0, room).map((file) => ({
     key: `${file.name}-${file.size}-${file.lastModified}-${Math.random()}`,
     file,
     preview: file.type.startsWith("image/") && !/hei[cf]$/i.test(file.name) ? URL.createObjectURL(file) : undefined,

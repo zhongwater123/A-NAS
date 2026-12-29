@@ -45,7 +45,7 @@ export function Trash({
   });
   const change = useMutation({
     mutationFn: ({ page, purge }: { page: WorkspaceTrashedPage; purge: boolean }) =>
-      purge ? purgePage(page.id) : restorePage(page.id),
+      purge ? purgePage(page) : restorePage(page.id),
     onSuccess: (_, { page, purge }) =>
       kit.toast({ text: purge ? `已彻底删除“${page.title}”` : `已恢复“${page.title}”` }),
     onError: (error) => kit.toast({ text: errorText(error, "workspace"), tone: "error" }),

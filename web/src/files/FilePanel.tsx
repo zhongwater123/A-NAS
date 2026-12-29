@@ -17,6 +17,7 @@ import type { FileEntry, Space } from "../api.generated";
 import { VersionsDialog } from "../backup/VersionsDialog";
 import { useWindowActive } from "../desktop/windowActivation";
 import { nameErrorText, nameProblem } from "../lib/fileNames";
+import { composing } from "../lib/keys";
 import { carriesFiles, type PickedFile } from "../lib/pickedFiles";
 import { spaceLabel as kindLabel } from "../lib/spaces";
 import { lastPointerWasTouch, touchScreen } from "../lib/touch";
@@ -198,7 +199,6 @@ export function FilePanel({
   const unverified = receiptTarget && (loading || Boolean(listingError || spaceError || receiptSpaceMissing));
   const [query, setQuery] = useState("");
   const [view, setView] = useState<FileView>("list");
-  const [viewMenuOpen, setViewMenuOpen] = useState(false);
   // Shift keeps the last-clicked anchor even if a modifier click deselected it.
   const [selectedItemID, setSelectedItemID] = useState("");
   const [selectedItemIDs, setSelectedItemIDs] = useState<string[]>([]);
@@ -307,17 +307,16 @@ export function FilePanel({
     if (intent) intentHandled(intent);
   }, [intent]);
   useEffect(() => {
-    if (!pendingDelete && !renaming && !viewMenuOpen && !uploadMenuOpen) return;
+    if (!pendingDelete && !renaming && !uploadMenuOpen) return;
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || activity) return;
+      if (event.key !== "Escape" || activity || composing(event)) return;
       setPendingDelete(undefined);
       setRenaming(undefined);
-      setViewMenuOpen(false);
       setUploadMenuOpen(false);
     };
     window.addEventListener("keydown", closeOnEscape);
     return () => window.removeEventListener("keydown", closeOnEscape);
-  }, [pendingDelete, renaming, viewMenuOpen, uploadMenuOpen, activity]);
+  }, [pendingDelete, renaming, uploadMenuOpen, activity]);
   useEffect(() => {
     if (!contextMenu) return;
     const close = () => setContextMenu(undefined);
@@ -1086,8 +1085,6 @@ export function FilePanel({
           onOrder={saveOrder}
           view={view}
           onView={setView}
-          viewMenuOpen={viewMenuOpen}
-          onViewMenuOpen={setViewMenuOpen}
           activity={activity}
         />
         <FileOrderBar

@@ -233,10 +233,10 @@ func (s *Service) ReconcileVisibleSpaces(ctx context.Context, actor accounts.Use
 				return err
 			}
 		}
-		if err := s.reconcileSambaTrash(ctx, actor, space, root); err != nil {
+		if err := s.purgeExpiredTrash(ctx, actor.ID, space.ID, root); err != nil {
 			return err
 		}
-		if err := s.purgeExpiredTrash(ctx, actor.ID, space.ID, root); err != nil {
+		if err := s.reconcileSambaTrash(ctx, actor, space, root); err != nil {
 			return err
 		}
 	}
@@ -532,10 +532,10 @@ func (s *Service) ListTrash(ctx context.Context, actor accounts.User) ([]TrashIt
 		if authorizeErr != nil {
 			return nil, authorizeErr
 		}
-		if err := s.reconcileSambaTrash(ctx, actor, space, root); err != nil {
+		if err := s.purgeExpiredTrash(ctx, actor.ID, space.ID, root); err != nil {
 			return nil, err
 		}
-		if err := s.purgeExpiredTrash(ctx, actor.ID, space.ID, root); err != nil {
+		if err := s.reconcileSambaTrash(ctx, actor, space, root); err != nil {
 			return nil, err
 		}
 	}
@@ -661,7 +661,20 @@ func (s *Service) purgeTrashContent(ctx context.Context, spaceID, root, trashID,
 		return false, err
 	}
 	defer done()
-	err = s.fs.RemoveAll(ctx, filepath.Join(root, filepath.FromSlash(trashRelative)))
+	// The rows can outlive the file: a purge stopped between the two. Samba then
+	// puts the next file deleted under that name and folder at the same path. It
+	// is not this item: only the rows go, and the next import gives the file its
+	// own date. A Web item's path is never used again.
+	var inode uint64
+	if err := s.store.db.QueryRowContext(ctx, "SELECT e.inode FROM trash t JOIN entries e ON e.id = t.entry_id WHERE t.id = ?",
+		trashID).Scan(&inode); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	target := filepath.Join(root, filepath.FromSlash(trashRelative))
+	info, err := s.fs.Lstat(ctx, target)
+	if err == nil && (info.Inode == inode || path.Base(path.Dir(trashRelative)) == safeSegment(trashID)) {
+		err = s.fs.RemoveAll(ctx, target)
+	}
 	if errors.Is(err, ErrForbidden) || errors.Is(err, fs.ErrPermission) {
 		return false, nil
 	}

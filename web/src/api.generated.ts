@@ -1339,7 +1339,7 @@ export interface paths {
         };
         /**
          * A download's content, sent as an attachment and followed as it is sent
-         * @description A single file honours Range and If-Range, so a browser resumes it after a dropped connection; an archive is streamed and starts over. Once the response began, a failure or a cancellation cuts the connection, so the browser never keeps a truncated file as complete. A request that starts at or before the point reached takes over from a connection that has stalled; any other request while one is being sent answers transfer_state.
+         * @description A single file honours Range, and If-Range with its ETag, so a browser resumes it after a dropped connection and gets the whole file when it changed since; an archive is streamed and starts over. Once the response began, a failure or a cancellation cuts the connection, so the browser never keeps a truncated file as complete. A request that starts at or before the point reached takes over from a connection that has stalled; any other request while one is being sent answers transfer_state.
          */
         get: operations["getDownloadContent"];
         put?: never;
@@ -2668,7 +2668,7 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** Remove a page in the trash and all its versions for good. Only the account that uploaded it and administrators may (403 forbidden); a page not in the trash is 404 */
+        /** Remove a page in the trash and all its versions for good. Only the account that uploaded it and administrators may (403 forbidden); a page not in the trash is 404, one restored and deleted again since deletedAt is 409 deleted_again */
         delete: operations["purgeWorkspacePage"];
         options?: never;
         head?: never;
@@ -4242,7 +4242,7 @@ export interface paths {
         get: operations["listPhotoTrash"];
         put?: never;
         post?: never;
-        /** Permanently delete every trashed photo asset the caller may purge */
+        /** Permanently delete the listed photo assets the caller may purge; one trashed after the list was read stays */
         delete: operations["emptyPhotoTrash"];
         options?: never;
         head?: never;
@@ -15841,7 +15841,10 @@ export interface operations {
     };
     purgeWorkspacePage: {
         parameters: {
-            query?: never;
+            query: {
+                /** @description The page's deletedAt on the trash the caller confirmed, unchanged */
+                deletedAt: string;
+            };
             header: {
                 "X-CSRF-Token": components["parameters"]["CSRFToken"];
             };
@@ -15859,8 +15862,10 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["ProductError"];
             403: components["responses"]["ProductError"];
             404: components["responses"]["ProductError"];
+            409: components["responses"]["ProductError"];
             503: components["responses"]["ProductError"];
         };
     };
@@ -19076,7 +19081,10 @@ export interface operations {
     };
     emptyPhotoTrash: {
         parameters: {
-            query?: never;
+            query: {
+                /** @description The newest trash.trashedAt on the list the caller confirmed, unchanged */
+                trashedUntil: string;
+            };
             header: {
                 "X-CSRF-Token": components["parameters"]["CSRFToken"];
             };
@@ -19098,6 +19106,7 @@ export interface operations {
                     };
                 };
             };
+            400: components["responses"]["ProductError"];
         };
     };
     deletePhotoDirectory: {

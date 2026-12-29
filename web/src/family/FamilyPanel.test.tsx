@@ -1025,6 +1025,24 @@ describe("FamilyPanel", () => {
     expect(within(dialog).getByText("clip.mp4")).toBeTruthy();
   });
 
+  it("leaves out the dropped files a record has no room for, and says so", async () => {
+    server.use(...familyHandlers());
+    render(<FamilyPanel userId="user:mom" onShowPhoto={vi.fn()} />);
+    const clips = Array.from({ length: 201 }, (_, i) => new File(["clip"], `clip${i}.mp4`, { type: "video/mp4" }));
+    const drop = (target: Element, files: File[]) =>
+      fireEvent.drop(target, { dataTransfer: { files, types: ["Files"] } });
+    drop((await screen.findByRole("complementary", { name: "小米粒的资料" })).parentElement!, clips);
+    const dialog = await screen.findByRole("dialog", { name: "记录照片视频" });
+    expect(within(dialog).getAllByText(/^clip/)).toHaveLength(200);
+    expect(within(dialog).getByText("最多放 200 张，超出的 1 张没有加入")).toBeTruthy();
+
+    // A file taken off makes room for one.
+    fireEvent.click(within(dialog).getByRole("button", { name: "移除 clip0.mp4" }));
+    drop(within(dialog).getByRole("button", { name: "添加文件" }), clips.slice(0, 2));
+    expect(within(dialog).getAllByText(/^clip/)).toHaveLength(200);
+    expect(within(dialog).getByText("最多放 200 张，超出的 1 张没有加入")).toBeTruthy();
+  });
+
   describe("从相册选择", () => {
     // The photo grid lays out only in an element of some size.
     sizedScrollers({ height: 600, width: 900 });

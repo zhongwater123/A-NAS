@@ -29,7 +29,7 @@ import {
   runErrorText,
   spaceAudience,
   suggestedTiers,
-  type Tier,
+  tierHours,
   tierLabel,
   tierOrder,
   tiersFor,
@@ -710,7 +710,6 @@ const zones: { until: number; label: string }[] = [
   { until: 730, label: "1 个月" },
   { until: 8760, label: "1 年" },
 ];
-const tierHours: Record<Tier, number> = { hourly: 1, daily: 24, weekly: 168, monthly: 730 };
 const frequencyHours: Record<Frequency, number> = { hourly: 1, daily: 24, weekly: 168 };
 
 // restorePoints estimates the ages, in hours, of the scheduled snapshots a

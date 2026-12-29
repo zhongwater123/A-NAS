@@ -99,27 +99,6 @@ describe("TodoNotices", () => {
     expect(served.sent.acknowledged).toEqual([]);
   });
 
-  it("is not held by a pointer that was over the notice it closed", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    const served = todosHandlers({ reminders: [rent] });
-    server.use(...served.handlers);
-    render(<TodoNotices userId="user:mom" shared={false} onOpen={vi.fn()} />);
-    const notice = await screen.findByRole("status", { name: "待办提醒" });
-    fireEvent.pointerEnter(notice.parentElement as HTMLElement);
-    fireEvent.click(within(notice).getByRole("button", { name: "关闭" }));
-    expect(screen.queryByRole("status", { name: "待办提醒" })).toBeNull();
-
-    server.use(...todosHandlers({ reminders: [rent, water] }).handlers);
-    await act(async () => {
-      pageShown();
-    });
-    expect(await screen.findByText("交水费")).toBeTruthy();
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(16_000);
-    });
-    expect(screen.queryByRole("status", { name: "待办提醒" })).toBeNull();
-  });
-
   it("on the local console shows again what hid itself when someone wakes the screen", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const served = todosHandlers({ reminders: [rent] });

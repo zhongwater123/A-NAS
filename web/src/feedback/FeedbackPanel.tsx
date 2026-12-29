@@ -13,6 +13,7 @@ import {
 import { useId, useState } from "react";
 
 import { APIError } from "../api/client";
+import { composing } from "../lib/keys";
 import { PersonAvatar } from "../people/PersonAvatar";
 import { nameOfAccount, person, usePeople } from "../people/people";
 import {
@@ -123,7 +124,7 @@ export function FeedbackPanel({
           role="dialog"
           aria-label="问题反馈"
           onKeyDown={(event) => {
-            if (event.key === "Escape") close();
+            if (event.key === "Escape" && !composing(event.nativeEvent)) close();
           }}
         >
           <header className={styles.fbHead}>

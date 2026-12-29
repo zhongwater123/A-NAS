@@ -300,8 +300,15 @@ export const restorePhoto = (assetId: string) =>
 export const purgePhoto = (assetId: string) => call(client.DELETE("/api/v1/photos/trash/{assetId}", asset(assetId)));
 export const listPhotoTrash = async (libraryId: string, signal?: AbortSignal) =>
   (await call(client.GET("/api/v1/photos/libraries/{libraryId}/trash", { ...library(libraryId), signal }))).items;
-export const emptyPhotoTrash = async (libraryId: string) =>
-  (await call(client.DELETE("/api/v1/photos/libraries/{libraryId}/trash", library(libraryId)))).purged;
+// emptyPhotoTrash leaves photos trashed after trashedUntil in the trash.
+export const emptyPhotoTrash = async (libraryId: string, trashedUntil: string) =>
+  (
+    await call(
+      client.DELETE("/api/v1/photos/libraries/{libraryId}/trash", {
+        params: { path: { libraryId }, query: { trashedUntil } },
+      }),
+    )
+  ).purged;
 
 export const listAlbums = async (libraryId: string, signal?: AbortSignal) =>
   (await call(client.GET("/api/v1/photos/libraries/{libraryId}/albums", { ...library(libraryId), signal }))).items;

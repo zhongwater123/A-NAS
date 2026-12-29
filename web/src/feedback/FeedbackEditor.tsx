@@ -12,6 +12,7 @@ import {
   useState,
 } from "react";
 
+import { composing } from "../lib/keys";
 import { IMAGE_TYPES, MAX_IMAGE_BYTES, MAX_IMAGES, MAX_TEXT } from "./api";
 import { captureDesktop } from "./capture";
 import type { AddedImage, Draft } from "./draft";
@@ -180,6 +181,7 @@ export function FeedbackEditor({
     onSubmit();
   };
   const keyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (composing(event.nativeEvent)) return;
     if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
       event.preventDefault();
       submit();

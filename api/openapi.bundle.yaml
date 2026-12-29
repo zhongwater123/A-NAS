@@ -2245,7 +2245,7 @@ paths:
     get:
       operationId: getDownloadContent
       summary: A download's content, sent as an attachment and followed as it is sent
-      description: A single file honours Range and If-Range, so a browser resumes it after a dropped connection; an archive is streamed and starts over. Once the response began, a failure or a cancellation cuts the connection, so the browser never keeps a truncated file as complete. A request that starts at or before the point reached takes over from a connection that has stalled; any other request while one is being sent answers transfer_state.
+      description: A single file honours Range, and If-Range with its ETag, so a browser resumes it after a dropped connection and gets the whole file when it changed since; an archive is streamed and starts over. Once the response began, a failure or a cancellation cuts the connection, so the browser never keeps a truncated file as complete. A request that starts at or before the point reached takes over from a connection that has stalled; any other request while one is being sent answers transfer_state.
       parameters:
         - $ref: '#/components/parameters/TransferID'
         - name: Range
@@ -4815,15 +4815,26 @@ paths:
       - $ref: '#/components/parameters/WorkspacePageID'
     delete:
       operationId: purgeWorkspacePage
-      summary: Remove a page in the trash and all its versions for good. Only the account that uploaded it and administrators may (403 forbidden); a page not in the trash is 404
+      summary: Remove a page in the trash and all its versions for good. Only the account that uploaded it and administrators may (403 forbidden); a page not in the trash is 404, one restored and deleted again since deletedAt is 409 deleted_again
       parameters:
         - $ref: '#/components/parameters/CSRFToken'
+        - name: deletedAt
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date-time
+          description: The page's deletedAt on the trash the caller confirmed, unchanged
       responses:
         '204':
           description: Removed for good
+        '400':
+          $ref: '#/components/responses/ProductError'
         '403':
           $ref: '#/components/responses/ProductError'
         '404':
+          $ref: '#/components/responses/ProductError'
+        '409':
           $ref: '#/components/responses/ProductError'
         '503':
           $ref: '#/components/responses/ProductError'
@@ -7716,10 +7727,17 @@ paths:
                       $ref: '#/components/schemas/PhotoAsset'
     delete:
       operationId: emptyPhotoTrash
-      summary: Permanently delete every trashed photo asset the caller may purge
+      summary: Permanently delete the listed photo assets the caller may purge; one trashed after the list was read stays
       parameters:
         - $ref: '#/components/parameters/PhotoLibraryID'
         - $ref: '#/components/parameters/CSRFToken'
+        - name: trashedUntil
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date-time
+          description: The newest trash.trashedAt on the list the caller confirmed, unchanged
       responses:
         '200':
           description: Number of purged assets
@@ -7734,6 +7752,8 @@ paths:
                   purged:
                     type: integer
                     minimum: 0
+        '400':
+          $ref: '#/components/responses/ProductError'
   /api/v1/photos/directories/{directoryId}:
     patch:
       operationId: changePhotoDirectory

@@ -5,10 +5,12 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import type { FileEntry, Snapshot, SnapshotEntry, SnapshotMatch } from "../api.generated";
 import { onRestored } from "../files/changes";
+import { nameProblem } from "../lib/fileNames";
 import { backupHandlers, type Restore, schedule } from "../test/handlers/backup";
 import { entry, filesHandlers, folder, sharedSpace } from "../test/handlers/files";
 import { apiError, http, server } from "../test/server";
 import { BackupCenter } from "./BackupCenter";
+import { defaultSnapshotName } from "./format";
 import { RestoreDialog } from "./RestoreDialog";
 import { RestoreUnconfirmed, restoreCopy } from "./restoreCopy";
 import { VersionsDialog } from "./VersionsDialog";
@@ -17,7 +19,7 @@ const instant = "2026-10-15T08:00:00Z";
 const snapshot: Snapshot = {
   id: "snapshot:1",
   spaceId: sharedSpace.id,
-  name: "十月归档",
+  name: defaultSnapshotName(new Date(instant)),
   origin: "manual",
   createdBy: "user:owner",
   createdAt: instant,
@@ -144,6 +146,13 @@ describe("ordinary snapshot restore receipts", () => {
     },
   );
 
+  it("offers a folder name the server accepts for a whole snapshot", async () => {
+    setup(() => HttpResponse.error());
+    const { targetName } = await start("whole");
+    expect(targetName).toMatch(/^手动快照 2026-10-15 /);
+    expect(nameProblem(targetName)).toBeUndefined();
+  });
+
   it("keeps a background result and its destination after changing pages", async () => {
     let release!: () => void;
     const held = new Promise<void>((resolve) => (release = resolve));
@@ -231,6 +240,25 @@ describe("ordinary snapshot restore receipts", () => {
     expect(heard).not.toHaveBeenCalled();
     expect(sent).toHaveLength(1);
     expect(sent[0].body).not.toHaveProperty("replace");
+  });
+
+  it("restores what its own dialog shows while another window has one open", async () => {
+    const { sent } = setup(() => HttpResponse.error());
+    const user = userEvent.setup();
+    render(
+      [sourceFolder, file].map((source) => (
+        <RestoreDialog
+          key={source.id}
+          request={{ space: sharedSpace, snapshot, entry: source, folders: [] }}
+          onClose={vi.fn()}
+          onRestored={vi.fn()}
+        />
+      )),
+    );
+    const submit = within(screen.getByRole("dialog", { name: "恢复文件" })).getByRole("button", { name: /^恢复$/ });
+    await waitFor(() => expect(submit).toBeEnabled());
+    await user.click(submit);
+    await waitFor(() => expect(sent.map(({ entryId }) => entryId)).toEqual([file.id]));
   });
 
   it("cannot leave a pending request through the recycle-bin shortcut", async () => {
