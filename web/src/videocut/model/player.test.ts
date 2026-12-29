@@ -1164,33 +1164,137 @@ describe("the pictures it keeps", () => {
   );
 
   it("warms another ready shot in the current part as soon as playback is paused (#955)", () => {
-    const { player, videos, close } = previewPool([1, 1, 1]);
-    const hasThirdProxy = () => videos.some((video) => video.src.endsWith("/asset-2/proxy"));
+    const { player, videos, audio, store, close } = previewPool([1, 1, 1, 1]);
+    const hasFirstProxy = () => videos.some((video) => video.src.endsWith("/asset-0/proxy"));
 
+    // Played from the third shot: the first is in the part, but not to come.
+    store.set({ playhead: 2 });
     player.play();
+    songAt(audio, 2.1);
     load(videos[player.getView().front]);
     load(videos[player.getView().next]);
     expect(player.getView().playing).toBe(true);
-    expect(hasThirdProxy()).toBe(false);
+    expect(hasFirstProxy()).toBe(false);
 
     player.pause();
 
-    expect(hasThirdProxy()).toBe(true);
+    expect(hasFirstProxy()).toBe(true);
     close();
   });
 
+  describe("while the film plays", () => {
+    const network = (loading: (element: HTMLMediaElement) => boolean) =>
+      vi.spyOn(HTMLMediaElement.prototype, "networkState", "get").mockImplementation(function (this: HTMLMediaElement) {
+        return loading(this) ? HTMLMediaElement.NETWORK_LOADING : HTMLMediaElement.NETWORK_IDLE;
+      });
+    const film = (parts: number[]) => {
+      const pool = previewPool(parts);
+      const pictureOf = (index: number) =>
+        pool.videos.find((video) => video.getAttribute("src")?.endsWith(`/asset-${index}/proxy`));
+      const loadShot = (index: number, ok = true) => load(found(pictureOf(index), `shot ${index}`), ok);
+      return { ...pool, pictureOf, loadShot };
+    };
+
+    it("loads the two shots after the next, across parts, one at a time and after the front and the next", () => {
+      const { player, pictureOf, loadShot, close } = film([1, 1, 2, 2, 2, 2]);
+      player.play();
+      loadShot(0);
+      expect(pictureOf(2)).toBeUndefined();
+      loadShot(1);
+      expect(pictureOf(2)).toBeDefined();
+      expect(pictureOf(3)).toBeUndefined();
+      loadShot(2);
+      expect(pictureOf(3)).toBeDefined();
+      loadShot(3);
+      expect(pictureOf(4)).toBeUndefined();
+      close();
+    });
+
+    it("keeps one still loading as the shots before it turn, and turns to it without loading it again", () => {
+      const { player, audio, videos, pictureOf, loadShot, close } = film([1, 1, 1, 1, 1, 1]);
+      network((element) => element === pictureOf(3) && !loaded.get(element));
+      player.play();
+      for (const shot of [0, 1, 2]) loadShot(shot);
+      const slow = found(pictureOf(3), "shot 3");
+      const sources = vi.spyOn(HTMLMediaElement.prototype, "src", "set");
+      songAt(audio, 1.1);
+      expect(pictureOf(3)).toBe(slow);
+      songAt(audio, 2.1);
+      expect(videos[player.getView().next]).toBe(slow);
+      load(slow);
+      songAt(audio, 3.1);
+      expect(videos[player.getView().front]).toBe(slow);
+      expect(player.getView().picture).toBe(true);
+      expect(sources.mock.contexts).not.toContain(slow);
+      close();
+    });
+
+    it("never takes the picture of a shot in use or to come, however long the film", () => {
+      const count = 14;
+      const { player, audio, videos, pictureOf, close } = film(Array.from({ length: count }, () => 1));
+      // A new address has nothing loaded.
+      const setSource = found(Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "src")?.set, "setter");
+      vi.spyOn(HTMLMediaElement.prototype, "src", "set").mockImplementation(function (
+        this: HTMLMediaElement,
+        url: string,
+      ) {
+        loaded.delete(this);
+        setSource.call(this, url);
+      });
+      player.play();
+      for (let shot = 0; shot < count; shot++) {
+        songAt(audio, shot + 0.1);
+        for (let turn = 0; turn < 4; turn++) videos.forEach((video) => video.getAttribute("src") && load(video));
+        expect(videos[player.getView().front]).toBe(pictureOf(shot));
+        for (const to of [1, 2, 3]) if (shot + to < count) expect(pictureOf(shot + to)).toBeDefined();
+      }
+      close();
+    });
+
+    it("leaves the network to the front and the next while either still loads", () => {
+      const { player, videos, pictureOf, close } = film([1, 1, 1, 1]);
+      let slow = true;
+      network((element) => slow && element === pictureOf(1));
+      player.play();
+      load(videos[player.getView().front]);
+      const next = videos[player.getView().next];
+      // A first frame, and no more than that yet.
+      loaded.set(next, HTMLMediaElement.HAVE_CURRENT_DATA);
+      next.dispatchEvent(new Event("loadeddata"));
+      expect(pictureOf(2)).toBeUndefined();
+      slow = false;
+      next.dispatchEvent(new Event("suspend"));
+      expect(pictureOf(2)).toBeDefined();
+      close();
+    });
+
+    it("lets one still loading go on a jump past it, and passes over one whose proxy is not made", () => {
+      const { player, assets, store, pictureOf, loadShot, close } = film([1, 1, 1, 1, 1, 1, 1, 1]);
+      player.setProxies(assets.map((asset, i) => (i === 2 ? { ...asset, proxy: "pending" as const } : asset)));
+      network((element) => !loaded.get(element));
+      player.play();
+      loadShot(0);
+      loadShot(1);
+      expect(pictureOf(2)).toBeUndefined();
+      expect(pictureOf(3)).toBeDefined();
+      store.set({ playhead: 6.5 });
+      expect(pictureOf(3)).toBeUndefined();
+      close();
+    });
+  });
+
   it("does not warm the previous part when the song crosses a part boundary before pausing (#955)", () => {
-    const { player, videos, audio, store, close } = previewPool([1, 1, 1, 2]);
+    const { player, videos, audio, store, close } = previewPool([1, 1, 1, 1, 1, 2]);
 
     player.play();
     load(videos[player.getView().front]);
     load(videos[player.getView().next]);
     // The clock advanced without a timeupdate or animation frame yet.
-    audio.currentTime = 3;
+    audio.currentTime = 5;
     player.pause();
 
     expect(store.get().activePart).toBe(2);
-    expect(videos.some((video) => video.src.endsWith("/asset-2/proxy"))).toBe(false);
+    for (const shot of [3, 4]) expect(videos.some((video) => video.src.endsWith(`/asset-${shot}/proxy`))).toBe(false);
     close();
   });
 

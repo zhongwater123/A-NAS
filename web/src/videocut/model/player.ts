@@ -2,7 +2,10 @@
 // decision 1). Nothing is rendered: the song plays in one <audio>, and its
 // time, less where in the song the film starts, is the playhead. The front
 // and next pictures take turns. The next waits at its in point, so the turn
-// is made on the song's time, without waiting for a seek. The song never
+// is made on the song's time, without waiting for a seek. While the film
+// plays, the shots after the next are loaded too, one at a time and only
+// once those two have what they need (prepareAhead): a bar is not always
+// long enough to load a shot in. The song never
 // waits for a picture: a shot whose video has not loaded, or cannot be,
 // shows grey and 加载中 while the song goes on.
 //
@@ -42,6 +45,10 @@ const EARLY = 1;
 // as showing it when the browser tells no frame of it (not called for a
 // hidden <video>).
 const SETTLE = 100;
+// How many shots after the next are loaded while the film plays. With the
+// shot in front, the one it came from in a transition and the next, they
+// leave one of the six pictures to spare.
+const AHEAD = 2;
 
 // A jump's picture in front, seeking to at: until the browser shows its
 // frame there, the frame it has is not the shot's (#952: waiting at its in
@@ -466,7 +473,7 @@ export class FilmPlayer {
     const audio = this.audio;
     if (!film || !audio || this.view.playing) return;
     for (const picture of this.pictures) {
-      if (!this.inUse(picture) && this.loading(picture)) this.unload(picture);
+      if (!this.inUse(picture) && !this.isAhead(picture) && this.loading(picture)) this.unload(picture);
     }
     // Played to the end, it stays on the last frame; played again from
     // there, it starts from the beginning (the product manager's decision
@@ -675,6 +682,9 @@ export class FilmPlayer {
         if (picture === turned || picture === leaving) continue;
         halt(picture.element);
         if (picture === behind || picture === keep || picture.proxy === undefined) continue;
+        // Played on into this shot, one loading for a shot soon to come goes
+        // on. After a jump the shot jumped to has the network to itself.
+        if (!jump && this.view.playing && this.isAhead(picture)) continue;
         // Leave at most the previous foreground transfer in flight while
         // paused so a quick return to it keeps the already decoded frame.
         const returning = !this.view.playing && picture === previous && hasFrame(picture);
@@ -1016,13 +1026,62 @@ export class FilmPlayer {
     return picture.proxy !== undefined && picture.element.networkState === HTMLMediaElement.NETWORK_LOADING;
   }
 
+  // ahead is the shots after the next that are loaded while the film plays.
+  private ahead(): readonly Shot[] {
+    return this.film?.shots.slice(this.shown + 2, this.shown + 2 + AHEAD) ?? [];
+  }
+
+  private isAhead(picture: Picture) {
+    return picture.shot !== undefined && this.ahead().some((shot) => keyOf(shot) === picture.shot);
+  }
+
+  // hasEnough is whether a picture needs the network no more than it gets:
+  // the browser expects to play it through, or has stopped loading it.
+  private hasEnough(picture: Picture) {
+    if (picture.failed) return true;
+    return (
+      picture.element.readyState >= HTMLMediaElement.HAVE_ENOUGH_DATA || (picture.framed && !this.loading(picture))
+    );
+  }
+
+  // While the film plays, load the shots after the next, one at a time and
+  // the soonest first, once the shot in front and the next have enough.
+  // Loaded only as the next shot, a video had one shot's time to come, about
+  // a bar of the song, and the cut to one that took longer was seen late.
+  private prepareAhead() {
+    const film = this.film;
+    const front = this.pictures[this.view.front];
+    if (!film || !front || this.offline || this.dragging || this.layLater || !this.hasEnough(front)) return;
+    if (this.next && this.proxyOf(film.shots[this.shown + 1]) === "ready" && !this.hasEnough(this.next)) return;
+    const ahead = this.ahead().filter((shot) => this.proxies.get(shot.assetId) === "ready");
+    for (const shot of ahead) {
+      const laid = this.pictures.find((picture) => picture.shot === keyOf(shot));
+      if (laid && this.hasEnough(laid)) continue;
+      if (laid) return;
+      const proxy = proxyURL(film.workId, shot.assetId);
+      const spares = this.pictures.filter(
+        (picture) => !this.inUse(picture) && picture !== this.pictures[this.view.visible] && !this.isAhead(picture),
+      );
+      const spare =
+        spares.find((picture) => picture.proxy === proxy && loadedWell(picture)) ??
+        spares.find((picture) => picture.proxy === undefined || picture.failed) ??
+        spares.sort((a, b) => a.used - b.used)[0];
+      if (!spare) return;
+      this.load(spare, shot);
+      spare.used = ++this.pictureUse;
+      return;
+    }
+  }
+
   // While paused, the visible part is where the next click can land. Prepare
   // one ready proxy at a time once the active requests no longer need the network.
+  // While playing, what comes next is (prepareAhead).
   private preparePart() {
+    if (this.view.playing) return this.prepareAhead();
     const film = this.film;
     const part = film?.shots[this.shown]?.part;
     const front = this.pictures[this.view.front];
-    if (!film || part === undefined || !front || this.view.playing || this.offline || this.dragging) return;
+    if (!film || part === undefined || !front || this.offline || this.dragging) return;
     const nextNeedsFrame =
       this.next && !this.next.failed && this.proxyOf(film.shots[this.shown + 1]) === "ready" && !hasFrame(this.next);
     if (!hasFrame(front) || nextNeedsFrame || this.pictures.some((picture) => this.loading(picture))) {
