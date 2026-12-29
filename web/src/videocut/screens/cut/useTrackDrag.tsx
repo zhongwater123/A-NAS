@@ -18,14 +18,16 @@ export function insertionSlot(source: number, target: number, after: boolean) {
 
 // Pointer capture keeps a drag local to this studio, including when two
 // projects are open. No file or asset identifier goes on the OS clipboard.
-export function useTrackDrag(timeline: Timeline, slot: number) {
+// A candidate dragged is the selected shot's, which stay keeps selected; its
+// button leaving the page ends the drag.
+export function useTrackDrag(timeline: Timeline, stay: () => void) {
   const { workId, store, editor, player } = useCutScreen();
   const row = useRef<HTMLDivElement>(null);
   const ghost = useRef<HTMLDivElement>(null);
   const marker = useRef<HTMLDivElement>(null);
   const cancel = useRef<() => void>(undefined);
   const suppress = useRef(false);
-  useLayoutEffect(() => () => cancel.current?.(), [workId, timeline.revision, slot]);
+  useLayoutEffect(() => () => cancel.current?.(), [workId, timeline.revision]);
 
   function begin(event: ReactPointerEvent<HTMLButtonElement>, source: Source) {
     const track = row.current;
@@ -82,7 +84,8 @@ export function useTrackDrag(timeline: Timeline, slot: number) {
       if (!suppress.current) {
         if (Math.hypot(x - clientX, y - clientY) < 6) return;
         suppress.current = true;
-        player.pause();
+        if (replacing) stay();
+        else player.pause();
         const trial = store.get().trial;
         if (trial) store.set({ trial: { ...trial, autoplay: false }, trialPosition: trial.from });
         label.hidden = false;

@@ -20,12 +20,14 @@ export function zoomOffset(width: number, left: number, position: number, before
 export function Composition({
   workId,
   timeline,
-  current,
+  selected,
+  showing,
   drag,
 }: {
   workId: string;
   timeline: Timeline;
-  current: Shot;
+  selected: Shot; // the one adjusted
+  showing: Shot; // the one under the playhead
   drag: TrackDrag;
 }) {
   const { store, editor, player } = useCutScreen();
@@ -116,7 +118,7 @@ export function Composition({
         </ActionButton>
         <strong>
           <span>{m.shots} </span>
-          {num(current.slot)} / {num(shots.length)}
+          {num(showing.slot)} / {num(shots.length)}
         </strong>
         <button type="button" aria-label={t.zoomOut} disabled={zoom <= 1} onClick={() => adjust(zoom - 1)}>
           <Minus />
@@ -170,7 +172,8 @@ export function Composition({
                   type="button"
                   key={shot.slot}
                   aria-label={m.shot(shot.slot)}
-                  aria-pressed={current.slot === shot.slot}
+                  aria-pressed={selected.slot === shot.slot}
+                  aria-current={showing.slot === shot.slot}
                   style={{ width: `${(100 * (shot.end - shot.start)) / duration}%` }}
                   onPointerDown={(event) => drag.begin(event, { slot: shot.slot })}
                   onClick={(event) => {

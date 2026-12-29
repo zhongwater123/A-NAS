@@ -493,11 +493,6 @@
   border-radius: 6px;
   font-size: 13px;
 }
-.adjust > h3 button {
-  background: #ffffff0d;
-  height: 30px;
-  min-width: 30px;
-}
 .adjust h3 input,
 .export input {
   border: 1px solid #ffffff30;
@@ -508,18 +503,33 @@
   padding: 0 10px;
   min-width: 0;
 }
-.adjust h3 input {
-  margin-left: auto;
+.search {
+  position: relative;
+  flex: 0 1 210px;
+  min-width: 0;
+}
+.search > svg {
+  position: absolute;
+  top: 9px;
+  left: 9px;
+  width: 14px;
+  height: 14px;
+  color: var(--vn-muted);
+  pointer-events: none;
+}
+.adjust .search input {
   width: 100%;
-  animation: grow 0.18s ease;
+  padding: 0 32px 0 29px;
+  font-size: 13px;
 }
-@keyframes grow {
-  from {
-    width: 0;
-  }
-}
-.adjust h3 button:only-child {
-  margin-left: auto;
+.adjust .search button {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 26px;
+  min-width: 26px;
+  height: 26px;
+  padding: 0;
 }
 .slowReason {
   padding: 6px 10px;
@@ -657,6 +667,11 @@
 .shots button[aria-pressed="true"] {
   z-index: 1;
   outline: 2px solid var(--vn-brand);
+  outline-offset: -2px;
+}
+.shots button[aria-current="true"]:not([aria-pressed="true"]) {
+  z-index: 1;
+  outline: 2px solid white;
   outline-offset: -2px;
 }
 .choices button svg {

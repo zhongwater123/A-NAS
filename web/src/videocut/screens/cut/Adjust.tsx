@@ -5,6 +5,7 @@ import { HintButton } from "../../../ui/HintButton";
 import type { Candidates, Shot, Timeline } from "../../api/client";
 import {
   ASSISTANT_TIMEOUT,
+  type Selection,
   type Trial,
   useCandidates,
   useCut,
@@ -27,24 +28,26 @@ export function Adjust({
   shot,
   timeline,
   drag,
+  stay,
+  pictures,
 }: {
   workId: string;
   shot: Shot;
   timeline: Timeline;
   drag: TrackDrag;
+  stay: Selection["stay"];
+  pictures: Set<string>;
 }) {
   const toast = useToast();
-  const { store, player, editor } = useCutScreen();
+  const { store, editor } = useCutScreen();
   const trial = useCut((state) => (state.trial?.slot === shot.slot ? state.trial : undefined));
   const loaded = useCut((state) => state.loadedTrial);
   const canApply = trial && (!trial.candidate || loaded === trial);
   const files = useWork(workId, false).data?.files;
-  const [open, setOpen] = useState(false);
   const [typed, setTyped] = useState("");
   const [query, setQuery] = useState("");
   const [composing, setComposing] = useState(false);
   const [applied, setApplied] = useState("");
-  const trigger = useRef<HTMLButtonElement>(null);
   const field = useRef<HTMLInputElement>(null);
   const memory = useRef(new Map<string, number>());
   const recommendation = useCandidates(workId, typed.trim() ? null : shot.slot, true);
@@ -72,21 +75,17 @@ export function Adjust({
     memory.current.clear();
     store.set({ trial: undefined, trialPosition: undefined });
   };
-  const close = () => {
+  const clear = () => {
     setTyped("");
     setQuery("");
-    setOpen(false);
     setComposing(false);
-    trigger.current?.focus();
+    field.current?.focus();
   };
   useEffect(() => {
-    if (!open || composing) return;
+    if (composing) return;
     const id = setTimeout(() => setQuery(typed.trim()), 260);
     return () => clearTimeout(id);
-  }, [open, composing, typed]);
-  useLayoutEffect(() => {
-    if (open) field.current?.focus();
-  }, [open]);
+  }, [composing, typed]);
   const revision = useRef(timeline.revision);
   useLayoutEffect(() => {
     if (timeline.revision === revision.current) return;
@@ -95,13 +94,12 @@ export function Adjust({
     if (!keep.current) {
       setTyped("");
       setQuery("");
-      setOpen(false);
       setApplied("");
     }
     keep.current = false;
   }, [timeline.revision]);
   const preview = (clip: Trial) => {
-    player.pause();
+    stay();
     memory.current.set(clip.assetId, clip.from);
     store.set({ trial: clip, trialPosition: clip.from });
   };
@@ -171,7 +169,8 @@ export function Adjust({
       </Axis>
       <h3>
         {t.choices}
-        {open && (
+        <span className={s.search}>
+          <Search aria-hidden="true" />
           <input
             ref={field}
             aria-label={t.search}
@@ -190,20 +189,17 @@ export function Adjust({
               if (event.key === "Escape") {
                 event.preventDefault();
                 event.stopPropagation();
-                close();
+                clear();
               }
               if (event.key === "Enter") setQuery(typed.trim());
             }}
           />
-        )}
-        <button
-          ref={trigger}
-          type="button"
-          aria-label={open ? t.clear : t.search}
-          onClick={() => (open ? close() : setOpen(true))}
-        >
-          {open ? <X /> : <Search />}
-        </button>
+          {typed && (
+            <button type="button" aria-label={t.clear} onClick={clear}>
+              <X />
+            </button>
+          )}
+        </span>
       </h3>
       <div className={s.results}>
         {pending ? (
@@ -211,7 +207,7 @@ export function Adjust({
             <LoaderCircle className={s.spin} />
             {t.loading}
           </span>
-        ) : result.isError ? (
+        ) : result.isError && (query || !items) ? (
           <span>
             {t.failedChoices}
             <button type="button" disabled={result.isFetching} onClick={() => void result.refetch()}>
@@ -229,12 +225,13 @@ export function Adjust({
             retryAssets={() => void assets.refetch()}
             choose={choose}
             drag={drag}
+            pictures={pictures}
             replace={replace}
           />
         ) : query ? (
           <span>
             {query === applied ? t.noMore : t.noHits}
-            <button type="button" onClick={close}>
+            <button type="button" onClick={clear}>
               {t.recommended}
             </button>
           </span>
@@ -312,9 +309,11 @@ function Choices({
   retryAssets,
   choose,
   drag,
+  pictures,
   replace,
 }: {
   drag: TrackDrag;
+  pictures: Set<string>;
   replace: (candidate: Candidate, target: Shot) => Promise<void>;
   workId: string;
   choices: Candidate[];
@@ -324,7 +323,10 @@ function Choices({
   available: (c: Candidate) => boolean;
   choose: (c: Candidate) => void;
 }) {
-  const [status, setStatus] = useState<Record<string, "ok" | "failed">>({});
+  const pictureOf = (c: Candidate) => frameURL(workId, c.assetId, c.from);
+  const [status, setStatus] = useState<Record<string, "ok" | "failed">>(() =>
+    Object.fromEntries(choices.filter((c) => pictures.has(pictureOf(c))).map((c) => [c.assetId, "ok"])),
+  );
   const [attempt, setAttempt] = useState<Record<string, number>>({});
   const missing = choices.some((c) => !available(c));
   // The parent keys this batch by query and ordered source frames.
@@ -374,9 +376,15 @@ function Choices({
               draggable={false}
               key={attempt[c.assetId] ?? 0}
               alt=""
-              src={frameURL(workId, c.assetId, c.from)}
-              onLoad={() => setStatus((prev) => ({ ...prev, [c.assetId]: "ok" }))}
-              onError={() => setStatus((prev) => ({ ...prev, [c.assetId]: "failed" }))}
+              src={pictureOf(c)}
+              onLoad={() => {
+                pictures.add(pictureOf(c));
+                setStatus((prev) => ({ ...prev, [c.assetId]: "ok" }));
+              }}
+              onError={() => {
+                pictures.delete(pictureOf(c));
+                setStatus((prev) => ({ ...prev, [c.assetId]: "failed" }));
+              }}
             />
             {selected === c.assetId && <Check />}
           </ActionButton>
