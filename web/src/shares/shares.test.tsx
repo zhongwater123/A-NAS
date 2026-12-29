@@ -1,960 +1,777 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse } from "msw";
-import { useEffect, useState } from "react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { CreateMemberShare, MemberShareJob, SaveMemberShare, Space } from "../api.generated";
-import { filesHandlers, folder } from "../test/handlers/files";
+import type { FileEntry, MemberShareJob } from "../api.generated";
+import {
+  entry,
+  type FilesOptions,
+  filesHandlers,
+  fileWrites,
+  folder,
+  ownSpace,
+  sharedSpace,
+  space,
+} from "../test/handlers/files";
 import {
   memberShare,
   message,
-  notice,
   readCursors,
   recipient,
+  type SharesOptions,
   saveJob,
   shareCreations,
-  sharedAt,
   shareSaves,
   sharesHandlers,
 } from "../test/handlers/shares";
-import { apiError, http, server } from "../test/server";
+import { apiError, http, pathOf, server } from "../test/server";
+import { fixToday, TODAY } from "../test/today";
 import { SaveDialog } from "./SaveDialog";
 import { SharesPanel } from "./SharesPanel";
 import { SharesProvider, useShares } from "./SharesProvider";
 
-const file = {
-  id: "source",
-  spaceId: "space",
-  name: "计划.txt",
-  kind: "file" as const,
-  sizeBytes: 2,
-  modifiedAt: "2026-10-15T00:00:00Z",
-};
-// alice shares 计划.txt with bob.
-const share = memberShare();
-const bob = { id: "bob", username: "Bob" };
-const carol = { id: "carol", username: "Carol" };
-const mine: Space = { id: "mine", name: "我的空间", kind: "private", writable: true, createdAt: sharedAt };
-// The NAS LAN entry is HTTP: getRandomValues exists, randomUUID does not.
-const getRandomValues = crypto.getRandomValues.bind(crypto);
-beforeEach(() => vi.stubGlobal("crypto", { getRandomValues }));
+fixToday();
 afterEach(() => {
-  vi.unstubAllGlobals();
-  vi.useRealTimers();
+  vi.restoreAllMocks();
   localStorage.clear();
 });
-function Launcher() {
-  const shares = useShares();
-  return <button onClick={() => shares.compose([file])}>新分享</button>;
-}
-// The list stays beside an open share, so files are looked up in their own region.
-const files = () => screen.getByRole("region", { name: "分享内容" });
-// tick moves the fake clock by ms, then 200 ms more in small steps, so the
-// requests that started get their answers: MSW answers through a socket that
-// waits on timers (setImmediate), which are fake here, so a reply takes a few
-// steps of the clock. 200 ms is far below the 3 s and 5 s polls.
-async function tick(ms = 0) {
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(ms);
-  });
-  for (let step = 0; step < 20; step++) {
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(10);
-    });
-  }
-}
 
-it("shares ordinary files with multiple members, Unicode emoji and a stable request key", async () => {
-  const created = shareCreations();
-  server.use(...sharesHandlers({ members: [bob, carol] }), created.handler);
-  const user = userEvent.setup();
-  render(
-    <SharesProvider userId="alice" active={false} onOpen={() => undefined}>
-      <Launcher />
-    </SharesProvider>,
-  );
-  await user.click(screen.getByText("新分享"));
-  await user.click(await screen.findByLabelText("Bob"));
-  await user.click(screen.getByLabelText("Carol"));
-  await user.type(screen.getByLabelText("留言"), "你好{Enter}计划");
-  await user.click(screen.getByRole("button", { name: "选择表情" }));
-  await user.click(screen.getByRole("button", { name: "👍" }));
-  await user.click(screen.getByRole("button", { name: "发送分享" }));
-  await waitFor(() => expect(created.sent).toHaveLength(1));
-  expect(created.sent[0]).toMatchObject({
-    sourceIds: ["source"],
-    recipientIds: ["bob", "carol"],
-    message: "你好\n计划👍",
-    requestId: expect.any(String),
-  });
-});
+const at = (hours: number) => new Date(TODAY.getTime() + hours * 3_600_000).toISOString();
+const ming = { id: "bob", username: "bob", nickname: "小明" };
+const hong = { id: "carol", username: "carol", nickname: "小红" };
+const file = (path: string, size = 2) => ({ id: `e:${path}`, path, isDir: false, size });
+const dir = (path: string) => ({ id: `e:${path}`, path, isDir: true, size: 0 });
+const inbox = folder("收件箱", { spaceId: ownSpace.id });
 
-it("lists chosen members as tags that survive a search and can be removed", async () => {
-  const created = shareCreations();
-  server.use(...sharesHandlers({ members: [bob, carol] }), created.handler);
-  const user = userEvent.setup();
-  render(
-    <SharesProvider userId="alice" active={false} onOpen={() => undefined}>
-      <Launcher />
-    </SharesProvider>,
-  );
-  await user.click(screen.getByText("新分享"));
-  await user.click(await screen.findByLabelText("Bob"));
-  await user.click(screen.getByLabelText("Carol"));
-  await user.type(screen.getByRole("searchbox", { name: "搜索成员" }), "Bob");
-  const tags = screen.getByRole("list", { name: "已选成员" });
-  expect(
-    within(tags)
-      .getAllByRole("listitem")
-      .map((item) => item.textContent),
-  ).toEqual(["BBob", "CCarol"]);
-  await user.click(within(tags).getByRole("button", { name: "取消选择 Carol" }));
-  expect(document.activeElement).toBe(within(tags).getByRole("button", { name: "取消选择 Bob" }));
-  expect(screen.getByText("已选 1 人")).toBeTruthy();
-  await user.click(screen.getByRole("button", { name: "发送分享" }));
-  await waitFor(() => expect(created.sent).toHaveLength(1));
-  expect(created.sent[0]).toMatchObject({ recipientIds: ["bob"], message: "" });
-});
+const lost = () => HttpResponse.error();
+const refused = (status: number, code: string) => () => HttpResponse.json(apiError(code), { status });
 
-it("opens a received private thread and renders markup as text, marking only displayed messages read", async () => {
-  const reads = readCursors();
+type Write = [path: string, body?: Record<string, unknown>];
+
+// serve answers the shares, and the spaces to save in. It returns what the
+// window then writes, without the receipts of what was seen: each request's
+// path and body. answers replies to the first writes; the others are accepted.
+function serve(options: SharesOptions & FilesOptions & { answers?: Array<() => Response> } = {}) {
+  const writes: Write[] = [];
+  const { answers = [], jobs = [], sent = [] } = options;
   server.use(
-    ...sharesHandlers({ received: [share], messages: () => [message(1, "<img src=x onerror=alert(1)>\n你好👍")] }),
-    reads.handler,
-  );
-  const user = userEvent.setup();
-  render(
-    <SharesProvider userId="bob" active onOpen={() => undefined}>
-      <SharesPanel />
-    </SharesProvider>,
-  );
-  await user.click(await screen.findByRole("button", { name: /计划.txt/ }));
-  expect(await screen.findByText(/<img src=x onerror=alert/)).toBeTruthy();
-  expect(document.querySelector("img[src=x]")).toBeNull();
-  await waitFor(() => expect(reads.sent).toContainEqual({ recipientId: "bob", through: 1 }));
-  expect(screen.queryByLabelText("选择接收者讨论")).toBeNull();
-});
-
-it("reads every page of the notification backlog without replaying it and resumes from the per-account cursor", async () => {
-  const offsets: number[] = [];
-  const backlog = [
-    ...Array.from({ length: 100 }, (_, index) => notice(index + 1, { shareId: `s${index}`, kind: "share" })),
-    notice(101, { shareId: "last" }),
-  ];
-  server.use(...sharesHandlers({ notices: backlog }));
-  server.use(
-    // Records where each page starts; answering nothing, it passes the request on.
-    http.get("/api/v1/shares/notifications", ({ query }) => {
-      offsets.push(Number(query.get("after")));
+    http.untyped.post("/api/v1/*", async ({ request }) => {
+      const path = decodeURIComponent(pathOf(request)).replace("/api/v1/", "");
+      if (/\/(view|read)$/.test(path)) return undefined;
+      const body = await request.clone().text();
+      writes.push(body ? [path, JSON.parse(body)] : [path]);
+      return answers.shift()?.();
     }),
-  );
-  const { unmount } = render(
-    <SharesProvider userId="bob" active={false} onOpen={() => undefined}>
-      <div />
-    </SharesProvider>,
-  );
-  await waitFor(() => expect(localStorage.getItem("anas:shares:notifications:bob")).toBe("101"));
-  expect(offsets.slice(0, 2)).toEqual([0, 100]);
-  expect(screen.queryByLabelText("关闭分享通知")).toBeNull();
-  unmount();
-  render(
-    <SharesProvider userId="bob" active={false} onOpen={() => undefined}>
-      <div />
-    </SharesProvider>,
-  );
-  await waitFor(() => expect(offsets.at(-1)).toBe(101));
-  expect(screen.queryByLabelText("关闭分享通知")).toBeNull();
-});
-
-it("summarises what is unread when the desktop opens", async () => {
-  const fresh = { ...share, recipients: [{ ...share.recipients[0], lastMessage: 0 }] };
-  server.use(...sharesHandlers({ received: [fresh] }));
-  render(
-    <SharesProvider userId="bob" active={false} onOpen={() => undefined}>
-      <div />
-    </SharesProvider>,
-  );
-  expect(await screen.findByText("有未读的分享")).toBeTruthy();
-  expect(screen.getByText("1 个收到的分享有新内容")).toBeTruthy();
-});
-
-it.each([
-  { through: "the summary", received: 0, shows: "我发出的分享" },
-  { through: "the rail", received: 0, shows: "我发出的分享" },
-  { through: "the summary", received: 1, shows: "收到的分享" },
-])("opened through $through with $received received and 1 sent share unread, lists $shows", async (opened) => {
-  vi.useFakeTimers();
-  const toAlice = memberShare({
-    id: "s2",
-    sender: { id: "carol", username: "Carol" },
-    entries: [{ id: "note", path: "便条.txt", isDir: false, size: 1 }],
-    recipients: [recipient("alice")],
-  });
-  const received = opened.received ? [toAlice] : [];
-  const sent = [memberShare({ recipients: [recipient("bob", { lastMessage: 2, senderReadThrough: 1 })] })];
-  server.use(...sharesHandlers({ received, sent, userId: "alice" }));
-  function Desk() {
-    const [open, setOpen] = useState(false);
-    return (
-      <SharesProvider userId="alice" active={open} windowVisible={open} onOpen={() => setOpen(true)}>
-        <button onClick={() => setOpen(true)}>打开分享</button>
-        {open && <SharesPanel />}
-      </SharesProvider>
-    );
-  }
-  render(<Desk />);
-  await tick();
-  fireEvent.click(screen.getByRole("button", { name: opened.through === "the rail" ? "打开分享" : /有未读的分享/ }));
-  await tick();
-  const list = () => screen.getByRole("button", { name: /^(收到的分享|我发出的分享)$/, pressed: true });
-  expect(list()).toHaveAccessibleName(opened.shows);
-  const rows = within(screen.getByRole("navigation", { name: "分享列表" }));
-  expect(rows.getByRole("button", { name: opened.received ? /便条.txt/ : /计划.txt/ })).toBeVisible();
-
-  // Counts that change while the window is open leave the list the member is reading.
-  received.length = 0;
-  if (!opened.received) received.push(toAlice);
-  await tick(30_000);
-  expect(list()).toHaveAccessibleName(opened.shows);
-});
-
-it("groups live replies of one conversation into a single toast", async () => {
-  vi.useFakeTimers();
-  let polls = 0;
-  // The toast keeps its plain wording when the share cannot be read: no list
-  // holds s1, so reading it answers 404.
-  server.use(...sharesHandlers());
-  server.use(
-    http.get("/api/v1/shares/notifications", ({ query, response }) => {
-      polls++;
-      const after = Number(query.get("after"));
-      return response(200).json({ items: polls === 1 ? [] : [notice(after + 1, { messageId: after + 1 })] });
-    }),
-  );
-  render(
-    <SharesProvider userId="bob" active={false} onOpen={() => undefined}>
-      <div />
-    </SharesProvider>,
-  );
-  await tick();
-  await tick(5000);
-  await tick(5000);
-  expect(screen.getAllByLabelText("关闭分享通知")).toHaveLength(1);
-  expect(screen.getByText("2 条")).toBeTruthy();
-});
-
-it("retries an uncertain send with the same key and preserves the draft", async () => {
-  const requests: CreateMemberShare[] = [];
-  server.use(
-    ...sharesHandlers({ members: [bob] }),
-    http.post("/api/v1/shares", async ({ request, response }) => {
-      requests.push(await request.json());
-      // The first send loses its connection before any answer.
-      if (requests.length === 1) return HttpResponse.error();
-      return response(202).json(share);
-    }),
-  );
-  const user = userEvent.setup();
-  render(
-    <SharesProvider userId="alice" active={false} onOpen={() => undefined}>
-      <Launcher />
-    </SharesProvider>,
-  );
-  await user.click(screen.getByText("新分享"));
-  await user.click(await screen.findByLabelText("Bob"));
-  await user.type(screen.getByLabelText("留言"), "保留留言");
-  await user.click(screen.getByRole("button", { name: "发送分享" }));
-  expect((await screen.findByRole("alert")).textContent).toContain("连接中断");
-  expect((screen.getByLabelText("留言") as HTMLTextAreaElement).value).toBe("保留留言");
-  await user.click(screen.getByRole("button", { name: "发送分享" }));
-  await waitFor(() => expect(requests).toHaveLength(2));
-  expect(requests[0].requestId).toBe(requests[1].requestId);
-});
-
-it("saves a subset in a writable folder and reloads persisted jobs after reopening", async () => {
-  const jobs: MemberShareJob[] = [];
-  const saves = shareSaves(jobs);
-  const tree = {
-    ...share,
-    entries: [
-      { id: "dir", path: "资料", isDir: true, size: 0 },
-      { id: "child", path: "资料/计划.txt", isDir: false, size: 2 },
-      { id: "other", path: "其他.txt", isDir: false, size: 5 },
-    ],
-  };
-  server.use(
-    ...sharesHandlers({ received: [tree], jobs }),
-    ...filesHandlers({
-      spaces: [
-        { id: "readonly", name: "只读资料", kind: "shared", writable: false, createdAt: sharedAt },
-        mine,
-        { id: "space:shared", name: "Shared", kind: "shared", writable: true, createdAt: sharedAt },
-      ],
-      entries: [
-        {
-          id: "destination",
-          spaceId: mine.id,
-          name: "收件箱",
-          kind: "directory",
-          sizeBytes: 0,
-          modifiedAt: sharedAt,
-        },
-      ],
-    }),
-    saves.handler,
-  );
-  const user = userEvent.setup();
-  const first = render(
-    <SharesProvider userId="bob" active onOpen={() => undefined}>
-      <SharesPanel />
-    </SharesProvider>,
-  );
-  await user.click(await screen.findByRole("button", { name: /资料 等 2 项/ }));
-  await user.click(await within(files()).findByRole("button", { name: "资料" }));
-  await user.click(screen.getByLabelText("选择 计划.txt"));
-  await user.click(screen.getByRole("button", { name: "保存所选 1 项" }));
-  const picker = await screen.findByRole("dialog", { name: "保存到我的空间" });
-  expect(within(picker).queryByText("只读资料")).toBeNull();
-  // Named as in the file manager, not by the space's stored name.
-  expect(within(picker).getByRole("button", { name: "共享空间" })).toBeTruthy();
-  expect(within(picker).queryByText("Shared")).toBeNull();
-  await user.click(await within(picker).findByRole("button", { name: "收件箱" }));
-  await waitFor(() =>
-    expect(within(picker).getByRole("button", { name: "保存到此文件夹" }).hasAttribute("disabled")).toBe(false),
-  );
-  await user.click(within(picker).getByRole("button", { name: "保存到此文件夹" }));
-  await waitFor(() => expect(saves.sent).toHaveLength(1));
-  expect(saves.sent[0]).toMatchObject({ entryIds: ["child"], target: { rootId: "mine", parentId: "destination" } });
-  expect(await screen.findByText("正在保存")).toBeTruthy();
-  first.unmount();
-  render(
-    <SharesProvider userId="bob" active onOpen={() => undefined}>
-      <SharesPanel />
-    </SharesProvider>,
-  );
-  await user.click(await screen.findByRole("button", { name: /资料 等 2 项/ }));
-  expect(await screen.findByText("正在保存")).toBeTruthy();
-});
-
-// savesAt answers a save with a job that is already done. Its ids are the
-// selected ones with their folders, as the NAS lists what it makes.
-function savesAt(entryIds: string[], jobs: MemberShareJob[]) {
-  return http.post("/api/v1/shares/{shareId}/save", ({ params, response }) => {
-    const job = saveJob({
-      id: `job${jobs.length + 1}`,
-      shareId: params.shareId,
-      status: "completed",
-      bytesDone: 2,
-      entryIds,
-      completedIds: entryIds,
-    });
-    jobs.push(job);
-    return response(202).json(job);
-  });
-}
-
-it("keeps where a share was saved while other shares are read, and leads to that folder", async () => {
-  const tree = memberShare({
-    entries: [
-      { id: "dir", path: "资料", isDir: true, size: 0 },
-      { id: "nested", path: "资料/照片", isDir: true, size: 0 },
-      { id: "child", path: "资料/照片/海边.jpg", isDir: false, size: 2 },
-      { id: "empty", path: "资料/空", isDir: true, size: 0 },
-    ],
-  });
-  const other = memberShare({ id: "s2", entries: [{ id: "note", path: "便条.txt", isDir: false, size: 1 }] });
-  const jobs: MemberShareJob[] = [];
-  const inbox = folder("收件箱", { id: "destination", spaceId: mine.id });
-  server.use(
-    ...sharesHandlers({ received: [tree, other], jobs }),
-    ...filesHandlers({ spaces: [mine], entries: [inbox] }),
-    savesAt(["dir", "nested", "child"], jobs),
-  );
-  const shown = vi.fn();
-  const user = userEvent.setup();
-  const shares = (open: boolean) => (
-    <SharesProvider userId="bob" active onOpen={() => undefined}>
-      {open && <SharesPanel onShowInFiles={shown} />}
-    </SharesProvider>
-  );
-  const view = render(shares(true));
-  await user.click(await screen.findByRole("button", { name: /资料/ }));
-  await user.click(await within(files()).findByRole("button", { name: "资料" }));
-  await user.click(within(files()).getByRole("button", { name: "照片" }));
-  await user.click(screen.getByRole("button", { name: "保存 海边.jpg" }));
-  const picker = within(await screen.findByRole("dialog", { name: "保存到我的空间" }));
-  await user.click(await picker.findByRole("button", { name: "收件箱" }));
-  await waitFor(() => expect(picker.getByRole("button", { name: "保存到此文件夹" })).toBeEnabled());
-  await user.click(picker.getByRole("button", { name: "保存到此文件夹" }));
-  const saved = async () => {
-    const job = await within(files()).findByLabelText("保存任务");
-    await waitFor(() => expect(job).toHaveTextContent("已保存 到 个人空间 / 收件箱"));
-    // The photo alone: the folders above it are made for it and were not chosen.
-    expect(job).toHaveTextContent("1 个文件");
-    expect(job).not.toHaveTextContent("3");
-    return job;
-  };
-  await saved();
-
-  await user.click(screen.getByRole("button", { name: /便条.txt/ }));
-  expect(await within(files()).findByRole("button", { name: "便条.txt" })).toBeVisible();
-  await user.click(screen.getByRole("button", { name: /Alice.*资料/ }));
-  await saved();
-  // The window closed and opened again keeps it as well.
-  view.rerender(shares(false));
-  view.rerender(shares(true));
-  await user.click(await screen.findByRole("button", { name: /Alice.*资料/ }));
-  await user.click(within(await saved()).getByRole("button", { name: "在文件管理中显示" }));
-  expect(shown).toHaveBeenCalledExactlyOnceWith({
-    spaceId: "mine",
-    spaceKind: "private",
-    folders: [{ id: "destination", name: "收件箱" }],
-  });
-});
-
-it("counts a save of empty folders alone in folders, and names no place it was not told", async () => {
-  const tree = memberShare({
-    entries: [
-      { id: "dir", path: "资料", isDir: true, size: 0 },
-      { id: "empty", path: "资料/空", isDir: true, size: 0 },
-      { id: "child", path: "资料/计划.txt", isDir: false, size: 2 },
-    ],
-  });
-  const job = saveJob({ status: "completed", bytesDone: 0, bytesTotal: 0, entryIds: ["dir", "empty"] });
-  server.use(...sharesHandlers({ received: [tree], jobs: [{ ...job, completedIds: job.entryIds }] }));
-  render(
-    <SharesProvider userId="bob" active onOpen={() => undefined}>
-      <SharesPanel onShowInFiles={() => undefined} />
-    </SharesProvider>,
-  );
-  await userEvent.click(await screen.findByRole("button", { name: /资料/ }));
-  const row = await screen.findByLabelText("保存任务");
-  expect(row).toHaveTextContent("已保存1 个文件夹");
-  expect(within(row).queryByRole("button", { name: "在文件管理中显示" })).toBeNull();
-});
-
-it("summarises overlapping selections in manifest order and submits the original selection", async () => {
-  const tree = memberShare({
-    entries: [
-      { id: "dir", path: "资料", isDir: true, size: 0 },
-      { id: "nested", path: "资料/子目录", isDir: true, size: 0 },
-      { id: "child", path: "资料/子目录/计划.txt", isDir: false, size: 11 },
-      { id: "neighbor", path: "资料/另一个.txt", isDir: false, size: 19 },
-      { id: "sibling", path: "资料副本", isDir: true, size: 0 },
-      { id: "unselected", path: "资料副本/不保存.txt", isDir: false, size: 99 },
-      { id: "empty", path: "空目录", isDir: true, size: 0 },
-    ],
-  });
-  const saves = shareSaves([]);
-  server.use(...sharesHandlers({ received: [tree] }), ...filesHandlers({ spaces: [mine] }), saves.handler);
-  const user = userEvent.setup();
-  render(
-    <SharesProvider userId="bob" active onOpen={() => undefined}>
-      <SharesPanel />
-    </SharesProvider>,
-  );
-  await user.click(await screen.findByRole("button", { name: /资料 等 3 项/ }));
-  await user.click(within(files()).getByRole("checkbox", { name: "选择 空目录" }));
-  await user.click(within(files()).getByRole("button", { name: "资料" }));
-  await user.click(within(files()).getByRole("button", { name: "子目录" }));
-  await user.click(within(files()).getByRole("checkbox", { name: "选择 计划.txt" }));
-  await user.click(within(files()).getByRole("button", { name: "资料" }));
-  await user.click(within(files()).getByRole("checkbox", { name: "选择 子目录" }));
-  await user.click(within(files()).getByRole("button", { name: "全部文件" }));
-  await user.click(within(files()).getByRole("checkbox", { name: "选择 资料" }));
-  await user.click(screen.getByRole("button", { name: "保存所选 4 项" }));
-
-  const picker = within(await screen.findByRole("dialog", { name: "保存到我的空间" }));
-  expect(picker.getByText("资料 等 4 项")).toBeVisible();
-  expect(picker.getByText("30 B")).toBeVisible();
-  const save = picker.getByRole("button", { name: "保存到此文件夹" });
-  await waitFor(() => expect(save).toBeEnabled());
-  await user.click(save);
-  await waitFor(() => expect(saves.sent).toHaveLength(1));
-  expect(saves.sent[0]).toEqual({
-    requestId: expect.any(String),
-    entryIds: ["empty", "child", "nested", "dir"],
-    target: { rootId: "mine", parentId: "" },
-  });
-});
-
-it("leaves rejected selections and their retry key unchanged", async () => {
-  const requests: SaveMemberShare[] = [];
-  server.use(
-    ...filesHandlers({ spaces: [mine] }),
-    http.post("/api/v1/shares/{shareId}/save", async ({ request, response }) => {
-      requests.push(await request.json());
-      return response("default").json(apiError("invalid_share_request"), { status: 400 });
-    }),
-  );
-  const empty = memberShare({ entries: [{ id: "empty", path: "空目录", isDir: true, size: 0 }] });
-  const entryIds = ["unknown", "empty", "empty"];
-  const onSaved = vi.fn();
-  const user = userEvent.setup();
-  render(<SaveDialog share={empty} entryIds={entryIds} onClose={() => undefined} onSaved={onSaved} />);
-  const picker = within(screen.getByRole("dialog", { name: "保存到我的空间" }));
-  expect(picker.getByText("空目录")).toBeVisible();
-  expect(picker.queryByText("0 B")).toBeNull();
-  const save = picker.getByRole("button", { name: "保存到此文件夹" });
-  await waitFor(() => expect(save).toBeEnabled());
-  await user.click(save);
-  expect(await picker.findByRole("alert")).toHaveTextContent("请求无效，请刷新后重试");
-  await user.click(save);
-  await waitFor(() => expect(requests).toHaveLength(2));
-  expect(await picker.findByRole("alert")).toHaveTextContent("请求无效，请刷新后重试");
-  expect(requests[0]).toEqual({ requestId: expect.any(String), entryIds, target: { rootId: "mine", parentId: "" } });
-  expect(requests[1]).toEqual(requests[0]);
-  expect(onSaved).not.toHaveBeenCalled();
-});
-
-it("lists a share's folders first, then names in 文件管理's order", async () => {
-  const tree = {
-    ...share,
-    entries: [
-      { id: "ten", path: "第10集.mp4", isDir: false, size: 2 },
-      { id: "two", path: "第2集.mp4", isDir: false, size: 2 },
-      { id: "dir", path: "资料", isDir: true, size: 0 },
-    ],
-  };
-  server.use(...sharesHandlers({ received: [tree] }));
-  const user = userEvent.setup();
-  render(
-    <SharesProvider userId="bob" active onOpen={() => undefined}>
-      <SharesPanel />
-    </SharesProvider>,
-  );
-  await user.click(await screen.findByRole("button", { name: /第10集\.mp4 等 3 项/ }));
-  const rows = await within(files()).findAllByRole("checkbox", { name: /^选择 / });
-  expect(rows.map((row) => row.getAttribute("aria-label"))).toEqual(["选择 资料", "选择 第2集.mp4", "选择 第10集.mp4"]);
-});
-
-it("switches sender private threads without showing the previous recipient messages", async () => {
-  const sent = { ...share, recipients: [...share.recipients, { ...share.recipients[0], userId: "carol" }] };
-  const reads = readCursors();
-  server.use(
-    ...sharesHandlers({
-      sent: [sent],
-      messages: (recipientId) => [
-        message(1, recipientId === "carol" ? "Carol 的私密回复" : "Bob 的私密回复", {
-          id: "recipient",
-          username: "成员",
-        }),
-      ],
-    }),
-    reads.handler,
-  );
-  const user = userEvent.setup();
-  render(
-    <SharesProvider userId="alice" active onOpen={() => undefined}>
-      <SharesPanel />
-    </SharesProvider>,
-  );
-  await user.click(screen.getByRole("button", { name: "我发出的分享" }));
-  await user.click(await screen.findByRole("button", { name: /计划.txt/ }));
-  expect(await screen.findByText("Bob 的私密回复")).toBeTruthy();
-  await user.click(within(screen.getByRole("complementary", { name: "私聊" })).getByRole("button", { name: "carol" }));
-  expect(await screen.findByText("Carol 的私密回复")).toBeTruthy();
-  expect(screen.queryByText("Bob 的私密回复")).toBeNull();
-  await waitFor(() => expect(reads.sent.map((item) => item.recipientId)).toContain("carol"));
-});
-
-it("suppresses only the active visible thread and not a minimized thread", async () => {
-  vi.useFakeTimers();
-  let sequence = 0;
-  // No list holds s1, so the toast cannot read it and keeps its plain wording.
-  server.use(...sharesHandlers());
-  server.use(
-    http.get("/api/v1/shares/notifications", ({ response }) => response(200).json({ items: [notice(++sequence)] })),
-  );
-  function Thread() {
-    const { thread } = useShares();
-    useEffect(() => {
-      thread({ id: "s1", recipientId: "bob" });
-    }, [thread]);
-    return null;
-  }
-  const { rerender } = render(
-    <SharesProvider userId="bob" active onOpen={() => undefined}>
-      <Thread />
-    </SharesProvider>,
-  );
-  await tick();
-  await tick(5000);
-  expect(screen.queryByLabelText("关闭分享通知")).toBeNull();
-  rerender(
-    <SharesProvider userId="bob" active={false} onOpen={() => undefined}>
-      <Thread />
-    </SharesProvider>,
-  );
-  await tick(5000);
-  expect(screen.getByText("分享有新回复")).toBeTruthy();
-});
-
-it("does not mark replies hidden behind a content preview as read", async () => {
-  vi.useFakeTimers();
-  let count = 1;
-  const reads = readCursors();
-  const through = () => reads.sent.map((read) => read.through);
-  const value = { ...share, entries: [{ id: "photo", path: "photo.jpg", isDir: false, size: 2 }] };
-  server.use(
-    ...sharesHandlers({
-      received: [value],
-      messages: () => Array.from({ length: count }, (_, index) => message(index + 1, `消息 ${index + 1}`)),
-    }),
-    reads.handler,
-  );
-  render(
-    <SharesProvider userId="bob" active onOpen={() => undefined}>
-      <SharesPanel />
-    </SharesProvider>,
-  );
-  await tick();
-  fireEvent.click(screen.getByRole("button", { name: /photo.jpg/ }));
-  await tick();
-  expect(through()).toContain(1);
-  fireEvent.click(within(files()).getByRole("button", { name: "photo.jpg" }));
-  expect(screen.getByRole("dialog", { name: "预览 photo.jpg" })).toBeTruthy();
-  count = 2;
-  await tick(3000);
-  expect(through()).not.toContain(2);
-  fireEvent.click(screen.getByLabelText("关闭预览"));
-  await tick();
-  expect(through()).toContain(2);
-});
-
-it("keeps older loaded shares visible when the background list refreshes", async () => {
-  vi.useFakeTimers();
-  server.use(...sharesHandlers());
-  server.use(
-    // A new share arriving between pages can move the first item onto the second page.
-    http.get("/api/v1/shares", ({ query, response }) => {
-      if (query.get("direction") !== "received") return response(200).json({ items: [] });
-      const offset = Number(query.get("offset"));
-      return response(200).json({
-        items: [
-          ...(offset ? [{ ...share, id: "page-0", entries: [{ ...share.entries[0], path: "分页重叠.txt" }] }] : []),
-          {
-            ...share,
-            id: `page-${offset}`,
-            entries: [{ ...share.entries[0], path: offset === 0 ? "新的分享.txt" : "较早分享.txt" }],
-          },
-        ],
-        ...(offset === 0 ? { nextOffset: 100 } : {}),
-      });
-    }),
-  );
-  render(
-    <SharesProvider userId="bob" active onOpen={() => undefined}>
-      <SharesPanel />
-    </SharesProvider>,
-  );
-  await tick();
-  fireEvent.click(screen.getByRole("button", { name: "加载更多" }));
-  await tick();
-  expect(screen.getByText("较早分享.txt")).toBeTruthy();
-  expect(screen.getByText("新的分享.txt")).toBeTruthy();
-  expect(screen.queryByText("分页重叠.txt")).toBeNull();
-  await tick(5000);
-  expect(screen.getByText("较早分享.txt")).toBeTruthy();
-});
-
-it("retries a failed read cursor update after the connection recovers", async () => {
-  vi.useFakeTimers();
-  let reads = 0;
-  server.use(
-    ...sharesHandlers({ received: [share], messages: () => [message(1, "一条消息")] }),
-    http.post("/api/v1/shares/{shareId}/read", ({ response }) => {
-      // The first update loses its connection.
-      if (++reads === 1) return HttpResponse.error();
+    http.post("/api/v1/shares/{shareId}/revoke", ({ params, response }) => {
+      for (const share of sent) if (share.id === params.shareId) share.status = "revoked";
       return response(204).empty();
     }),
+    ...filesHandlers({ spaces: [ownSpace, sharedSpace], ...options }),
+    ...fileWrites().handlers,
+    ...sharesHandlers({ ...options, jobs }),
+    readCursors().handler,
+    shareCreations().handler,
+    shareSaves(jobs).handler,
   );
-  render(
-    <SharesProvider userId="bob" active onOpen={() => undefined}>
-      <SharesPanel />
-    </SharesProvider>,
-  );
-  await tick();
-  fireEvent.click(screen.getByRole("button", { name: /计划.txt/ }));
-  await tick();
-  expect(reads).toBe(1);
-  await tick(3000);
-  expect(reads).toBe(2);
-});
+  return writes;
+}
 
-it("does not send again a read cursor update the server refused", async () => {
-  vi.useFakeTimers();
-  let reads = 0;
-  server.use(
-    ...sharesHandlers({ received: [share], messages: () => [message(1, "一条消息")] }),
-    http.post("/api/v1/shares/{shareId}/read", ({ response }) => {
-      reads++;
-      return response("default").json(apiError("share_not_found"), { status: 404 });
-    }),
-  );
-  render(
-    <SharesProvider userId="bob" active onOpen={() => undefined}>
-      <SharesPanel />
-    </SharesProvider>,
-  );
-  await tick();
-  fireEvent.click(screen.getByRole("button", { name: /计划.txt/ }));
-  await tick();
-  expect(reads).toBe(1);
-  await tick(9000);
-  expect(reads).toBe(1);
-});
+function Launcher({ files }: { files: FileEntry[] }) {
+  const { compose } = useShares();
+  return <button onClick={() => compose(files)}>分享文件</button>;
+}
 
-it("marks a newly received share unread even when it has no initial message", async () => {
-  const value = { ...share, recipients: [{ ...share.recipients[0], lastMessage: 0 }] };
-  server.use(...sharesHandlers({ received: [value] }));
-  render(
-    <SharesProvider userId="bob" active onOpen={() => undefined}>
-      <SharesPanel />
-    </SharesProvider>,
+interface DeskProps {
+  userId?: string;
+  // What the button of the desk shares.
+  files?: FileEntry[];
+  open?: boolean;
+  onShowInFiles?: () => void;
+}
+// Desk has the share window of bob, or of userId, in front.
+function Desk({ userId = "bob", files = [entry("计划.txt")], open = true, onShowInFiles }: DeskProps) {
+  return (
+    <SharesProvider userId={userId} active onOpen={() => undefined}>
+      <Launcher files={files} />
+      {open && <SharesPanel onShowInFiles={onShowInFiles} />}
+    </SharesProvider>
   );
-  const record = await screen.findByRole("button", { name: /计划.txt/ });
-  expect(within(record).getByText("未读")).toBeTruthy();
-});
+}
 
-it("records a visible share view even if loading saved jobs fails", async () => {
-  let viewed = false;
-  server.use(...sharesHandlers({ received: [share] }));
-  server.use(
-    http.get("/api/v1/shares/{shareId}/jobs", ({ response }) =>
-      response("default").json(apiError("shares_unavailable", "jobs unavailable"), { status: 503 }),
-    ),
-    http.post("/api/v1/shares/{shareId}/view", ({ response }) => {
-      viewed = true;
-      return response(200).json(share);
-    }),
-  );
-  render(
-    <SharesProvider userId="bob" active onOpen={() => undefined}>
-      <SharesPanel />
-    </SharesProvider>,
-  );
-  await userEvent.click(await screen.findByRole("button", { name: /计划.txt/ }));
-  expect(await screen.findByText("分享服务暂不可用，请稍后重试")).toBeTruthy();
-  await waitFor(() => expect(viewed).toBe(true));
-});
+// press clicks the button of that name.
+async function press(name: string | RegExp, inside: HTMLElement = document.body) {
+  await userEvent.click(await within(inside).findByRole("button", { name }));
+}
+const check = async (name: string, inside: HTMLElement) =>
+  userEvent.click(await within(inside).findByRole("checkbox", { name }));
+const texts = (role: string, inside: HTMLElement) =>
+  within(inside)
+    .queryAllByRole(role)
+    .map((element) => element.textContent);
+const list = () => screen.getByRole("navigation", { name: "分享列表" });
+const files = () => screen.getByRole("region", { name: "分享内容" });
 
-it("keeps a failed revoke's error while its dialog stays open", async () => {
-  server.use(...sharesHandlers({ sent: [share] }));
-  server.use(
-    http.post("/api/v1/shares/{shareId}/revoke", ({ response }) =>
-      response("default").json(apiError("shares_unavailable"), { status: 503 }),
-    ),
-  );
-  render(
-    <SharesProvider userId="alice" active onOpen={() => undefined}>
-      <SharesPanel />
-    </SharesProvider>,
-  );
-  await userEvent.click(screen.getByRole("button", { name: "我发出的分享" }));
-  await userEvent.click(await screen.findByRole("button", { name: /计划.txt/ }));
-  await userEvent.click(await screen.findByRole("button", { name: "撤回" }));
-  const dialog = screen.getByRole("alertdialog", { name: "撤回这次分享？" });
-  await userEvent.click(within(dialog).getByRole("button", { name: "确认撤回" }));
-  expect(await screen.findByText("分享服务暂不可用，请稍后重试")).toBeTruthy();
-  await userEvent.click(within(dialog).getByRole("button", { name: "取消" }));
-  expect(screen.queryByText("分享服务暂不可用，请稍后重试")).toBeNull();
-});
+// compose opens the send dialog of alice.
+async function compose(props: DeskProps = {}) {
+  render(<Desk userId="alice" {...props} />);
+  await press("分享文件");
+  return screen.findByRole("dialog", { name: "分享给成员" });
+}
+// openShare opens the share of that name among those userId received, or those alice sent.
+async function openShare(name: string, props: DeskProps = {}) {
+  const view = render(<Desk {...props} />);
+  if (props.userId === "alice") await press("我发出的分享");
+  await press(new RegExp(name), list());
+  await screen.findByRole("region", { name: "分享内容" });
+  return view;
+}
 
-it("asks before a share is withdrawn, starting on 取消, and closes with Escape", async () => {
-  let revoked = 0;
-  server.use(...sharesHandlers({ sent: [share] }));
-  server.use(
-    http.post("/api/v1/shares/{shareId}/revoke", ({ response }) => {
-      revoked += 1;
-      return response("default").json(apiError("shares_unavailable"), { status: 503 });
-    }),
-  );
-  render(
-    <SharesProvider userId="alice" active onOpen={() => undefined}>
-      <SharesPanel />
-    </SharesProvider>,
-  );
-  const user = userEvent.setup();
-  await user.click(screen.getByRole("button", { name: "我发出的分享" }));
-  await user.click(await screen.findByRole("button", { name: /计划.txt/ }));
-  const withdraw = await screen.findByRole("button", { name: "撤回" });
-  await user.click(withdraw);
-  const dialog = screen.getByRole("alertdialog", { name: "撤回这次分享？" });
-  expect(dialog).toHaveAccessibleDescription(/^bob 将不能继续预览、保存或回复/);
-  // Enter on the first button keeps the share.
-  expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "取消" }));
-  await user.keyboard("{Enter}");
-  expect(screen.queryByRole("alertdialog")).toBeNull();
-  expect(revoked).toBe(0);
-  expect(document.activeElement).toBe(withdraw);
-
-  await user.click(withdraw);
-  await user.keyboard("{Escape}");
-  expect(screen.queryByRole("alertdialog")).toBeNull();
-  expect(revoked).toBe(0);
-  expect(document.activeElement).toBe(withdraw);
-});
-
-it("finishes previewing an empty text file instead of showing a permanent loading state", async () => {
-  server.use(
-    ...sharesHandlers({ received: [share] }),
-    // The contract sends content as application/octet-stream, which the typed
-    // helpers only answer as JSON or text media types.
-    http.get("/api/v1/shares/{shareId}/entries/{entryId}/content", ({ response }) =>
-      response.untyped(new Response("")),
-    ),
-  );
-  const user = userEvent.setup();
-  render(
-    <SharesProvider userId="bob" active onOpen={() => undefined}>
-      <SharesPanel />
-    </SharesProvider>,
-  );
-  await user.click(await screen.findByRole("button", { name: /计划.txt/ }));
-  await user.click(await within(files()).findByRole("button", { name: "计划.txt" }));
-  const preview = screen.getByRole("dialog", { name: "预览 计划.txt" });
-  await waitFor(() => expect(within(preview).queryByText("正在读取…")).toBeNull());
-  expect(preview.querySelector("pre")?.textContent).toBe("");
-});
-
-it("shows uncertain save results separately from confirmed saved file counts", async () => {
-  const value = { ...share, recipients: [{ ...share.recipients[0], saveUncertain: true, saved: true, savedFiles: 1 }] };
-  server.use(...sharesHandlers({ sent: [value] }));
-  const user = userEvent.setup();
-  render(
-    <SharesProvider userId="alice" active onOpen={() => undefined}>
-      <SharesPanel />
-    </SharesProvider>,
-  );
-  await user.click(screen.getByRole("button", { name: "我发出的分享" }));
-  await user.click(await screen.findByRole("button", { name: /计划.txt/ }));
-  // The count says what was confirmed; the uncertain rest is named apart from it.
-  expect((await screen.findAllByText("已保存 1 个文件，另有结果待确认")).length).toBeGreaterThan(0);
-});
-
-it("sends a private reply over LAN HTTP without randomUUID", async () => {
-  const replies: { recipientId: string; text: string; requestId: string }[] = [];
-  server.use(
-    ...sharesHandlers({ received: [share] }),
-    http.post("/api/v1/shares/{shareId}/messages", async ({ request, response }) => {
-      const body = await request.json();
-      replies.push(body);
-      return response(201).json(message(2, body.text, bob));
-    }),
-  );
-  const user = userEvent.setup();
-  render(
-    <SharesProvider userId="bob" active onOpen={() => undefined}>
-      <SharesPanel />
-    </SharesProvider>,
-  );
-  await user.click(await screen.findByRole("button", { name: /计划.txt/ }));
-  await user.type(await screen.findByLabelText("回复"), "收到 👍");
-  await user.click(screen.getByRole("button", { name: "发送回复" }));
-  await waitFor(() => expect(replies).toHaveLength(1));
-  expect(replies[0]).toMatchObject({ recipientId: "bob", text: "收到 👍" });
-  expect(replies[0].requestId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
-  expect((screen.getByLabelText("回复") as HTMLTextAreaElement).value).toBe("");
-});
-
-it("shows request-key failures instead of silently ignoring Send", async () => {
-  vi.stubGlobal("crypto", {});
-  const created = shareCreations();
-  server.use(...sharesHandlers({ members: [bob] }), created.handler);
-  const user = userEvent.setup();
-  render(
-    <SharesProvider userId="alice" active={false} onOpen={() => undefined}>
-      <Launcher />
-    </SharesProvider>,
-  );
-  await user.click(screen.getByText("新分享"));
-  await user.click(await screen.findByLabelText("Bob"));
-  await user.click(screen.getByRole("button", { name: "发送分享" }));
-  expect((await screen.findByRole("alert")).textContent).toContain("浏览器无法生成请求标识");
-  expect(created.sent).toEqual([]);
-  expect(screen.getByRole("button", { name: "发送分享" }).hasAttribute("disabled")).toBe(false);
-});
-
-it("keeps selected recipients when searching by nickname or account", async () => {
-  const created = shareCreations();
-  server.use(
-    ...sharesHandlers({
-      members: [
-        { id: "bob", username: "bob", nickname: "小明" },
-        { id: "carol", username: "carol", nickname: "小红" },
+describe("sending", () => {
+  it("sends the chosen files to the chosen members with a note, once, and shows the share", async () => {
+    const preparing = memberShare({ status: "preparing", entries: [], preparedBytes: 2048 });
+    const writes = serve({ members: [ming, hong], sent: [preparing] });
+    const form = await compose({ files: [entry("计划.txt"), entry("草稿.txt")] });
+    await check("小红", form);
+    await check("小明", form);
+    await userEvent.type(within(form).getByRole("textbox", { name: "留言" }), "你好{Enter}请看");
+    // The second of two quick clicks, before the button is disabled, sends nothing.
+    const button = within(form).getByRole("button", { name: "发送分享" });
+    act(() => {
+      button.click();
+      button.click();
+    });
+    expect(await screen.findByText("正在准备文件副本 · 已复制 2.0 KiB")).toBeVisible();
+    expect(form).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "我发出的分享", pressed: true })).toBeVisible();
+    expect(writes).toEqual([
+      [
+        "shares",
+        {
+          requestId: expect.any(String),
+          sourceIds: ["file:计划.txt", "file:草稿.txt"],
+          recipientIds: ["carol", "bob"],
+          message: "你好\n请看",
+        },
       ],
-    }),
-    created.handler,
-  );
-  const user = userEvent.setup();
-  render(
-    <SharesProvider userId="alice" active={false} onOpen={() => undefined}>
-      <Launcher />
-    </SharesProvider>,
-  );
-  await user.click(screen.getByText("新分享"));
-  await user.click(await screen.findByLabelText("小明"));
-  await user.type(screen.getByRole("searchbox", { name: "搜索成员" }), "carol");
-  expect(screen.queryByLabelText("小明")).toBeNull();
-  await user.click(screen.getByLabelText("小红"));
-  await user.click(screen.getByRole("button", { name: "发送分享" }));
-  await waitFor(() => expect(created.sent).toHaveLength(1));
-  expect(created.sent[0].recipientIds).toEqual(["bob", "carol"]);
-});
+    ]);
+  });
 
-it("keeps a reply draft while chat is collapsed and marks new messages read only after reopening", async () => {
-  vi.useFakeTimers();
-  let sequence = 1;
-  const reads = readCursors();
-  const through = () => reads.sent.map((read) => read.through);
-  server.use(
-    ...sharesHandlers({ received: [share], messages: () => [message(sequence, `消息${sequence}`)] }),
-    reads.handler,
-  );
-  render(
-    <SharesProvider userId="bob" active onOpen={() => undefined}>
-      <SharesPanel />
-    </SharesProvider>,
-  );
-  await tick();
-  fireEvent.click(screen.getByRole("button", { name: /计划.txt/ }));
-  await tick();
-  fireEvent.change(screen.getByLabelText("回复"), { target: { value: "还没发出的草稿" } });
-  fireEvent.click(screen.getByRole("button", { name: "收起私聊" }));
-  sequence = 2;
-  await tick(3000);
-  expect(through()).not.toContain(2);
-  expect(screen.queryByRole("textbox", { name: "回复" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "私聊" }));
-  await tick();
-  expect((screen.getByLabelText("回复") as HTMLTextAreaElement).value).toBe("还没发出的草稿");
-  expect(through()).toContain(2);
-});
+  it.each([
+    { files: [entry("计划.txt")], says: "计划.txt1 个文件 · 12 B" },
+    { files: [folder("资料"), entry("计划.txt")], says: "资料 等 2 项1 个文件夹 · 1 个文件资料计划.txt" },
+    {
+      files: Array.from("12345678", (name) => entry(name)),
+      says: "1 等 8 项8 个文件 · 96 B123456还有 2 项",
+    },
+  ])("names what is shared: $says", async ({ files, says }) => {
+    serve();
+    const form = await compose({ files });
+    expect(within(form).getByRole("region", { name: "分享内容" })).toHaveTextContent(says);
+  });
 
-it("saves all top-level entries without requiring manual selection", async () => {
-  const saves = shareSaves([]);
-  const tree = {
-    ...share,
-    entries: [
-      { id: "dir", path: "资料", isDir: true, size: 0 },
-      { id: "child", path: "资料/计划.txt", isDir: false, size: 2 },
-      { id: "other", path: "其他.txt", isDir: false, size: 5 },
-    ],
+  it("finds members by nickname or account and keeps those already chosen", async () => {
+    const writes = serve({ members: [ming, hong] });
+    const form = await compose();
+    const search = within(form).getByRole("searchbox", { name: "搜索成员" });
+    const chosen = () => within(form).queryAllByRole("button", { name: /^取消选择/ });
+    await press("全选", form);
+    expect(within(form).getByText("已选 2 人")).toBeVisible();
+    await press("取消全选", form);
+    expect(within(form).getByRole("button", { name: "发送分享" })).toBeDisabled();
+
+    await userEvent.type(search, "小明");
+    await check("小明", form);
+    await userEvent.clear(search);
+    await userEvent.type(search, "CAROL");
+    expect(within(form).queryByRole("checkbox", { name: "小明" })).toBeNull();
+    await check("小红", form);
+    expect(chosen().map((tag) => tag.getAttribute("aria-label"))).toEqual(["取消选择 小明", "取消选择 小红"]);
+    await press("取消选择 小红", form);
+    expect(chosen()[0]).toHaveFocus();
+    await userEvent.type(search, "x");
+    expect(within(form).getByText("没有找到匹配的成员")).toBeVisible();
+    await press("发送分享", form);
+    await waitFor(() => expect(writes.map(([, body]) => body?.recipientIds)).toEqual([["bob"]]));
+  });
+
+  it("says that the members could not be read, and reads them again", async () => {
+    serve();
+    server.use(http.untyped.get("/api/v1/shares/members", refused(503, "shares_unavailable"), { once: true }));
+    const form = await compose();
+    expect(await within(form).findByRole("alert")).toHaveTextContent("分享服务暂不可用，请稍后重试");
+    await press("重新加载", form);
+    expect(await within(form).findByText("这台 NAS 还没有其他成员")).toBeVisible();
+  });
+
+  // sending presses 发送分享 in form with a note, and expects what is said of it.
+  const sending = (form: HTMLElement) => async (note: string, says: string) => {
+    const field = within(form).getByRole("textbox", { name: "留言" });
+    await userEvent.clear(field);
+    await userEvent.type(field, note);
+    await press("发送分享", form);
+    expect(await within(form).findByRole("alert")).toHaveTextContent(says);
   };
-  server.use(...sharesHandlers({ received: [tree] }), ...filesHandlers({ spaces: [mine] }), saves.handler);
-  const user = userEvent.setup();
-  render(
-    <SharesProvider userId="bob" active onOpen={() => undefined}>
-      <SharesPanel />
-    </SharesProvider>,
-  );
-  await user.click(await screen.findByRole("button", { name: /资料 等 2 项/ }));
-  await user.click(await screen.findByRole("button", { name: "保存全部" }));
-  const save = await screen.findByRole("button", { name: "保存到此文件夹" });
-  await waitFor(() => expect(save).toBeEnabled());
-  await user.click(save);
-  await waitFor(() => expect(saves.sent).toHaveLength(1));
-  expect(saves.sent[0].entryIds).toEqual(["dir", "other"]);
+
+  it("sends the same again under its key after a lost answer, and anything else under another", async () => {
+    const answers = [lost, refused(400, "invalid_share_request"), refused(429, "share_busy"), lost];
+    const writes = serve({ members: [ming, hong], answers });
+    const form = await compose();
+    const send = sending(form);
+    await check("小明", form);
+    await send("请看", "网络连接中断，请检查网络后重试");
+    await send("请看！", "请求无效，请刷新后重试");
+    await check("小红", form);
+    await send("请看", "正在处理的分享任务较多，请稍后重试");
+    await press("取消选择 小红", form);
+    await send("请看", "网络连接中断，请检查网络后重试");
+    await press("发送分享", form);
+    await waitFor(() => expect(form).not.toBeInTheDocument());
+    const [first, note, members, ...again] = writes;
+    expect(again).toEqual([first, first]);
+    expect(new Set([first, note, members].map(([, body]) => body?.requestId)).size).toBe(3);
+  });
+
+  it("sends nothing new while sixteen sends are unanswered, only those again", async () => {
+    const answers = [refused(400, "invalid_share_request"), ...Array.from({ length: 16 }, () => lost)];
+    const writes = serve({ members: [ming], answers });
+    const form = await compose();
+    const send = sending(form);
+    await check("小明", form);
+    for (let version = 0; version <= 16; version++) await send(`${version}`, version ? "网络连接中断" : "请求无效");
+    await send("17", "本次分享内容未发送。已有多次提交结果未确认，仍可按原内容重试；请先核对已有分享。");
+    expect(writes).toHaveLength(17);
+    await userEvent.type(within(form).getByRole("textbox", { name: "留言" }), "{Backspace}");
+    await press("发送分享", form);
+    await waitFor(() => expect(form).not.toBeInTheDocument());
+    expect(writes[17]).toEqual(writes[1]);
+  });
+
+  it("puts an emoji in place of the selected words and offers it again", async () => {
+    const writes = serve({ members: [ming] });
+    const form = await compose();
+    await check("小明", form);
+    const note = within(form).getByRole<HTMLTextAreaElement>("textbox", { name: "留言" });
+    await userEvent.type(note, "你好世界", { initialSelectionStart: 0 });
+    note.setSelectionRange(2, 4);
+    await press("选择表情", form);
+    const picker = within(form).getByRole("dialog", { name: "表情" });
+    // Enter in the search sends nothing.
+    await userEvent.type(within(picker).getByRole("searchbox", { name: "搜索表情" }), "庆祝{Enter}");
+    await press("🎉", picker);
+    expect(note).toHaveValue("你好🎉");
+    expect(note.selectionStart).toBe(4);
+    // Escape closes the picker alone.
+    await userEvent.keyboard("{Escape}");
+    expect(picker).not.toBeInTheDocument();
+    expect(within(form).getByRole("button", { name: "选择表情" })).toHaveFocus();
+
+    await press("选择表情", form);
+    await press("动物自然", form);
+    expect(within(form).getByRole("button", { name: "🐱" })).toBeVisible();
+    await press("最近使用", form);
+    expect(texts("button", within(form).getByRole("group", { name: "最近使用" }))).toEqual(["🎉"]);
+    expect(writes).toEqual([]);
+  });
+
+  it("keeps the focus inside until Escape closes it", async () => {
+    const writes = serve({ members: [ming] });
+    const form = await compose();
+    await check("小明", form);
+    within(form).getByRole("button", { name: "关闭分享" }).focus();
+    await userEvent.tab({ shift: true });
+    expect(within(form).getByRole("button", { name: "发送分享" })).toHaveFocus();
+    await userEvent.tab();
+    expect(within(form).getByRole("button", { name: "关闭分享" })).toHaveFocus();
+    await userEvent.keyboard("{Escape}");
+    expect(form).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "分享文件" })).toHaveFocus();
+    expect(writes).toEqual([]);
+  });
+});
+
+describe("the lists", () => {
+  const seen = recipient("bob", { viewedAt: at(-1), lastMessage: 0 });
+
+  it.each([
+    {
+      page: "收到的分享",
+      userId: "bob",
+      shares: [
+        memberShare({ createdAt: at(-1) }),
+        memberShare({ createdAt: at(-24), expiresAt: at(60), recipients: [seen] }),
+        memberShare({ createdAt: at(-96), expiresAt: at(4.5), recipients: [{ ...seen, lastMessage: 1 }] }),
+        memberShare({ expiresAt: at(0.5), recipients: [seen] }),
+        memberShare({ expiresAt: at(-1), recipients: [seen], entries: [dir("资料"), file("资料/a"), file("b")] }),
+        memberShare({ status: "revoked", recipients: [seen] }),
+      ],
+      rows: [
+        "AAlice11:00计划.txt新分享未读",
+        "AAlice昨天计划.txt还剩 3 天",
+        "AAlice10月8日计划.txt5 小时后到期未读",
+        "AAlice10月15日计划.txt1 小时内到期",
+        "AAlice10月15日资料 等 2 项已到期",
+        "AAlice10月15日计划.txt已撤回",
+      ],
+    },
+    {
+      page: "我发出的分享",
+      userId: "alice",
+      shares: [
+        memberShare({ status: "preparing", entries: [] }),
+        memberShare({ status: "failed", entries: [] }),
+        memberShare({ recipients: [{ ...seen, lastMessage: 2, senderReadThrough: 1 }] }),
+        memberShare({ recipients: [seen, recipient("carol", { saved: true, savedFiles: 2 }), recipient("dan")] }),
+      ],
+      rows: [
+        "B给 bob10月15日正在准备文件…正在准备副本…未读",
+        "B给 bob10月15日没有发出的分享未能发出未读",
+        "B给 bob10月15日计划.txt已查看未读",
+        "BCD给 bob、carol 等 3 人10月15日计划.txt1/3 人已查看 · 1 人已保存未读",
+      ],
+    },
+  ])("says of each share under $page with whom, when and how it stands", async ({ page, userId, shares, rows }) => {
+    const items = shares.map((share, index) => ({ ...share, id: `s${index}` }));
+    serve(userId === "bob" ? { received: items } : { sent: items });
+    render(<Desk userId={userId} />);
+    await press(page);
+    await within(list()).findAllByRole("button");
+    expect(texts("button", list())).toEqual(rows);
+  });
+
+  it("finds shares by file or member", async () => {
+    const dan = memberShare({ id: "s2", sender: { id: "dan", username: "Dan" }, entries: [file("照片.jpg")] });
+    serve({ received: [memberShare(), dan] });
+    render(<Desk />);
+    const search = screen.getByRole("searchbox", { name: "搜索分享" });
+    const found = () => texts("button", list()).map((row) => /计划|照片/.exec(row!)?.[0]);
+    await within(list()).findAllByRole("button");
+    await userEvent.type(search, "计划");
+    expect(found()).toEqual(["计划"]);
+    await press("清除搜索");
+    await userEvent.type(search, "DAN");
+    expect(found()).toEqual(["照片"]);
+    await userEvent.type(search, "x");
+    expect(within(list()).getByText("没有匹配的分享")).toBeVisible();
+  });
+
+  it("shows one pane at a time in a narrow window, with the last message above the files", async () => {
+    vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(500);
+    serve({ received: [memberShare()], messages: () => [message(1, "请看第二页")] });
+    await openShare("计划.txt");
+    const chat = () => screen.queryByRole("complementary", { name: "私聊" });
+    const pane = () => screen.queryByRole("navigation", { name: "分享列表" });
+    expect(chat()).toBeNull();
+    expect(pane()).toBeNull();
+    expect(await screen.findByRole("button", { name: "打开私聊" })).toHaveTextContent("请看第二页");
+    await press("打开私聊");
+    expect(chat()).toBeVisible();
+    await press("收起私聊");
+    expect(chat()).toBeNull();
+    expect(screen.getByRole("button", { name: "私聊" })).toHaveFocus();
+    await press("返回分享列表");
+    expect(pane()).toBeVisible();
+  });
+});
+
+describe("a share", () => {
+  it("lists the files with their kind, folders first, and moves through the folders", async () => {
+    const names = "第10集.mp4 第2集.mkv a.HEIC b.flac c.pdf d.xlsx e.pptx f.docx g.md h.zip i.exe j".split(" ");
+    const entries = [...names.map((name) => file(name)), dir("照片"), file("照片/海边.jpg", 2048), dir("照片/空")];
+    serve({ received: [memberShare({ entries })] });
+    await openShare("第10集.mp4");
+    const rows = () => texts("listitem", files());
+    expect(rows()).toEqual([
+      "照片文件夹—",
+      "第2集.mkv视频2 B",
+      "第10集.mp4视频2 B",
+      "a.HEIC图片2 B",
+      "b.flac音频2 B",
+      "c.pdfPDF2 B",
+      "d.xlsx表格2 B",
+      "e.pptx演示文稿2 B",
+      "f.docx文档2 B",
+      "g.md文本2 B",
+      "h.zip压缩包2 B",
+      "i.exeEXE 文件2 B",
+      "j文件2 B",
+    ]);
+    await press("照片", files());
+    expect(rows()).toEqual(["空文件夹—", "海边.jpg图片2.0 KiB"]);
+    await userEvent.type(within(files()).getByRole("searchbox", { name: "搜索分享文件" }), "山");
+    expect(within(files()).getByText("没有匹配“山”的文件")).toBeVisible();
+    await press("清除搜索", files());
+    await press("空", files());
+    expect(within(files()).getByText("文件夹为空")).toBeVisible();
+    await press("照片", files());
+    expect(rows()).toHaveLength(2);
+    await press("全部文件", files());
+    expect(rows()).toHaveLength(13);
+  });
+
+  it.each([
+    { state: { status: "preparing" as const }, says: "正在准备文件副本 · 已复制 2 B", canRevoke: true },
+    { state: { status: "failed" as const }, says: "副本准备失败", canRevoke: false },
+    {
+      state: { status: "failed" as const, error: "invalid or changed source content" },
+      says: "准备期间源文件有变化，请停止修改后重新分享",
+      canRevoke: false,
+    },
+    { state: { status: "revoked" as const }, says: "你已撤回这次分享", canRevoke: false },
+    { state: { expiresAt: at(-1) }, says: "已于 今天 11:00 到期", canRevoke: true },
+  ])("tells the sender: $says", async ({ state, says, canRevoke }) => {
+    serve({ sent: [memberShare(state)] });
+    await openShare("计划.txt", { userId: "alice" });
+    expect(screen.getByText(says)).toBeVisible();
+    expect(screen.queryAllByRole("button", { name: "撤回" })).toHaveLength(canRevoke ? 1 : 0);
+  });
+
+  it.each([
+    { state: { status: "revoked" as const }, says: "Alice 已撤回这次分享" },
+    {
+      state: { status: "revoked" as const, error: "Sender account is unavailable" },
+      says: "分享者的账号已停用",
+    },
+    { state: { expiresAt: at(-1) }, says: "已于 今天 11:00 到期" },
+  ])("leaves a recipient the names and messages only: $says", async ({ state, says }) => {
+    serve({ received: [memberShare(state)], messages: () => [message(1, "请看")] });
+    await openShare("计划.txt");
+    expect(screen.getByText(says)).toBeVisible();
+    expect(within(files()).getByRole("button", { name: "计划.txt" })).toBeDisabled();
+    expect(within(files()).queryByRole("button", { name: "保存 计划.txt" })).toBeNull();
+    expect(screen.getByRole("button", { name: "保存全部" })).toBeDisabled();
+    expect(await screen.findByText("请看")).toBeVisible();
+    expect(screen.getByText("分享已结束，不能再回复")).toBeVisible();
+    expect(screen.queryByRole("textbox", { name: "回复" })).toBeNull();
+  });
+
+  it("shows the sender how far each member got, and each one's own conversation", async () => {
+    const recipients = [
+      recipient("bob"),
+      recipient("carol", { viewedAt: at(-1), senderReadThrough: 1 }),
+      recipient("dan", { saved: true, savedFiles: 1, senderReadThrough: 1 }),
+      recipient("erin", { saved: true, savedFiles: 1, saveUncertain: true, senderReadThrough: 1 }),
+      recipient("fay", { saveUncertain: true, senderReadThrough: 1 }),
+    ];
+    serve({ sent: [memberShare({ recipients })], messages: (id) => [message(1, `${id} 的话`, { id, username: id })] });
+    await openShare("计划.txt", { userId: "alice" });
+    expect(texts("button", screen.getByRole("group", { name: "接收者" }))).toEqual([
+      "B有新消息bob未查看",
+      "Ccarol已查看",
+      "Ddan已保存 1 个文件",
+      "Eerin已保存 1 个文件，另有结果待确认",
+      "Ffay保存结果待确认",
+    ]);
+    const said = () => within(screen.getByRole("log")).getAllByText(/的话$/);
+    expect(await screen.findByText("bob 的话")).toBeVisible();
+    await press("与 dan 私聊");
+    expect(await screen.findByText("dan 的话")).toBeVisible();
+    expect(said().map(({ textContent }) => textContent)).toEqual(["dan 的话"]);
+    await press("carol", screen.getByRole("complementary", { name: "私聊" }));
+    expect(await screen.findByText("carol 的话")).toBeVisible();
+    expect(said().map(({ textContent }) => textContent)).toEqual(["carol 的话"]);
+  });
+
+  it("asks before a share is taken back, and Enter or Escape keeps it", async () => {
+    const writes = serve({ sent: [memberShare()] });
+    await openShare("计划.txt", { userId: "alice" });
+    for (const key of ["{Enter}", "{Escape}"]) {
+      await press("撤回");
+      const dialog = screen.getByRole("alertdialog", { name: "撤回这次分享？" });
+      expect(dialog).toHaveAccessibleDescription(/^bob 将不能继续预览、保存或回复/);
+      expect(within(dialog).getByRole("button", { name: "取消" })).toHaveFocus();
+      await userEvent.keyboard(key);
+      expect(dialog).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "撤回" })).toHaveFocus();
+    }
+    expect(writes).toEqual([]);
+  });
+
+  it("takes a share back, and says when that failed", async () => {
+    const writes = serve({ sent: [memberShare()], answers: [refused(503, "shares_unavailable")] });
+    await openShare("计划.txt", { userId: "alice" });
+    await press("撤回");
+    await press("确认撤回");
+    expect(await screen.findByText("分享服务暂不可用，请稍后重试")).toBeVisible();
+    await press("取消", screen.getByRole("alertdialog"));
+    expect(screen.queryByText("分享服务暂不可用，请稍后重试")).toBeNull();
+    await press("撤回");
+    await press("确认撤回");
+    expect(await screen.findByText("你已撤回这次分享")).toBeVisible();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(writes).toEqual([["shares/s1/revoke"], ["shares/s1/revoke"]]);
+  });
+});
+
+describe("the preview", () => {
+  const viewer = () => screen.getByRole("dialog", { name: /^预览/ });
+
+  it("shows each file as the browser can, and steps through the folder", async () => {
+    const entries = ["1.jpg", "2.heic", "3.pdf", "4.mp4", "5.mp3", "6.zip"].map((name) => file(name));
+    serve({ received: [memberShare({ entries: [...entries, dir("照片"), file("照片/海边.jpg")] })] });
+    await openShare("1.jpg");
+    await press("1.jpg", files());
+    const shown = () => {
+      const media = viewer().querySelector("img, iframe, video, audio");
+      const name = viewer().getAttribute("aria-label");
+      return media ? `${name} ${media.tagName} ${decodeURIComponent(media.getAttribute("src")!)}` : name;
+    };
+    const steps = [shown()];
+    for (let step = 1; step < 6; step++) {
+      await userEvent.keyboard("{ArrowRight}");
+      steps.push(shown());
+    }
+    expect(steps).toEqual([
+      "预览 1.jpg IMG /api/v1/shares/s1/entries/e:1.jpg/content",
+      "预览 2.heic IMG /api/v1/shares/s1/entries/e:2.heic/preview",
+      "预览 3.pdf IFRAME /api/v1/shares/s1/entries/e:3.pdf/content",
+      "预览 4.mp4 VIDEO /api/v1/shares/s1/entries/e:4.mp4/content",
+      "预览 5.mp3 AUDIO /api/v1/shares/s1/entries/e:5.mp3/content",
+      "预览 6.zip",
+    ]);
+    expect(viewer()).toHaveTextContent("压缩包 · 2 B · 这种格式不能在浏览器中预览，保存后用其他应用打开。");
+    await press("下一个");
+    expect(shown()).toBe(steps[0]);
+    await press("上一个");
+    expect(shown()).toBe(steps[5]);
+
+    await userEvent.click(within(viewer()).getAllByRole("button", { name: "保存" })[0]);
+    expect(await screen.findByRole("dialog", { name: "保存到我的空间" })).toHaveTextContent("6.zip");
+    expect(screen.queryByRole("dialog", { name: /^预览/ })).toBeNull();
+  });
+
+  it.each(["第一行\n第二行", ""])("reads the start of a text file: %j", async (text) => {
+    serve({ received: [memberShare()] });
+    const ranges: Array<string | null> = [];
+    server.use(
+      // The contract sends content as application/octet-stream, which the typed
+      // helpers only answer as JSON or text media types.
+      http.get("/api/v1/shares/{shareId}/entries/{entryId}/content", ({ request, response }) => {
+        ranges.push(`${pathOf(request)} ${request.headers.get("Range")}`);
+        return response.untyped(new Response(text));
+      }),
+    );
+    await openShare("计划.txt");
+    await press("计划.txt", files());
+    await waitFor(() => expect(viewer().querySelector("pre")?.textContent).toBe(text));
+    expect(ranges).toEqual(["/api/v1/shares/s1/entries/e1/content bytes=0-262143"]);
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("says why a file cannot be read", async () => {
+    serve({ received: [memberShare()] });
+    server.use(http.untyped.get("/api/v1/shares/s1/entries/e1/content", refused(409, "share_inactive")));
+    await openShare("计划.txt");
+    await press("计划.txt", files());
+    expect(await within(viewer()).findByRole("alert")).toHaveTextContent("无法预览分享已到期或已撤回");
+  });
+});
+
+describe("saving", () => {
+  const saver = () => screen.findByRole("dialog", { name: "保存到我的空间" });
+  // saveHere saves in the folder on show once it has been read.
+  async function saveHere(picker: HTMLElement) {
+    const save = within(picker).getByRole("button", { name: "保存到此文件夹" });
+    await waitFor(() => expect(save).toBeEnabled());
+    await userEvent.click(save);
+  }
+
+  it("saves the whole share in a folder, and leads there after other shares and a closed window", async () => {
+    const jobs: MemberShareJob[] = [];
+    const entries = [dir("资料"), dir("资料/照片"), file("资料/照片/海边.jpg"), dir("资料/空"), file("说明.txt")];
+    const other = memberShare({ id: "s2", entries: [file("便条.txt")] });
+    // The NAS lists the folders it makes too; the photo's alone are not counted.
+    const made = entries.filter((_, index) => index !== 3).map(({ id }) => id);
+    const done = saveJob({ status: "completed", bytesDone: 2, entryIds: made, completedIds: made });
+    const accept = () => {
+      jobs.push(done);
+      return HttpResponse.json(done, { status: 202 });
+    };
+    const spaces = [space("readonly", { name: "只读", writable: false }), ownSpace, sharedSpace];
+    const received = [memberShare({ entries }), other];
+    const writes = serve({ received, jobs, spaces, entries: [inbox], answers: [accept] });
+    const onShowInFiles = vi.fn();
+    const view = await openShare("资料 等 2 项", { onShowInFiles });
+    await press("保存全部");
+    const picker = await saver();
+    expect(texts("button", within(picker).getByRole("navigation", { name: "目标空间" }))).toEqual([
+      "个人空间",
+      "共享空间",
+    ]);
+    await press("收件箱", picker);
+    await saveHere(picker);
+    const saved = async () => {
+      const job = await within(files()).findByLabelText("保存任务");
+      await waitFor(() => expect(job).toHaveTextContent("已保存 到 个人空间 / 收件箱2 个文件 · 2 B"));
+    };
+    await saved();
+    expect(picker).not.toBeInTheDocument();
+    expect(writes).toEqual([
+      [
+        "shares/s1/save",
+        {
+          requestId: expect.any(String),
+          entryIds: ["e:资料", "e:说明.txt"],
+          target: { rootId: ownSpace.id, parentId: inbox.id },
+        },
+      ],
+    ]);
+
+    await press(/便条.txt/, list());
+    expect(await within(files()).findByRole("button", { name: "便条.txt" })).toBeVisible();
+    view.rerender(<Desk open={false} />);
+    view.rerender(<Desk onShowInFiles={onShowInFiles} />);
+    await press(/资料 等 2 项/, list());
+    await saved();
+    await press("在文件管理中显示");
+    expect(onShowInFiles.mock.calls).toEqual([
+      [{ spaceId: ownSpace.id, spaceKind: "private", folders: [{ id: inbox.id, name: "收件箱" }] }],
+    ]);
+  });
+
+  it("saves what was selected in several folders, counting each file once", async () => {
+    const entries = [
+      dir("资料"),
+      dir("资料/子目录"),
+      file("资料/子目录/计划.txt", 11),
+      file("资料/另一个.txt", 19),
+      dir("资料副本"),
+      file("资料副本/不保存.txt", 99),
+      dir("空目录"),
+    ];
+    const writes = serve({ received: [memberShare({ entries })] });
+    await openShare("资料 等 3 项");
+    await check("选择 空目录", files());
+    await press("资料", files());
+    await press("子目录", files());
+    await check("选择 计划.txt", files());
+    await press("资料", files());
+    await check("选择 子目录", files());
+    await press("全部文件", files());
+    await check("选择 资料", files());
+    await press("保存所选 4 项");
+    const picker = await saver();
+    expect(within(picker).getByText("资料 等 4 项")).toBeVisible();
+    expect(within(picker).getByText("30 B")).toBeVisible();
+    await saveHere(picker);
+    expect(await screen.findByRole("button", { name: "保存全部" })).toBeEnabled();
+    const entryIds = ["e:空目录", "e:资料/子目录/计划.txt", "e:资料/子目录", "e:资料"];
+    const target = { rootId: ownSpace.id, parentId: "" };
+    expect(writes).toEqual([["shares/s1/save", { requestId: expect.any(String), entryIds, target }]]);
+  });
+
+  it("selects a whole folder, and nothing of it again", async () => {
+    serve({ received: [memberShare({ entries: [dir("资料"), file("资料/a"), file("b")] })] });
+    await openShare("资料 等 2 项");
+    await check("全选当前文件夹", files());
+    expect(screen.getByRole("button", { name: "保存所选 2 项" })).toBeVisible();
+    await press("资料", files());
+    await check("全选当前文件夹", files());
+    expect(screen.getByRole("button", { name: "保存所选 3 项" })).toBeVisible();
+    await check("全选当前文件夹", files());
+    expect(within(files()).getByText("已选 2 项")).toBeVisible();
+    await press("清除选择", files());
+    expect(screen.getByRole("button", { name: "保存全部" })).toBeVisible();
+  });
+
+  it("tells how each save went, the latest first", async () => {
+    const entries = [dir("资料"), dir("资料/空"), file("资料/计划.txt")];
+    const [folderId, emptyId, fileId] = entries.map(({ id }) => id);
+    const both = [folderId, fileId];
+    const empty = [folderId, emptyId];
+    const jobs = [
+      saveJob({ entryIds: both, completedIds: [folderId] }),
+      saveJob({ status: "completed", bytesTotal: 0, entryIds: empty, completedIds: empty }),
+      saveJob({ status: "failed", error: "permission denied", entryIds: both }),
+      saveJob({ status: "cancelled", error: "share withdrawn", entryIds: both }),
+      saveJob({ status: "interrupted", error: "Save interrupted by service restart; complete", entryIds: both }),
+    ].map((job, index) => ({ ...job, id: `job${index}` }));
+    serve({ received: [memberShare({ entries })], jobs });
+    await openShare("资料", { onShowInFiles: () => undefined });
+    const row = await screen.findByLabelText("保存任务");
+    // Without a place: this page did not start the save.
+    expect(row).toHaveTextContent(/^正在保存1 B \/ 2 B · 0\/1 个文件保存记录 5$/);
+    expect(within(row).getByRole("progressbar", { name: "保存进度" })).toHaveAttribute("value", "1");
+    await press("保存记录 5");
+    expect(texts("listitem", row)).toEqual([
+      "正在保存0 个文件",
+      "已保存1 个文件夹",
+      "保存失败0 个文件 · 没有相应文件或文件夹的权限",
+      "已停止0 个文件 · 分享已撤回，任务停止",
+      "保存中断0 个文件 · 服务重启，保存中断；已经完成的文件会保留",
+    ]);
+  });
+
+  // choosePlace shows the dialog that saves 计划.txt.
+  function choosePlace() {
+    const done = { onClose: vi.fn(), onSaved: vi.fn() };
+    render(<SaveDialog share={memberShare()} entryIds={["e1"]} {...done} />);
+    return { ...done, picker: screen.getByRole("dialog", { name: "保存到我的空间" }) };
+  }
+  const nowhere = "没有可以写入的个人空间或共享文件夹";
+  const unreadable = "数据卷当前不可用，请检查存储状态后重试";
+
+  it("does not take spaces that could not be read for none to save in", async () => {
+    const viewing = { grantId: "g1", expiresAt: at(1) };
+    const writes = serve({ spaces: [space("a", { writable: false }), space("b", { viewing })] });
+    server.use(http.untyped.get("/api/v1/spaces", refused(503, "volume_unavailable"), { once: true }));
+    const { picker, onClose } = choosePlace();
+    expect(await within(picker).findByRole("alert")).toHaveTextContent(unreadable);
+    expect(within(picker).queryByText(nowhere)).toBeNull();
+    await press("重试读取目标空间", picker);
+    expect(await within(picker).findByText(nowhere)).toBeVisible();
+    expect(within(picker).getByRole("button", { name: "保存到此文件夹" })).toBeDisabled();
+    expect(within(picker).getByRole("button", { name: "新建文件夹" })).toBeDisabled();
+    await press("取消", picker);
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(writes).toEqual([]);
+  });
+
+  it("saves in a folder it made only once that folder has been read", async () => {
+    const writes = serve({ entries: [inbox], answers: [refused(409, "name_conflict")] });
+    const { picker, onSaved } = choosePlace();
+    await press("收件箱", picker);
+    await within(picker).findByText("这里没有子文件夹");
+    await press("新建文件夹", picker);
+    await userEvent.type(within(picker).getByRole("textbox", { name: "新文件夹名称" }), "另存{Enter}");
+    expect(await within(picker).findByRole("alert")).toHaveTextContent("这里已有同名项目（不区分大小写）");
+    server.use(http.untyped.get("/api/v1/spaces/:spaceId/entries", refused(503, "volume_unavailable"), { once: true }));
+    await press("创建", picker);
+    expect(await within(picker).findByText(unreadable)).toBeVisible();
+    expect(within(picker).getByRole("navigation", { name: "保存位置" })).toHaveTextContent("个人空间收件箱另存");
+    expect(within(picker).getByRole("button", { name: "保存到此文件夹" })).toBeDisabled();
+    expect(within(picker).getByRole("button", { name: "新建文件夹" })).toBeDisabled();
+    await press("重试读取文件夹", picker);
+    await saveHere(picker);
+    await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+    const made: Write = [`spaces/${ownSpace.id}/directories`, { parentId: inbox.id, name: "另存" }];
+    const target = { rootId: ownSpace.id, parentId: "folder:另存" };
+    expect(writes).toEqual([
+      made,
+      made,
+      ["shares/s1/save", { requestId: expect.any(String), entryIds: ["e1"], target }],
+    ]);
+  });
+
+  it("saves in the same folder again under its key after a lost answer, elsewhere under another", async () => {
+    const writes = serve({ entries: [inbox], answers: [lost, lost] });
+    const { picker, onSaved } = choosePlace();
+    const failed = () => within(picker).findByText("网络连接中断，请检查网络后重试");
+    await press("收件箱", picker);
+    await saveHere(picker);
+    await failed();
+    await press("共享空间", picker);
+    await saveHere(picker);
+    await failed();
+    await press("个人空间", within(picker).getByRole("navigation", { name: "目标空间" }));
+    await press("收件箱", picker);
+    await saveHere(picker);
+    await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+    const [first, second, again] = writes;
+    expect(first[1]?.target).toEqual({ rootId: ownSpace.id, parentId: inbox.id });
+    expect(second[1]?.target).toEqual({ rootId: sharedSpace.id, parentId: "" });
+    expect(second[1]?.requestId).not.toBe(first[1]?.requestId);
+    expect(again).toEqual(first);
+  });
 });
