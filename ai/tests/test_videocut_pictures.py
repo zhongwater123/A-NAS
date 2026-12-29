@@ -2,16 +2,20 @@
 the scores and the repeated groups itself and holds the film as a conversation with the sheets attached.
 
 VideoCut answers as the sample both sides read says (picture-rounds.json). VideoCut's socket, the model's gateway and
-Hermes are the stand-ins of test_videocut_planner.py.
+Hermes are the stand-ins of test_videocut_planner.py; the model is asked with the runtime's openai, which make
+ai-sdk-test has.
 """
 
 import base64
+import contextlib
 import importlib.util
 import json
 import os
 import re
 import sys
 import tempfile
+import threading
+import time
 import types
 import unittest
 from pathlib import Path
@@ -25,6 +29,8 @@ NEXT, ANSWER = SAMPLE["next"], SAMPLE["answer"]
 IDS = {key: NEXT["request"][key] for key in ("jobId", "attemptToken")}
 MODEL = NEXT["request"]["model"]
 UPLOADS_SOURCE = base.SOURCE.with_name("videocut-uploads.py")
+OPENAI = importlib.util.find_spec("openai") or companion_tests.SDK_REQUIRED  # required and missing, the tests fail
+needs_openai = unittest.skipUnless(OPENAI, "openai is in the assistant's runtime and make ai-sdk-test only")
 
 
 def sheet(step, n):
@@ -62,6 +68,7 @@ class PictureHermes(base.ScriptedHermes):
         ws.event("review.summary", {"text": "记下了一个技能"})
 
 
+@needs_openai
 class PictureRoundTests(unittest.TestCase):
     instance, member, counts = (getattr(base.PlannerTests, name) for name in ("instance", "member", "counts"))
 
@@ -369,6 +376,111 @@ class PictureRoundTests(unittest.TestCase):
         listed = self.root / "rounds" / "alice" / "uploads.json"
         self.assertEqual(json.loads(listed.read_text()), ["upload_ab1_x.jpg", "upload_later.jpg"])
         self.assertEqual(listed.stat().st_mode & 0o777, 0o440)
+
+
+@needs_openai
+class ModelCallTests(unittest.TestCase):
+    """What one call of the model through its gateway comes to when the answer is not a whole one."""
+
+    def setUp(self):
+        self.messages = [{"role": "user", "content": "打分"}]
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = str(Path(folder.name) / "model.sock")
+        p = patch.object(planner, "MODEL", self.path)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def ask(self, answer, within=30):
+        server, self.calls = base.serve(self.path, lambda *_: answer)
+        try:
+            return planner.ask_model(self.messages, MODEL, time.monotonic() + within)
+        finally:
+            server.shutdown()
+            server.server_close()
+            os.unlink(self.path)
+
+    @staticmethod
+    def events(*lines):
+        return 200, [("Content-Type", "text/event-stream")], "".join(f"data: {line}\n\n" for line in lines).encode()
+
+    def test_the_whole_answer_comes_with_its_end_and_its_tokens(self):
+        said, finish, usage = self.ask(stream("画面很好看，九个字以上", "length"))
+        self.assertEqual((said, finish), ("画面很好看，九个字以上", "length"))
+        self.assertEqual((usage["prompt_tokens"], usage["completion_tokens"]), (1200, 34))
+        self.assertEqual([(method, path) for method, path, _, _ in self.calls], [("POST", "/v1/chat/completions")])
+
+    def test_an_answer_without_its_end_is_a_connection_lost(self):
+        with self.assertRaisesRegex(planner.Unreachable, "broke off"):
+            self.ask(self.events('{"choices": [{"delta": {"content": "一半"}}]}'))
+
+    def test_an_error_in_the_stream_is_told_without_the_services_words(self):
+        with self.assertRaises(planner.Broken) as told:
+            self.ask(self.events('{"choices": [{"delta": {"content": "一半"}}]}', '{"error": {"message": "you sent 秘密"}}'))
+        self.assertNotIn("秘密", str(told.exception))
+
+    def test_a_refusal_is_told_without_the_services_words_and_asked_once(self):
+        for status, kind in ((400, planner.Broken), (401, planner.Broken), (429, planner.Unreachable), (502, planner.Unreachable)):
+            with self.subTest(status=status), self.assertRaises(kind) as told:
+                self.ask((status, [], {"error": {"message": "you sent 秘密"}}))
+            self.assertEqual(str(told.exception), f"the model answered {status}")
+            self.assertEqual(len(self.calls), 1, "the SDK tried again")
+
+    def test_a_stream_that_cannot_be_read_is_broken(self):
+        for line in ("{", "null", '{"choices": [null]}'):
+            with self.subTest(line=line), self.assertRaisesRegex(planner.Broken, "cannot be read"):
+                self.ask(self.events(line))
+
+    def test_no_gateway_is_unreachable(self):
+        with self.assertRaisesRegex(planner.Unreachable, "the model's gateway"):
+            planner.ask_model(self.messages, MODEL, time.monotonic() + 30)
+
+    def test_a_connection_reset_within_the_answer_is_unreachable(self):
+        half = self.events('{"choices": [{"delta": {"content": "一半"}}]}')[2]
+        with self.gateway(lambda gone: [half]), self.assertRaisesRegex(planner.Unreachable, "the model's gateway"):
+            planner.ask_model(self.messages, MODEL, time.monotonic() + 30)
+
+    def test_keep_alives_alone_do_not_outlast_the_rounds_time(self):
+        """DeepSeek sends them while a request waits its turn; the SDK reads them and hands nothing on."""
+        def wait(gone):
+            while not gone.wait(0.05):
+                yield b": keep-alive\n\n"
+
+        began = time.monotonic()
+        with self.gateway(wait), self.assertRaises(planner.OutOfTime):
+            planner.ask_model(self.messages, MODEL, began + 0.5)
+        self.assertLess(time.monotonic() - began, 10)
+
+    @contextlib.contextmanager
+    def gateway(self, pieces):
+        """A gateway that promises a longer answer than the pieces it sends; pieces(gone) hears when the test is over."""
+        gone = threading.Event()
+
+        class Handler(base.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def address_string(self):
+                return "uds"
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Content-Length", str(1 << 20))
+                self.end_headers()
+                with contextlib.suppress(OSError):
+                    for piece in pieces(gone):
+                        self.wfile.write(piece)
+
+        server = base.UnixServer(self.path, Handler)
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
+        try:
+            yield
+        finally:
+            gone.set()
+            server.shutdown()
+            server.server_close()
 
 
 class ModelNameTests(unittest.TestCase):

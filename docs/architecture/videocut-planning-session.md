@@ -30,7 +30,7 @@
 
 ### 2. 规划发起方：`anas-videocut-planner.service`
 
-root 的长驻服务（`ai/assistant/videocut-planner.py`），取代唤醒服务里的规划部分（`cron-waker.py` 只留成员的定时任务）。用 AI 助手运行环境的 Python（有 `websockets`）；与模型网关、唤醒服务一样只在保存了密钥时运行，Host Agent 随密钥启停。每 15 秒看一次。
+root 的长驻服务（`ai/assistant/videocut-planner.py`），取代唤醒服务里的规划部分（`cron-waker.py` 只留成员的定时任务）。用 AI 助手运行环境的 Python（有 `websockets` 与 `openai`）；与模型网关、唤醒服务一样只在保存了密钥时运行，Host Agent 随密钥启停。每 15 秒看一次。
 
 1. **找要规划的**：剪辑服务的记号（`/run/a-nas-videocut/plans/<账号>`，只读）、规划授权（只认 root 所有、他人不可写的文件）、账号在用且有 VNAS。全机同一时间只规划一个。领取前再核对规划授权，跳过已过期、撤销或更换的授权。已消失的记号跳过；领取明确答 `no_plan_wanted` 时，本次继续检查下一位成员，不等待下一次循环。
 2. **领取一轮**：在剪辑服务的助手套接字上 `POST /v1/rounds/claim`。规划发起方以 root 连接，请求带 `X-A-NAS-Account: <账号>`；剪辑服务只对 UID 0 的对端认这个头（套接字目录只有 root 进得去，沙箱里绑定的对端都是成员 UID），其余对端照旧按 UID 认成员。
@@ -88,7 +88,7 @@ root 的长驻服务（`ai/assistant/videocut-planner.py`），取代唤醒服�
 
 - **规划链路的系统测试**（带真实运行环境时，`ai/assistant-spike/system-test.sh` 的 “A Venus film” 一段）：一部 Venus 成片从素材走到时间线。真实的部分：相册对两段视频的分析、剪辑服务的六个步骤、FFmpeg Worker 取帧、规划发起方、Hermes 与规划进程、`videocut_submit_film`。替身只有模型：AI Worker 用它自带的假模型，计算 Worker 的替身每 8 秒切一张卡片（`scripts/system-test.sh`），`fake_model.py` 打分、分组、排片。曲库是测试现做的三首测试音，照[安装曲库](../runbooks/install-videocut-catalog.md)的脚本装。检查：每个画面只打一次分；低分的与重复的不给排片；拼图进了对话；少一个画面的答案被退回、改好后收下；两分多钟的模型调用等得到；时间线每小节一个镜头；对话带标题留在历史里；复盘写出技能；模型只拿到规定的工具；授权只计一次；任务的临时画面已删；规划单元停下后这一轮的图片已删、成员自己的还在。用真实内容（`ANAS_SYSTEM_TEST_AI=real`）时这一段跳过：真模型描述不了测试画面。首版的两步规划没有系统测试：它的页面与接口已删除，建不起任务。
 - **契约测试**：按画面选片的一轮，两边读同一份样例 [`picture-rounds.json`](../../internal/videocut/domain/testdata/picture-rounds.json)；[领取时没有任务的回答](../../ai/tests/fixtures/videocut-no-work.json)也共用，核对状态码与错误码。两步规划的成功领取、简报、答案、填槽请求、选段还没有共用的样例。
-- 单元测试：按画面选片的一轮（`ai/tests/test_videocut_pictures.py`，也核对系统测试的脚本化模型认得产品的提示词；剪辑中心一侧 `internal/videocut/app/venuspictures_test.go`、`venusfilm_test.go`）、规划发起方（`ai/tests/test_videocut_planner.py`，假的剪辑套接字、登录、模型网关与 JSON-RPC；每步的材料一条消息、卡片描述里像指令的文字留在数据块里、大纲没收下不发第二条、出两版、整轮时限、任务编号和 token 不进消息、只确认自己这一轮）、MCP 服务器（`ai/tests/test_videocut_mcp.py`：平时的 VNAS、别的会话、上一轮的都交不了；`make ai-sdk-test` 在真实的 MCP SDK 下再测一遍提问）、剪辑服务的 root 对端与账号头（`internal/videocut/protocol/socket_test.go`）、重试与等待说明（`internal/videocut/app/planning_test.go`），密钥被拒时 Venus 作品立即失败（`internal/videocut/app/venusplan_test.go`），规划发起方认得剪辑中心生成的编号（`internal/videocut/app/planner_ids_test.go`）。
+- 单元测试：按画面选片的一轮（`ai/tests/test_videocut_pictures.py`，在 `make ai-sdk-test` 中用真实的 openai SDK 问假的模型网关，也核对系统测试的脚本化模型认得产品的提示词；剪辑中心一侧 `internal/videocut/app/venuspictures_test.go`、`venusfilm_test.go`）、规划发起方（`ai/tests/test_videocut_planner.py`，假的剪辑套接字、登录、模型网关与 JSON-RPC；每步的材料一条消息、卡片描述里像指令的文字留在数据块里、大纲没收下不发第二条、出两版、整轮时限、任务编号和 token 不进消息、只确认自己这一轮）、MCP 服务器（`ai/tests/test_videocut_mcp.py`：平时的 VNAS、别的会话、上一轮的都交不了；`make ai-sdk-test` 在真实的 MCP SDK 下再测一遍提问）、剪辑服务的 root 对端与账号头（`internal/videocut/protocol/socket_test.go`）、重试与等待说明（`internal/videocut/app/planning_test.go`），密钥被拒时 Venus 作品立即失败（`internal/videocut/app/venusplan_test.go`），规划发起方认得剪辑中心生成的编号（`internal/videocut/app/planner_ids_test.go`）。
 
 ## 关联
 

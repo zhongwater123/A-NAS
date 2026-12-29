@@ -1,6 +1,6 @@
 """Hands VideoCut's planning to members' VNAS (docs/architecture/videocut-planning-session.md).
 
-anas-videocut-planner.service runs this as root with the Hermes runtime's Python, which has websockets. Every
+anas-videocut-planner.service runs this as root with the Hermes runtime's Python, which has websockets and openai. Every
 INTERVAL seconds it gives one member with a job waiting for a plan a round, one round on the whole device at a time:
 
 1. Who: a marker the VideoCut service left in MARKERS, the longest waiting first; a planning grant, read only as root's
@@ -652,44 +652,48 @@ def default_model():
 
 def ask_model(messages, model, deadline):
     """(answer, finish reason, usage) of one streamed call of the model through its gateway, with thinking on, as the
-    trials asked it. Unreachable when the connection fails or ends before the answer does. The stream is read here, not
-    with the runtime's openai (2.54.0), which costs this root service, always running, more than these lines do: measured
-    with 28 MB of pictures and 20,000 events, 325 MB against 117 MB at the peak and 3.2 s of CPU against 0.1 s, and
-    40 MB for good once it is imported. A data line holds one whole JSON object."""
-    body = json.dumps({"model": model, "messages": messages, "stream": True, "stream_options": {"include_usage": True},
-                       "thinking": {"type": "enabled"}}, ensure_ascii=False).encode()
-    said, finish, usage = [], None, {}
-    conn = UnixHTTP(MODEL, max(1.0, min(SILENCE, deadline - time.monotonic())))
+    trials asked it. Unreachable when the connection fails or ends before the answer does."""
     try:
-        conn.request("POST", "/v1/chat/completions", body, {"Content-Type": "application/json", "Accept": "text/event-stream"})
-        response = conn.getresponse()
-        if response.status != 200:
-            # The gateway answers 502 for a DeepSeek it cannot reach; what DeepSeek wrote may quote the request.
-            busy = response.status == 429 or response.status >= 500
-            raise (Unreachable if busy else Broken)(f"the model answered {response.status}")
-        for line in response:
-            if time.monotonic() > deadline:
-                raise OutOfTime("the round's time was up while the model answered")
-            if not line.startswith(b"data:") or line[5:].strip() in (b"", b"[DONE]"):
-                continue
-            event = json.loads(line[5:])
-            if event.get("error"):
-                raise Broken("the model broke off its answer with an error")
-            usage = event.get("usage") or usage
-            for choice in event.get("choices") or []:
-                said.append((choice.get("delta") or {}).get("content") or "")
-                finish = choice.get("finish_reason") or finish
-    except (OSError, http.client.HTTPException) as broken:
-        if time.monotonic() > deadline:
-            raise OutOfTime("the round's time was up while the model answered") from None
-        raise Unreachable(f"the model's gateway: {type(broken).__name__}: {broken}") from None
+        return asyncio.run(stream_model(messages, model, deadline))
+    except TimeoutError:
+        raise OutOfTime("the round's time was up while the model answered") from None
+
+
+async def stream_model(messages, model, deadline):
+    """ask_model's call, with the runtime's openai; TimeoutError once the deadline has passed, also while the model's
+    service sends nothing but keep-alives, which the SDK does not hand on."""
+    import httpx  # the runtime's, some 40 MB with openai: only a round that picks by the pictures loads them
+    import openai
+
+    said, finish, usage = [], None, None
+    # The gateway puts the administrator's key in the place of this one. No retries: VideoCut keeps the steps already
+    # answered and gives an interrupted round again.
+    client = openai.AsyncOpenAI(base_url="http://localhost/v1", api_key="the-gateway-has-it", max_retries=0, timeout=SILENCE,
+                                http_client=openai.DefaultAsyncHttpxClient(transport=httpx.AsyncHTTPTransport(uds=MODEL)))
+    try:
+        async with asyncio.timeout(deadline - time.monotonic()), client:
+            events = await client.chat.completions.create(
+                model=model, messages=messages, stream=True, stream_options={"include_usage": True},
+                extra_body={"thinking": {"type": "enabled"}})
+            async for event in events:
+                usage = event.usage or usage
+                for choice in event.choices or []:
+                    said.append((choice.delta and choice.delta.content) or "")
+                    finish = choice.finish_reason or finish
+    except openai.APIStatusError as refused:
+        # The gateway answers 502 for a DeepSeek it cannot reach; what DeepSeek wrote may quote the request.
+        busy = refused.status_code == 429 or refused.status_code >= 500
+        raise (Unreachable if busy else Broken)(f"the model answered {refused.status_code}") from None
+    except (openai.APIConnectionError, httpx.RequestError) as broken:  # the SDK's before the answer, httpx's own within it
+        cause = broken.__cause__ or broken
+        raise Unreachable(f"the model's gateway: {type(cause).__name__}: {cause}") from None
+    except openai.APIError:
+        raise Broken("the model broke off its answer with an error") from None
     except (ValueError, AttributeError, TypeError) as broken:
         raise Broken(f"the model's stream cannot be read: {type(broken).__name__}") from None
-    finally:
-        conn.close()
     if finish is None:
         raise Unreachable("the model's gateway: the answer broke off")
-    return "".join(said), finish, usage
+    return "".join(said), finish, usage.to_dict() if usage else {}
 
 
 def object_in(text):
