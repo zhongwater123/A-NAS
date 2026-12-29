@@ -41,6 +41,27 @@ const (
 	// A member waits for it: it holds background AI work back, as a photo
 	// search does.
 	GrantSearchWindows = "searchWindows"
+	// GrantPrepareSearch starts what searchWindows needs, the text encoder
+	// and the vector index, ahead of a search nobody asked for yet, and keeps
+	// it running when asked again. It holds no background AI work back. Short
+	// of memory, the models of background work go first; it starts nothing
+	// that would leave less than SearchMemoryFloor (GrantAIUnavailable).
+	GrantPrepareSearch = "prepareSearch"
+)
+
+// The memory of a search started ahead, on both of its sides: the AI Worker
+// and the montage center's compute Worker. A search someone asked for loads
+// what it needs regardless.
+const (
+	// SearchMemory is what the AI Worker takes to encode a search's text:
+	// 1,314 MiB at its peak on the demo machine (2026-12-29), rounded up.
+	SearchMemory = 1536 << 20
+	// SearchMemoryFloor is what loading ahead always leaves free, so that it
+	// never runs the device out of memory. Searching comes before the
+	// reserve background work keeps (photoservice.MemoryReserve). A starting
+	// value, to be tuned on the demo machine
+	// (docs/decisions/2026-12-29-videocut-search-kept-warm.md).
+	SearchMemoryFloor = 512 << 20
 )
 
 // Grant error codes. GrantOwnerInactive is a grant whose owner's account is
@@ -333,6 +354,13 @@ func (g Grants) searchWindows(ctx context.Context, grantID string, texts []strin
 		matches = append(matches, response.Matches...)
 	}
 	return matches, nil
+}
+
+// PrepareSearch starts what SearchWindows needs ahead of it, and answers once
+// it runs.
+func (g Grants) PrepareSearch(ctx context.Context, grantID string) error {
+	_, err := g.plain(ctx, GrantRequest{Op: GrantPrepareSearch, GrantID: grantID})
+	return err
 }
 
 // Remove takes assets out of a grant.

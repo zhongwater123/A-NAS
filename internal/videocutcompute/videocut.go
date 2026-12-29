@@ -159,3 +159,13 @@ func (c Client) Retrieve(ctx context.Context, request RetrievalRequest) ([]Searc
 	}
 	return *answer.Matches, nil
 }
+
+// PrepareRetrieval loads what Retrieve needs ahead of a search, its text model
+// and dictionary, and turns documents, the words alone of them, into vectors.
+// The Worker keeps those, so that a search over them need not.
+func (c Client) PrepareRetrieval(ctx context.Context, documents []SearchDocument) error {
+	request := struct {
+		Documents []SearchDocument `json:"documents"`
+	}{Documents: append([]SearchDocument{}, documents...)}
+	return c.withBody(ctx, "prepare_retrieval", request, nil, nil)
+}

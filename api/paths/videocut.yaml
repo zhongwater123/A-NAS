@@ -747,7 +747,9 @@
       (it is started on demand, which takes seconds). Answered at once, the connecting going on in the background; a
       sentence that comes meanwhile waits for it as for one under way. Nothing is asked of the model. The connection
       stays a while as after a sentence, then goes; sending it again reaches the model again. An opening warmed is left
-      as one asked (deleteVideoCutAssistantConversation). 404 is only VideoCut being off (getVideoCut).
+      as one asked (deleteVideoCutAssistantConversation). The models the page's own search needs are
+      started ahead too, and kept running for a minute and a half after the last time it is sent. 404 is only VideoCut
+      being off (getVideoCut).
     parameters:
       - { $ref: "../components/videocut.yaml#/parameters/VideoCutProjectID" }
       - { name: conversationId, in: path, required: true, description: "The opening, as its sentences name it.", schema: { $ref: "../components/videocut.yaml#/schemas/VideoCutAssistantConversationId" } }

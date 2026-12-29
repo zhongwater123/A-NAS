@@ -41,8 +41,8 @@ var (
 	// venusTagsRest is how long a work whose tags could not be made is left
 	// before a page's opening tries again: longer than a page goes on asking.
 	venusTagsRest = 30 * time.Second
-	// venusTagsSearchWait is how much of a search's time (8 s in all) a word
-	// that names a tag waits for tags being made. The rest is left for
+	// venusTagsSearchWait is how much of a search's time (refineSearchTimeout)
+	// a word that names a tag waits for tags being made. The rest is left for
 	// searching for it as for any other text.
 	venusTagsSearchWait = 5 * time.Second
 )

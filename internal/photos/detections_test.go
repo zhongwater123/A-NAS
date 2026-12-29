@@ -633,3 +633,56 @@ func TestPurgeDropsDetections(t *testing.T) {
 		t.Fatalf("detections after a purge = %d, %v; want 1", stored, err)
 	}
 }
+
+// releasingWorker is a detectingEmbedder that, while busy, does not get to a
+// release before its caller gives up.
+type releasingWorker struct {
+	*detectingEmbedder
+	busy bool
+}
+
+func (w *releasingWorker) Release(ctx context.Context, all bool) error {
+	if w.busy {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return w.detectingEmbedder.Release(ctx, all)
+}
+
+// What background work loaded is unloaded for a search, once and without the
+// text encoder; a Worker too busy to do so is asked again.
+func TestBackgroundModelsAreReleasedForASearch(t *testing.T) {
+	ctx := context.Background()
+	worker := &releasingWorker{detectingEmbedder: newDetectingEmbedder(), busy: true}
+	service, err := photos.Open(filepath.Join(t.TempDir(), "photos"), photos.Options{Now: newClock().Now, DisableCapacityReserve: true, AI: worker})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = service.Close() })
+	private, _ := libraries(t, service, alice)
+	importPhoto(t, service, alice, private.ID, "", "a.png", encodePNG(1))
+	importPhoto(t, service, alice, private.ID, "", "b.png", encodePNG(2))
+	processAll(t, service)
+	if released, err := service.ReleaseBackgroundModels(ctx); released || err != nil {
+		t.Fatalf("with none loaded: ReleaseBackgroundModels() = %v, %v", released, err)
+	}
+	for range 3 { // two vectors, one detection
+		if ok, err := service.ProcessAIJob(ctx, worker, &switchGate{open: true}); !ok || err != nil {
+			t.Fatalf("ProcessAIJob() = %v, %v", ok, err)
+		}
+	}
+	soon, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+	defer cancel()
+	if released, err := service.ReleaseBackgroundModels(soon); released || err == nil {
+		t.Fatalf("by a busy Worker: ReleaseBackgroundModels() = %v, %v", released, err)
+	}
+	worker.busy = false
+	for _, want := range []bool{true, false} {
+		if released, err := service.ReleaseBackgroundModels(ctx); released != want || err != nil {
+			t.Fatalf("ReleaseBackgroundModels() = %v, %v; want %v", released, err, want)
+		}
+	}
+	if releases := worker.releases(); !slices.Equal(releases, []bool{false}) {
+		t.Fatalf("releases = %v, want the background models released once", releases)
+	}
+}

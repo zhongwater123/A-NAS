@@ -16,6 +16,13 @@ import (
 // anas-api waits for a round, and never tried again.
 var assistantSearchTimeout = 8 * time.Second
 
+// refineSearchTimeout is the same for the refinement panel's search, which no
+// round of the model holds up: long enough for a search that finds the models
+// stopped to start them (KeepSearchWarm), and within the 30 s the page waits
+// (ASSISTANT_TIMEOUT, web/src/videocut/model/assistant.ts) and its round
+// lasts (AssistantRoundTimeout).
+var refineSearchTimeout = 25 * time.Second
+
 // findShots is 找片段 (决策 3, 12c): the model's words, checked as the photo
 // library takes them, searched for in the project's footage with the
 // library and compute worker, then filtered by domain.VenusSearchHits.
@@ -61,11 +68,15 @@ func matchShots(ctx context.Context, s *Store, round db.AssistantRoundRow, query
 	// A search the library is slow to answer is not waited for (#887 12e,
 	// C1 measured): the model's call holds the planning instance's VideoCut
 	// tools, and anas-api gives up on the round at 20 s.
-	searching, cancel := context.WithTimeout(ctx, assistantSearchTimeout)
+	timeout := assistantSearchTimeout
+	if distinctAssets {
+		timeout = refineSearchTimeout
+	}
+	searching, cancel := context.WithTimeout(ctx, timeout)
 	found, problem, err := s.searchVenus(searching, round, query, distinctAssets)
 	cancel()
 	if err != nil && ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
-		err = fmt.Errorf("%w: no answer in %s", domain.ErrSearchUnavailable, assistantSearchTimeout)
+		err = fmt.Errorf("%w: no answer in %s", domain.ErrSearchUnavailable, timeout)
 	}
 	if err != nil {
 		if !errors.Is(err, domain.ErrSearchUnavailable) && !errors.Is(err, domain.ErrSearchModel) {

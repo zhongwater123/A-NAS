@@ -41,6 +41,13 @@ func (l *library) grantedVideo(grantID, assetID string) (video, error) {
 	return v, nil
 }
 
+func (l *library) PrepareSearch(_ context.Context, grantID string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.prepared = append(l.prepared, grantID)
+	return nil
+}
+
 func (l *library) Open(_ context.Context, grantID, assetID string) (*os.File, string, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()

@@ -527,9 +527,19 @@ func TestTheGrantSocketSearchesWindows(t *testing.T) {
 	if _, err := client.SearchWindows(ctx, "grant:missing", []string{"sea"}, 4); photosapi.GrantErrorCode(err) != photosapi.GrantNotFound {
 		t.Fatalf("SearchWindows() of no grant = %v", err)
 	}
+	// What a search needs is started ahead of it, for a grant in use.
+	if err := client.PrepareSearch(ctx, grants[0]); err != nil {
+		t.Fatalf("PrepareSearch() = %v", err)
+	}
+	if err := client.PrepareSearch(ctx, "grant:missing"); photosapi.GrantErrorCode(err) != photosapi.GrantNotFound {
+		t.Fatalf("PrepareSearch() of no grant = %v", err)
+	}
 	// While the owner's account is not in use her grant searches nothing,
 	// and says why, as its other requests do.
 	known.set("user:alice", false)
+	if err := client.PrepareSearch(ctx, grants[0]); photosapi.GrantErrorCode(err) != photosapi.GrantOwnerInactive {
+		t.Fatalf("PrepareSearch() for a disabled owner = %v", err)
+	}
 	if found, err := client.SearchWindows(ctx, grants[0], []string{"sea"}, 4); photosapi.GrantErrorCode(err) != photosapi.GrantOwnerInactive || found != nil {
 		t.Fatalf("SearchWindows() for a disabled owner = %+v, %v", found, err)
 	}

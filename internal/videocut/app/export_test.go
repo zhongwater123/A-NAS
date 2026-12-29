@@ -76,6 +76,14 @@ func ShortenAssistantSearch(t interface{ Cleanup(func()) }, d time.Duration) {
 	t.Cleanup(func() { assistantSearchTimeout = was })
 }
 
+// ShortenRefineSearch makes the refinement panel's search wait at most d
+// until the test ends.
+func ShortenRefineSearch(t interface{ Cleanup(func()) }, d time.Duration) {
+	was := refineSearchTimeout
+	refineSearchTimeout = d
+	t.Cleanup(func() { refineSearchTimeout = was })
+}
+
 // SetRoom makes the store see room, or none, for what it writes.
 func (s *Store) SetRoom(room bool) {
 	s.admits = func(string, int64) (bool, error) { return room, nil }
@@ -196,3 +204,16 @@ func SetVenusTagsTimes(t *testing.T, search, rest time.Duration) {
 
 // ForgetMeans forgets the vectors kept in memory, as a restart does.
 func (s *Store) ForgetMeans() { s.means.Purge() }
+
+// PrepareFilm prepares the descriptions of owner's project id, as its film
+// page being shown does in the background.
+func (s *Store) PrepareFilm(ctx context.Context, owner, id string) error {
+	return s.prepareFilm(ctx, warmFilm{owner: owner, id: id})
+}
+
+// SearchHeld is the grant the search is kept ready through, "" for none.
+func (s *Store) SearchHeld() string {
+	s.warmth.mu.Lock()
+	defer s.warmth.mu.Unlock()
+	return s.warmth.grantID
+}
