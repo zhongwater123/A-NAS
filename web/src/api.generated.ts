@@ -4242,7 +4242,7 @@ export interface paths {
         get: operations["listPhotoTrash"];
         put?: never;
         post?: never;
-        /** Permanently delete every trashed photo asset the caller may purge */
+        /** Permanently delete the listed photo assets the caller may purge; one trashed after the list was read stays */
         delete: operations["emptyPhotoTrash"];
         options?: never;
         head?: never;
@@ -19076,7 +19076,10 @@ export interface operations {
     };
     emptyPhotoTrash: {
         parameters: {
-            query?: never;
+            query: {
+                /** @description The newest trash.trashedAt on the list the caller confirmed, unchanged */
+                trashedUntil: string;
+            };
             header: {
                 "X-CSRF-Token": components["parameters"]["CSRFToken"];
             };
@@ -19098,6 +19101,7 @@ export interface operations {
                     };
                 };
             };
+            400: components["responses"]["ProductError"];
         };
     };
     deletePhotoDirectory: {

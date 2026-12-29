@@ -1527,6 +1527,37 @@ describe("PhotosPanel albums, trash and AI 聚合", () => {
       within(screen.getByRole("dialog", { name: "永久删除 1 张照片？" })).getByRole("button", { name: "永久删除" }),
     );
     expect(await screen.findByText("回收站是空的")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "清空" })).toBeDisabled();
+  });
+
+  it("empties the trash of the photos listed, and keeps one that came since", async () => {
+    const purgeAfter = new Date(Date.now() + 3 * 86_400_000).toISOString();
+    const trashed = (id: string, trashedAt: string) =>
+      asset(id, { trash: { trashedAt, trashedBy: "user:bob", purgeAfter } });
+    let items = [trashed("photo:t2", "2026-10-08T10:00:00.5Z"), trashed("photo:t1", "2026-10-08T09:00:00Z")];
+    serve(
+      { trash: { [privateLibrary.id]: () => items } },
+      http.delete("/api/v1/photos/libraries/{libraryId}/trash", ({ query, response }) => {
+        const until = query.get("trashedUntil");
+        const kept = items.filter((photo) => until && photo.trash!.trashedAt > until);
+        const purged = items.length - kept.length;
+        items = kept;
+        return response(200).json({ purged });
+      }),
+    );
+    const user = userEvent.setup();
+    render(<PhotosPanel userId="user:alice" userName="alice" isAdmin={false} />);
+    await user.click(await screen.findByRole("button", { name: "回收站" }));
+    await screen.findByRole("button", { name: "查看 photo:t1.jpg" });
+    items = [trashed("photo:t3", "2026-10-08T11:00:00Z"), ...items];
+
+    await user.click(screen.getByRole("button", { name: "清空" }));
+    const dialog = screen.getByRole("dialog", { name: "清空回收站？" });
+    expect(dialog).toHaveTextContent("回收站中的 2 张照片会被永久删除，无法恢复。");
+    await user.click(within(dialog).getByRole("button", { name: "清空回收站" }));
+    expect(await screen.findByText("已永久删除 2 张照片")).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "查看 photo:t3.jpg" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "查看 photo:t1.jpg" })).toBeNull();
   });
 
   it("opens AI 聚合 with searches and clusters, and takes a wrong photo out of a cluster", async () => {

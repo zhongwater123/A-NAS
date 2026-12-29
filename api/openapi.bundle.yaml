@@ -7716,10 +7716,17 @@ paths:
                       $ref: '#/components/schemas/PhotoAsset'
     delete:
       operationId: emptyPhotoTrash
-      summary: Permanently delete every trashed photo asset the caller may purge
+      summary: Permanently delete the listed photo assets the caller may purge; one trashed after the list was read stays
       parameters:
         - $ref: '#/components/parameters/PhotoLibraryID'
         - $ref: '#/components/parameters/CSRFToken'
+        - name: trashedUntil
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date-time
+          description: The newest trash.trashedAt on the list the caller confirmed, unchanged
       responses:
         '200':
           description: Number of purged assets
@@ -7734,6 +7741,8 @@ paths:
                   purged:
                     type: integer
                     minimum: 0
+        '400':
+          $ref: '#/components/responses/ProductError'
   /api/v1/photos/directories/{directoryId}:
     patch:
       operationId: changePhotoDirectory

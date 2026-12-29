@@ -481,19 +481,22 @@ export function usePhotoActions({
       reportError(messageOf(caught));
     }
   };
+  // The list has the newest deletion first. Photos trashed after it are not
+  // on it, and stay in the trash.
+  const trashedUntil = viewAssets[0]?.trash?.trashedAt;
   const emptyTrash = async () => {
-    if (place?.kind !== "trash") return;
+    if (place?.kind !== "trash" || !trashedUntil) return;
     if (
       !(await dialogs.confirm({
         title: "清空回收站？",
-        message: "回收站中你可以清除的照片都会被永久删除，无法恢复。",
+        message: `回收站中的 ${assetsLabel(viewAssets)}会被永久删除，无法恢复。`,
         confirm: "清空回收站",
         danger: true,
       }))
     )
       return;
     try {
-      const purged = await emptyPhotoTrash(place.libraryId);
+      const purged = await emptyPhotoTrash(place.libraryId, trashedUntil);
       setRefreshKey((value) => value + 1);
       toast({ text: `已永久删除 ${purged} 张照片` });
     } catch (caught) {
@@ -557,6 +560,7 @@ export function usePhotoActions({
     renameCurrentAlbum,
     deleteCurrentAlbum,
     emptyTrash,
+    canEmptyTrash: Boolean(trashedUntil),
     stopViewing,
     dropOnAlbum,
     dropOnLibrary,

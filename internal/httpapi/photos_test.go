@@ -325,6 +325,7 @@ func TestPhotoWriteErrorsFollowTheContract(t *testing.T) {
 	if response.Code != http.StatusBadRequest || answerCode(response) != "file_required" {
 		t.Fatalf("upload without a file = %d %s", response.Code, response.Body.String())
 	}
+	owner.call(http.MethodDelete, libraryURL+"/trash?trashedUntil=2026-10-08T09:00:00.5Z", nil, http.StatusOK, nil)
 }
 
 func tinyPNG(t *testing.T) []byte {
