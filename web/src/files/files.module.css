@@ -572,7 +572,8 @@
   gap: 6px;
   margin-left: auto;
 }
-.paste-stop button {
+.file-browser > .status-banner button,
+.file-rename-error button {
   min-height: 28px;
   display: inline-flex;
   align-items: center;
