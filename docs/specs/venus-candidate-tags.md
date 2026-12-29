@@ -1,6 +1,6 @@
 # Venus 精修页的推荐标签与搜索
 
-状态：draft
+状态：implemented
 更新时间：2026-12-29
 
 成员在精修页换镜头时，常常不记得自己拍过什么。候选片段上方给出几个标签，点一下就看到这类画面；搜“美食”“人物”这样的大词，也直接看到对应的画面。
@@ -193,23 +193,23 @@
 
 ## 验收证据
 
-实现时补上测试的链接：
+规则的测试在 [`venustags_test.go`（domain）](../../internal/videocut/domain/venustags_test.go)，后台计算与搜索的测试在 [`venustags_test.go`（app）](../../internal/videocut/app/venustags_test.go)，网页的在 [`Refine.test.tsx`](../../web/src/videocut/screens/cut/Refine.test.tsx) 的“the tags above the candidates”一组。
 
-- 标签的归属、按视频段数排序、“人物”“美食”的固定、同类合并、没用过的不到 3 个不显示：Go 单元测试。
-- 选镜头时好画面在前、其中像的在前，重复的在后，算不出相似度时照现在的顺序：Go 单元测试。
-- 三种看法都不出现从这个镜头删除过的画面和当前镜头那段视频，标签点开不为空：Go 单元测试。
-- 一段长视频占满 200 个窗口时，其他视频仍进标签：Go 单元测试。
-- 标签算得慢或失败不耽误成片：Go 单元测试。
-- 大词整句匹配、同义词、不相等时照普通搜索、标签没算好时先等、等不到退回普通搜索：Go 单元测试。
-- 三种看法互相切换与清空、应用后留在当前看法、标签只补出一次之后不变：网页组件测试。
-- 词表两边一致：网页与服务端的测试读同一份样例。
+- 标签的归属、按视频段数排序、“人物”“美食”的固定、同类合并、没用过的不到 3 个不显示：`TestWhichPicturesATagHas`、`TestTagsShowByTheirVideos`、`TestPeopleAndFoodShowAtOnce`、`TestOnlyOneOfTwinTagsShows`。
+- 选镜头时好画面在前、其中像的在前，重复的在后：`TestTheCandidatesMostLikeAShot`；算不出相似度时照现在的顺序：[`TestVenusReplacementRecommendations`](../../internal/videocut/app/venusedit_test.go)。
+- 三种看法都不出现从这个镜头删除过的画面和当前镜头那段视频，标签点开不为空：`TestThePicturesOfATag`、`TestTheCandidatesMostLikeAShot`。
+- 一段长视频占满 200 个窗口时，其他视频仍进标签：`TestALongVideoLeavesNoOtherOutOfATag`；相册按名单检索、名单不放宽授权：[`TestWindowSearchAmongSomeOfTheVideos`](../../internal/photos/windowsearch_test.go)、[`TestAWindowSearchFindsOnlyTheGrantsVideos`](../../internal/photos/leak_test.go)。
+- 标签算得慢或失败不耽误成片：`TestTheTagsAreMadeWhileTheFilmIs`、`TestSlowOrFailedTagsHoldUpNoFilm`；缺的画面向量补齐后重算：`TestAVideoWithoutWindowsJoinsTheTagsLater`。
+- 大词整句匹配、同义词、不相等时照普通搜索、标签没算好时先等、等不到退回普通搜索：`TestSearchingForAWordThatNamesATag`、`TestAWordWaitsForTheTags`。
+- 三种看法互相切换与清空、应用后留在当前看法、标签只补出一次之后不变：网页组件测试（同上）。
+- 词表两边一致：两边读同一份[词表](../../internal/videocut/domain/venustags.json)，网页的 [`tags.test.ts`](../../web/src/videocut/lib/tags.test.ts) 与服务端的 `TestTheWordsOfTheTags` 读同一份[样例](../../internal/videocut/domain/testdata/venus-tags.json)。
 - 实机：在演示机的“新的旅行 7”搜“美食”“食物”“人物”，都要有画面；“新的旅行 8”搜“美食”，显示没有匹配素材。
 
 ## 关联
 
-- 规格：[成片页](venus-cut.md#定位试看和应用)、[按画面选片](venus-pick-by-pictures.md)、[Venus](venus.md)。实现时改成片页规格的两条，链接到这里：“推荐和关键词搜索”改成三种看法；“候选替换”（M7-1）注明“被换下的片段进候选第一位”只适用于旧版页面。
+- 规格：[成片页](venus-cut.md#定位试看和应用)、[按画面选片](venus-pick-by-pictures.md)、[Venus](venus.md)。
 - 决定：[推荐标签与搜索怎么做](../decisions/2026-12-29-venus-candidate-tags.md)
-- 架构：[剪辑中心文字找片段](../architecture/videocut-jd.md)
+- 架构：[推荐标签与精修候选](../architecture/venus-cut.md#推荐标签与精修候选)、[剪辑中心文字找片段](../architecture/videocut-jd.md)
 - ADR：不涉及
-- 代码：[`retrieval.go`](../../internal/videocut/app/retrieval.go)、[`venussearch.go`](../../internal/videocut/domain/venussearch.go)、[`venuscandidates.go`](../../internal/videocut/domain/venuscandidates.go)、[`Adjust.tsx`](../../web/src/videocut/screens/cut/Adjust.tsx)
+- 代码：[`venustags.go`（规则）](../../internal/videocut/domain/venustags.go)、[`venustags.go`（后台计算）](../../internal/videocut/app/venustags.go)、[`retrieval.go`](../../internal/videocut/app/retrieval.go)、[`venussearch.go`](../../internal/videocut/domain/venussearch.go)、[`venuscandidates.go`](../../internal/videocut/domain/venuscandidates.go)、[`Adjust.tsx`](../../web/src/videocut/screens/cut/Adjust.tsx)
 - 测试：[`Refine.test.tsx`](../../web/src/videocut/screens/cut/Refine.test.tsx)

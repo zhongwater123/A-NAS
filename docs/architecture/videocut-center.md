@@ -433,6 +433,7 @@ videocut/
 | `plan_brief` | 剪辑中心 | 目录、音乐段落、要求、顺序，重剪的 `change` 与 `base`；第二步再加第一步的答案 | 一步规划的数据与这一轮的精确 Schema；规则不在这里，见“规划” | `domain/plan.py`（现在是 `algo/plan.py` 的 `pick_schema`、`shots_plan`，数据由 `ops/brief.py` 的 `pick_brief`、`shots_brief` 整理；拼文字的部分 #1178 删掉）、`domain/music.py` 的音乐段落 |
 | `shots_answer` | 剪辑中心 | 第二步的答案 | 整理后的镜头 | `domain/plan.py` |
 | `fill` | 剪辑中心 | 大纲、镜头、卡片、槽、窗口向量、已知的无遮挡区间；可选的 `pins`（按成片顺序列出每个槽与钉住的节拍，#596） | 时间线（每个镜头的起止帧）与没填满的槽；或者 `need`：还缺哪一段的无遮挡区间 | `domain/fill.py` |
+| `picture_gate` | 剪辑中心 | 若干查询各自最像的窗口的分数 | 哪些查询只凭画面就过线，用检索自己的 `PEAK`（[推荐标签](venus-cut.md#推荐标签与精修候选)） | 新增，第八版没有 |
 | `likeness` | 剪辑中心 | 两个节拍各自覆盖的窗口向量 | 两组均值的余弦（#596：删除一镜时选哪一边延长） | 新增，第八版没有 |
 | `clear` | 剪辑中心 | 关键帧与一段 256×144 的灰度帧 | 关键帧两侧的无遮挡区间 | `domain/picture.py` |
 

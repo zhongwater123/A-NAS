@@ -56,7 +56,7 @@
 - [Venus v2 开始页及素材导入](venus-v2-import.md)（draft，v1.12）
 - [Venus 开始页与准备页](venus-start-prepare.md)（draft；PRD M1–M4）
 - [Venus 按画面选片](venus-pick-by-pictures.md)（partial；看图打分、去重、排片，三种成片长度）
-- [Venus 精修页的推荐标签与搜索](venus-candidate-tags.md)（draft；候选片段的标签，搜大词给对应标签的画面）
+- [Venus 精修页的推荐标签与搜索](venus-candidate-tags.md)（implemented；候选片段的标签，搜大词给对应标签的画面）
 - [Venus 预览代理片](venus-preview-proxy.md)（draft；第 10a 步，素材上传后预转 720p 代理片）
 - [剪辑规划提示词](videocut-plan-prompt.md)（implemented；规则、材料与答案格式怎样交给规划模型，上线前的验收见 #1224）
 - [剪辑中心网页的 MVVM 分层](videocut-web-layers.md)（implemented；行为不变的重构，#1272）

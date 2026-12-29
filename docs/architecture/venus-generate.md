@@ -203,7 +203,7 @@ PRD 3.1：每个卡位 6 到 8 个，不含已在片中的同一片段与黑名�
 - 读不到窗口向量（相册连不上）时只按分数与远近排，原片已删或分析已重做的那段不参与比较。都只记警告日志，不让生成失败。
 - `arrange` 每个卡位统计存下的候选数，写进任务日志（`slotsWithSix`），供验收统计。
 - 每个候选按取段规则算好 `from`、`to`，和时间线一起存，删除补位直接取下一个，不再现算。
-- **读候选**（`GET .../candidates`）：从存下的 8 个里先去掉已在片中的片段和这个卡位的黑名单，再把方向不符的排后，取前 6 个，契约 `VideoCutCandidates.items` 最多 6 个。
+- **读候选**（`GET .../candidates`）：精修页带 `distinctAssets`，从全部画面里现排，见[推荐标签与精修候选](venus-cut.md#推荐标签与精修候选)。不带时从存下的 8 个里先去掉已在片中的片段和这个卡位的黑名单，再把方向不符的排后，取前 6 个，契约 `VideoCutCandidates.items` 最多 6 个。
 - 素材少的作品凑不满时照存，按验收线整体统计。
 
 ### 6. 失败与重试
@@ -285,6 +285,7 @@ PRD 3.1：每个卡位 6 到 8 个，不含已在片中的同一片段与黑名�
 - `venus_projects`：加 `queued_at`（排队顺序，决策 1；迁移给排队中的作品填 `updated_at`）、`failure_step`、`failure_reason`、`failure_retries`、`few_assets`、`starred_left_out`（P3）、`filled_slots` 与 `total_slots`（决策 7；总卡位写代码时补进来，列表每行都去读歌这一步的结果太重）、`backfill_failing_since`（J1 旧数据补 `object_id` 时相册第一次查不通的时间）；这些列都由系统写，不改 `updated_at`（决策 1“排队顺序用 `queued_at`”）；估时加 `upload_started_at`、`estimate_seconds`、`estimate_at`（上次给出的值与时间）、`estimate_first`、`estimate_started_at`（第一次的值与时间，判断“比预计慢”）；{标签}加 `tag`（G6，决策 8）；重试后接着做的时间加 `resumed_at`（决策 7“重试以后”）。跳过的段数不另加列，按 `venus_files.analysis = 'skipped'` 算（`db/venus.go` 已有）。
 - `venus_files`：加 `analysed_at`（决策 7）；`object_id` 见 [J1](#j1-venus_files-加-object_id)；`analysis_retried`（J2 的“失败再请一次”要在两次清扫之间记住，写代码时补）。
 - `venus_timelines`：`project_id`（主键，外键 `venus_projects` 级联删除）、`revision`、`timeline_json`（段落、卡位、镜头，以及每个卡位的候选、黑名单与锚点）、`created_at`、`updated_at`。编排写入修订 1；读时间线、编辑与撤销重做的修订记录由成片页第 9a、9b 步加。
+- `venus_tags`：`project_id`（主键，外键 `venus_projects` 级联删除）、`key`、`tags_json`（每个标签有哪些片段，以及当时还没有画面向量的视频）、`created_at`（[推荐标签与精修候选](venus-cut.md#推荐标签与精修候选)）。
 - 迁移都带 `Down`。
 
 ## 失败路径
