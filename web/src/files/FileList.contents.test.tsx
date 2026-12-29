@@ -152,7 +152,7 @@ it.each(["list", "icons"] as const)(
     await screen.findByRole("row", { name: /Image\.heic/ });
     if (view === "icons") {
       await user.click(screen.getByRole("button", { name: "查看" }));
-      await user.click(screen.getByRole("button", { name: "图标视图" }));
+      await user.click(screen.getByRole("menuitem", { name: "图标视图" }));
     }
     const role = view === "list" ? "row" : "option";
     const item = (name: RegExp) => screen.getByRole(role, { name });

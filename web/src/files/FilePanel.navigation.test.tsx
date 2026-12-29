@@ -1430,7 +1430,7 @@ describe("file operations across navigation", () => {
 
     // In the icon view the card itself holds the focus.
     await user.click(screen.getByRole("button", { name: /查看/ }));
-    await user.click(screen.getByRole("button", { name: "图标视图" }));
+    await user.click(screen.getByRole("menuitem", { name: "图标视图" }));
     await user.click(await screen.findByRole("option", { name: /A.bin/ }));
     await user.keyboard("{F2}");
     await user.click(within(screen.getByRole("form", { name: "重命名 A.bin" })).getByRole("button", { name: "取消" }));
