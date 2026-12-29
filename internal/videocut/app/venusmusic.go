@@ -178,7 +178,7 @@ func (s *Store) VenusSongStructure(ctx context.Context, owner, id string) (domai
 		if err != nil {
 			return domain.VenusSongStructure{}, err
 		}
-		return domain.VenusStructureOf(kept.Song, kept.Music), nil
+		return s.catalog.SongStructure(kept.Song, kept.Music), nil
 	}
 	song, structure, err := s.venusProjectSong(ctx, p)
 	switch {
@@ -197,5 +197,5 @@ func (s *Store) VenusSongStructure(ctx context.Context, owner, id string) (domai
 			stars++
 		}
 	}
-	return domain.VenusStructureOf(song, chosen.Music.WithStarSlots(stars)), nil
+	return s.catalog.SongStructure(song, chosen.Music.WithStarSlots(stars)), nil
 }

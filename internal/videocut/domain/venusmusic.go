@@ -239,11 +239,13 @@ type VenusPart struct {
 // before the timeline (VideoCutSongStructure): from and to are seconds into
 // the song.
 type VenusSongStructure struct {
-	Song  VenusSong   `json:"song"`
-	From  float64     `json:"from"`
-	To    float64     `json:"to"`
-	Parts []VenusPart `json:"parts"`
-	Beats []float64   `json:"beats,omitempty"`
+	Song       VenusSong   `json:"song"`
+	From       float64     `json:"from"`
+	To         float64     `json:"to"`
+	Parts      []VenusPart `json:"parts"`
+	Beats      []float64   `json:"beats,omitempty"`
+	Energy     []float64   `json:"energy,omitempty"`
+	EnergyStep float64     `json:"energyStep,omitempty"`
 }
 
 // VenusPartsOf are music's parts as the contract names them, the slots

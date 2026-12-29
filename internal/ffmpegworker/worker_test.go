@@ -74,6 +74,10 @@ func TestCommandsReadTheDescriptorAndWriteStandardOutput(t *testing.T) {
 		}
 	}
 	_, copied := tools.command(Request{Op: OpStream, Start: 90, CopyVideo: true, HEVC: true, AudioTrack: 0, CopyAudio: true})
+	// The decoder's threads, so before the input: several frames at once share the workers' memory.
+	if _, still := tools.command(Request{Op: OpFrame, At: 12.5, Width: 640}); !strings.Contains(strings.Join(still, " "), "-threads 4 -ss 12.500 -i fd:") {
+		t.Errorf("frame command = %s", strings.Join(still, " "))
+	}
 	if joined := strings.Join(copied, " "); !strings.Contains(joined, "-ss 90.000 -i fd:") || !strings.Contains(joined, "-c:v copy -tag:v hvc1") ||
 		!strings.Contains(joined, "-c:a copy") || !strings.Contains(joined, "frag_keyframe+empty_moov") {
 		t.Errorf("remux command = %s", joined)

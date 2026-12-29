@@ -57,6 +57,10 @@ func TestTheSongStepAndGetSongCutTheSameParts(t *testing.T) {
 		parts[len(parts)-1].Slots[len(parts[len(parts)-1].Slots)-1].Slot != kept.Music.Slots() {
 		t.Fatalf("the step's parts %+v, GET's %+v", parts, structure.Parts)
 	}
+	// The waveform covers the whole film, to the sample at either end.
+	if covered := float64(len(structure.Energy)) * structure.EnergyStep; math.Abs(covered-(structure.To-structure.From)) > 2*structure.EnergyStep || covered == 0 {
+		t.Fatalf("%d energy samples every %gs for a film of %gs", len(structure.Energy), structure.EnergyStep, structure.To-structure.From)
+	}
 	// The sample and a project without a song have none.
 	if _, err := e.store.VenusSongStructure(t.Context(), "user:alice", app.VenusSampleID); !errors.Is(err, domain.ErrNoSong) {
 		t.Fatalf("the sample: %v", err)
@@ -89,6 +93,9 @@ func TestCompletedVenusSongRetainsItsSavedSpan(t *testing.T) {
 	got, err := e.store.VenusSongStructure(t.Context(), "user:alice", project.ID)
 	if err != nil || got.From != 2 || got.To != 20 {
 		t.Fatalf("saved span = %g..%g: %v", got.From, got.To, err)
+	}
+	if covered := float64(len(got.Energy)) * got.EnergyStep; math.Abs(covered-18) > 2*got.EnergyStep || covered == 0 {
+		t.Fatalf("%d energy samples every %gs for the saved 18s", len(got.Energy), got.EnergyStep)
 	}
 }
 
