@@ -1,7 +1,8 @@
-"""Check golden-evaluator diagnostics without decoding or using any real media."""
+"""The golden comparison of the compute Worker (ai/eval/montage_golden.py) on a sample made here: it passes one that
+matches, and names what differs in one that does not. Only the decoding is a stand-in's."""
 
 import contextlib
-import importlib.util
+import hashlib
 import io
 import json
 import os
@@ -10,144 +11,126 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-RUNTIME = importlib.util.find_spec("numpy") is not None
+from tests.test_montage_worker import RUNTIME, noise, tiny_case
 
 if RUNTIME:
     import numpy as np
+    from PIL import Image
 
     from eval import montage_golden as golden
 
+TIMES = [10 / 3, 10.0, 50 / 3]
+MATCHES = ["fixture: 4 cards identical", "fixture: 2 clips identical, 3 fill calls, short []",
+           "fixture: shake and quality reasons identical for 4 cards"]
 
-@unittest.skipUnless(RUNTIME, "NumPy is in the AI runtime")
-class GoldenQualityTest(unittest.TestCase):
-    key = "fixture"
-    card_ids = ("shake-only", "reason-only", "both", "matching")
 
-    def setUp(self):
+@unittest.skipUnless(RUNTIME, "NumPy and Pillow are in the AI runtime")
+class GoldenTest(unittest.TestCase):
+    def write_sample(self):
+        """Four videos of twenty seconds, a card each: c1 is in the film, c2 has a black keyframe, c3 is dark."""
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.card_dir = self.root / golden.CARDS
-        self.cut_dir = self.root / golden.CUTS
-        folder = self.root / "cache" / f"video-moments-{self.key}" / "input"
-        cards, videos, self.measures = {}, {}, {}
-        self.video_paths = []
-        for name in self.card_ids:
-            videos[name] = {"file": f"{name}.fixture"}
-            video = self.root / "videos" / videos[name]["file"]
-            video.parent.mkdir(parents=True, exist_ok=True)
-            video.write_bytes(b"not media; decoder is substituted")
-            self.video_paths.append(video)
-            cards[name] = {"id": name, "video": name, "start": 0, "end": 2, "times": []}
-            self.measures[name] = {"shake": 0.5, "blur": 0, "blurs": [], "blocked": 0, "points": []}
-        self.measures["reason-only"].update(shake=6.0, blur=12, blocked=0.5)
-        self.write(folder / "index.json", {"videos": videos})
-        (folder / "frames.npz").write_bytes(b"not loaded in the diagnostics test")
-        self.write(self.card_dir / f"cards-{self.key}.json", cards)
-        self.measures_path = self.card_dir / f"quality-{self.key}.json"
-        self.write(self.measures_path, self.measures)
-
-    @staticmethod
-    def write(path, value):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(value), encoding="utf-8")
-
-    @staticmethod
-    def mixed():
-        return [
-            {"shake": 0.50000001, "reasons": []},
-            {"shake": 6.0, "reasons": ["遮挡", "抖动", "模糊"]},
-            {"shake": 99.0, "reasons": ["抖动"]},
-            {"shake": 0.5, "reasons": []},
-        ]
-
-    @staticmethod
-    def matched():
-        return [
-            {"shake": 0.5, "reasons": []},
-            {"shake": 6.0, "reasons": ["模糊", "抖动", "遮挡"]},
-            {"shake": 0.5, "reasons": []},
-            {"shake": 0.5, "reasons": []},
-        ]
-
-    def quality(self, answers, hashed):
-        with (
-            patch.object(golden, "gray_frames", return_value=np.zeros(0, dtype=np.uint8)) as decode,
-            patch.object(golden.worker, "op_quality", side_effect=answers),
-            contextlib.redirect_stdout(io.StringIO()),
+        film, names = tiny_case(), ("c1", "c2", "c3", "c4")
+        self.cards = self.root / golden.CARDS
+        self.cuts = self.root / golden.CUTS
+        self.cuts.mkdir(parents=True)
+        index = self.root / "cache" / "video-moments-fixture" / "0"
+        index.mkdir(parents=True)
+        windows = [{"start": 2.0 * i, "end": 2.0 * i + 2, "frame": f"{i}.jpg", "flat": False} for i in range(10)]
+        keys = [f"{name}/{i}.jpg" for name in names for i in range(10)]
+        np.savez(index / "frames.npz", keys=keys, vectors=np.ones((len(keys), 2), np.float32))
+        cards = {n: {"id": n, "video": n, "start": 0.0, "end": 20.0, "times": TIMES} for n in names}
+        cards["c1"] = {**film["cards"]["c1"], **cards["c1"]}
+        fine = {"blur": 2.0, "blurs": [2.0] * 3, "shake": 0.0, "blocked": 0.0, "points": [None] * 3}
+        clip = {"card": "c1", "part": 1, "picture": 1}
+        for path, value in (
+            (index / "index.json", {"videos": {n: {"file": f"{n}.mov", "windows": windows} for n in names}}),
+            (self.cards / "cards-fixture.json", cards),
+            (self.cards / "quality-fixture.json", {
+                "c1": fine, "c2": {**fine, "blur": float("nan"), "blurs": [2.0, 2.0, float("nan")]},
+                "c3": {**fine, "points": [0.0] * 3}, "c4": fine}),
+            (self.cards / "reviewed.json", {}),
+            (self.cards / "excluded.json", {}),
+            (self.cuts / "music.json", film["music"]),
+            (self.cuts / "shots-fixture-recut-1.json", film["planned"]),
+            (self.cuts / "pick-fixture-recut-1.json", {"answer": film["picked"]}),
+            (self.cuts / "held-fixture.json", {
+                "c1/1@1.33-5.33": [4 / 3, 16 / 3], "c1/2@8.00-12.00": [8.0, 12.0]}),
+            (self.cuts / "cut-fixture-recut-1.json", {"music": "music.json", "clips": [
+                {**clip, "beats": [1], "start": 8 / 3, "end": 14 / 3, "slot": [0.0, 2.0]},
+                {**clip, "beats": [2], "start": 28 / 3, "end": 34 / 3, "slot": [2.0, 4.0]}]}),
         ):
-            return golden.quality_case(self.root, self.key, self.key, hashed), decode.call_count
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(value), encoding="utf-8")
+        for name in names:
+            (self.root / "videos").mkdir(exist_ok=True)
+            (self.root / "videos" / f"{name}.mov").write_bytes(name.encode())
+            folder = self.cards / "frames" / "fixture" / name
+            folder.mkdir(parents=True)
+            for instant in ("0003333", "0010000", "0016667"):
+                Image.fromarray(noise(144, 256) // (8 if name == "c3" else 1)).save(folder / f"{instant}.jpg", quality=95)
 
-    def test_keeps_counting_after_first_mismatch_and_separates_comparisons(self):
-        hashed = set()
-        (passed, result), calls = self.quality(self.mixed(), hashed)
-        self.assertFalse(passed)
-        self.assertEqual(calls, 4)
-        self.assertEqual(hashed, set(self.video_paths))
-        self.assertEqual(result.splitlines(), [
-            "fixture: quality differs for shake-only (first; 3 of 4 cards differ)",
-            "fixture: shake differences (2): shake-only, both",
-            "fixture: reasons differences (2): reason-only, both",
-        ])
-
-    def test_exact_match_keeps_success_result(self):
-        (passed, result), calls = self.quality(self.matched(), set())
-        self.assertTrue(passed)
-        self.assertEqual(calls, 4)
-        self.assertEqual(result, "fixture: shake and quality reasons identical for 4 cards")
-
-    def test_incomplete_quality_fixture_is_still_failure_without_decoding(self):
-        del self.measures["matching"]
-        self.write(self.measures_path, self.measures)
-        hashed = set()
-        result, calls = self.quality([], hashed)
-        self.assertEqual(result, (False, "fixture: incomplete prototype quality fixtures"))
-        self.assertEqual(calls, 0)
-        self.assertEqual(hashed, set())
-
-    def test_later_missing_input_is_not_silently_ignored_after_mismatch(self):
-        self.video_paths[2].unlink()
-        with self.assertRaises(FileNotFoundError) as caught:
-            self.quality(self.mixed(), set())
-        notes = " ".join(getattr(caught.exception, "__notes__", []))
-        self.assertIn("incomplete", notes)
-        self.assertIn("shake-only", notes)
-        self.assertIn("reason-only", notes)
-
-    def test_wrong_card_id_never_reuses_another_cards_expected_measurements(self):
-        path = self.card_dir / f"cards-{self.key}.json"
-        cards = golden.load(path)
-        cards["matching"]["id"] = "shake-only"
-        self.write(path, cards)
-        (passed, _), calls = self.quality(self.matched(), set())
-        self.assertFalse(passed)
-        self.assertEqual(calls, 0)
-
-    def run_main(self, answers):
-        self.write(self.cut_dir / f"cut-{self.key}-recut-1.json", {"music": "music.json"})
-        for name in ("music.json", f"shots-{self.key}-recut-1.json", f"pick-{self.key}-recut-1.json",
-                     f"held-{self.key}.json"):
-            self.write(self.cut_dir / name, {})
-        for name in ("reviewed.json", "excluded.json"):
-            self.write(self.card_dir / name, {})
+    def run_golden(self):
+        """The exit code, the inputs' digests it printed and its results."""
         printed = io.StringIO()
-        with (
-            patch.dict(os.environ, {"ANAS_MONTAGE_SAMPLES": str(self.root)}),
-            patch.object(golden, "CASES", {self.key: self.key}),
-            patch.object(golden, "cards_case", return_value=(True, "cards passed")),
-            patch.object(golden, "fill_case", return_value=(True, "fill passed")),
-            patch.object(golden, "gray_frames", return_value=np.zeros(0, dtype=np.uint8)),
-            patch.object(golden.worker, "op_quality", side_effect=answers),
-            contextlib.redirect_stdout(printed),
-            self.assertRaises(SystemExit) as end,
-        ):
+
+        def still(_video, _start, width, height, end=None):
+            """Eight frames of a still video, or a black one."""
+            return np.zeros(8 * width * height if end else 16 * width, np.uint8)
+
+        with (patch.dict(os.environ, ANAS_MONTAGE_SAMPLES=str(self.root)),
+              patch.multiple(golden, CASES={"fixture": "fixture"}, gray_frames=still),
+              contextlib.redirect_stdout(printed), self.assertRaises(SystemExit) as end):
             golden.main()
-        return end.exception.code, printed.getvalue()
+        lines = printed.getvalue().splitlines()
+        return end.exception.code, [x for x in lines if "  " in x], [x for x in lines if "  " not in x]
 
-    def test_main_keeps_nonzero_exit_on_quality_mismatch(self):
-        code, printed = self.run_main(self.mixed())
-        self.assertEqual(code, 1)
-        self.assertIn("fixture: reasons differences (2): reason-only, both", printed)
+    def change(self, path, change):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        change(data)
+        path.write_text(json.dumps(data), encoding="utf-8")
 
-    def test_main_keeps_zero_exit_when_all_comparisons_match(self):
-        code, printed = self.run_main(self.matched())
-        self.assertEqual(code, 0)
-        self.assertIn("fixture: shake and quality reasons identical for 4 cards", printed)
+    def test_a_sample_that_matches_passes_and_its_inputs_are_named(self):
+        self.write_sample()
+        code, digests, results = self.run_golden()
+        self.assertEqual((code, results), (0, MATCHES))
+        self.assertCountEqual(digests, [f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.relative_to(self.root)}"
+                                        for path in self.root.rglob("*") if path.is_file()])
+
+    def test_what_differs_fails_and_is_named(self):
+        for file, change, line, result in (  # the line of a match that the result takes the place of
+            ("cut", lambda cut: cut["clips"][1].update(start=9.0), 1, "2 clips against 2; first differing clip [2]"),
+            ("cut", lambda cut: cut["clips"].pop(), 1, "2 clips against 1; first differing clip []"),
+            ("held", lambda held: held.popitem(), 1, "2 clips identical to the eighth version's fill called directly; "
+             "the prototype's cut came from an older run (1 spans it never measured)"),
+            ("cards", lambda cards: cards["c4"].update(end=18.0), 0,
+             "1 of the prototype's cards are not cut again, first ('c4', 0.0, 18.0)"),
+            ("quality", lambda quality: quality.pop("c4"), 2, "incomplete prototype quality fixtures"),
+            ("cards", lambda cards: cards["c4"].update(id="c1"), 2, "incomplete prototype quality fixtures"),
+        ):
+            with self.subTest(result):
+                self.write_sample()
+                self.change(*self.root.glob(f"剪辑对比/*/{file}-fixture*.json"), change)
+                code, _, results = self.run_golden()
+                self.assertEqual((code, results), (1, [f"fixture: {result}" if n == line else x for n, x in enumerate(MATCHES)]))
+
+    def test_every_quality_difference_is_counted_also_when_an_input_is_missing(self):
+        self.write_sample()
+
+        def differ(quality):
+            quality["c1"]["shake"] = 0.5
+            quality["c2"]["blur"] = 2.0
+            quality["c3"].update(shake=0.1, points=[None] * 3)
+
+        self.change(self.cards / "quality-fixture.json", differ)
+        code, _, results = self.run_golden()
+        self.assertEqual((code, results[2:]), (1, [
+            "fixture: quality differs for c1 (first; 3 of 4 cards differ)", "fixture: shake differences (2): c1, c3",
+            "fixture: reasons differences (2): c2, c3"]))
+        (self.root / "videos" / "c4.mov").unlink()
+        with self.assertRaises(FileNotFoundError) as caught:
+            self.run_golden()
+        self.assertEqual(caught.exception.__notes__, ["fixture: quality check incomplete at c4", "\n".join(results[2:])])
+
+
+if __name__ == "__main__":
+    unittest.main()
