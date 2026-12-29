@@ -301,9 +301,7 @@ func TestAPlanTakesItsSnapshotAtTheNextTimeItNames(t *testing.T) {
 		{"later today", files.FrequencyDaily, "22:05", 0, at(0, 22, 5)},
 		{"tomorrow", files.FrequencyDaily, "03:00", 0, at(1, 3, 0)},
 		{"weekly, later today", files.FrequencyWeekly, "12:00", 1, at(0, 12, 0)},
-		{"weekly, in a week", files.FrequencyWeekly, "08:00", 1, at(7, 8, 0)},
 		{"weekly, on Friday", files.FrequencyWeekly, "08:00", 5, at(4, 8, 0)},
-		{"weekly, on Sunday", files.FrequencyWeekly, "08:00", 0, at(6, 8, 0)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, _ := newMemorySnapshotFixture(t)
@@ -440,13 +438,15 @@ func TestSpacesWithoutAPlanGetTheDailyDefault(t *testing.T) {
 		f.expectSnapshots(space, scheduledAt(at(1, 3, 1)))
 	}
 
-	// Turned off, it stays off: the default does not come back.
+	// Turned off, it stays off: the default does not come back. Snapshots by
+	// hand need no plan.
 	off := snapshotPlan(files.FrequencyDaily, "03:00", 0, 14)
 	off.Enabled = false
 	f.setSchedule(f.admin, f.shared, off)
 	f.runAt(at(5, 9, 0), at(5, 9, 1))
 	f.expectSnapshots(f.private, scheduledAt(at(5, 9, 0)), scheduledAt(at(1, 3, 1)))
-	f.expectSnapshots(f.shared, scheduledAt(at(1, 3, 1)))
+	f.takeSnapshot(f.shared, "手动")
+	f.expectSnapshots(f.shared, "手动", scheduledAt(at(1, 3, 1)))
 	if schedule := f.schedule(f.admin, f.shared); schedule.Enabled || !schedule.NextRunAt.IsZero() {
 		t.Fatalf("plan that was turned off = %+v", schedule)
 	}

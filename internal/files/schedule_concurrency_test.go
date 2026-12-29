@@ -56,8 +56,8 @@ func TestScheduledSnapshotHonorsRetentionChangedDuringCapture(t *testing.T) {
 }
 
 // The scheduler reads every plan and then takes one snapshot after another.
-// A plan whose times changed while it waited is not run by its old ones:
-// neither a snapshot nor a failure is recorded for them.
+// A plan whose times changed while it waited is not run by its old ones: no
+// snapshot is asked for, and neither one nor a failure is recorded for them.
 func TestAPlanEditedWhileItsSnapshotWaitsFollowsTheNewOne(t *testing.T) {
 	daily := snapshotPlan(files.FrequencyDaily, "03:00", 0, 9)
 	hourly := snapshotPlan(files.FrequencyHourly, "00:00", 0, 9)
@@ -85,15 +85,18 @@ func TestAPlanEditedWhileItsSnapshotWaitsFollowsTheNewOne(t *testing.T) {
 		{"to an hour that hourly plans do not use", hourly, func(plan *settings) { plan.Time = "07:00" }, false, true, at(2, 4, 0)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f, _ := newMemorySnapshotFixture(t)
+			f, backend := newMemorySnapshotFixture(t)
 			f.clock.Set(at(-5, 2, 0))
 			f.setSchedule(f.admin, f.shared, tc.plan)
 			f.runAt(at(-5, 3, 0))
 			run := *f.schedule(f.admin, f.shared).LastRun
+			taken := false
 			f.onLookup = func(spaceID string) error {
+				backend.onCreated = nil
 				if spaceID != f.shared.ID {
 					return nil
 				}
+				backend.onCreated = func() error { taken = true; return nil }
 				f.clock.Set(at(2, 3, 2))
 				plan := tc.plan
 				if tc.edit == nil {
@@ -110,6 +113,9 @@ func TestAPlanEditedWhileItsSnapshotWaitsFollowsTheNewOne(t *testing.T) {
 			}
 			f.runAt(at(2, 3, 1))
 			f.volume.offline.Store(false)
+			if taken != tc.taken {
+				t.Fatalf("a snapshot was asked for: %v, want %v", taken, tc.taken)
+			}
 			if tc.taken {
 				run = files.ScheduleRun{At: at(2, 3, 6), Status: files.ScheduleRunSucceeded, SnapshotID: f.snapshots(f.shared)[0].ID}
 			}

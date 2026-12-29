@@ -176,6 +176,7 @@ func TestSnapshotSearchTakesItsQueryLiterally(t *testing.T) {
 
 // A path is in the space when the catalog lists it there, whatever it is; a
 // version of a file is current when size and modification time are the same.
+// A folder is one version, whenever something was put into it.
 // Snapshots from before those times were recorded keep versions apart.
 func TestSnapshotSearchTellsWhichVersionTheSpaceHolds(t *testing.T) {
 	type found struct {
@@ -203,6 +204,10 @@ func TestSnapshotSearchTellsWhichVersionTheSpaceHolds(t *testing.T) {
 		rows.live("different-space", "report/elsewhere", EntryKindFile, newSnapshotAt, 8, false)
 		add("report/trashed", newSnapshotAt, 8, 8, found{false, []bool{false}})
 		rows.live(snapshotRowsSpace, "report/trashed", EntryKindFile, newSnapshotAt, 8, true)
+		want["report"] = found{true, []bool{false}}
+		rows.holds("old", "report", EntryKindDirectory, oldSnapshotAt, 4096)
+		rows.holds("new", "report", EntryKindDirectory, newSnapshotAt, 8192)
+		rows.live(snapshotRowsSpace, "report", EntryKindDirectory, newSnapshotAt, 8192, false)
 	})
 	got := map[string]found{}
 	for key := range want {

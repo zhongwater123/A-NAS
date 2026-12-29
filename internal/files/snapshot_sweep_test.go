@@ -139,18 +139,19 @@ func (m *memorySnapshots) ids() []string {
 	return ids
 }
 
-// leaveUnfinished takes a snapshot whose listing fails while the backend
-// cannot delete, as when the Host Agent restarts meanwhile: the snapshot
-// stays on the volume, and so does its pending note. It returns its ID.
+// leaveUnfinished takes a snapshot while the Host Agent restarts: the answer
+// that it exists is lost, and it cannot be deleted. The snapshot stays on the
+// volume, and so does the note made before it was asked for, by which sweeps
+// know it. It returns its ID.
 func (f *snapshotFixture) leaveUnfinished(backend *memorySnapshots) string {
 	f.t.Helper()
 	before := backend.ids()
-	backend.listing = func() error { return errSnapshotCut }
+	backend.onCreated = func() error { return errSnapshotCut }
 	backend.deleting = func(string) error { return errors.New("host agent restarting") }
 	if _, err := f.files.CreateSnapshot(f.t.Context(), f.admin, f.private.ID, "重启时"); !errors.Is(err, errSnapshotCut) {
-		f.t.Fatalf("CreateSnapshot() error = %v, want the listing's", err)
+		f.t.Fatalf("CreateSnapshot() error = %v, want the backend's", err)
 	}
-	backend.listing, backend.deleting = nil, nil
+	backend.onCreated, backend.deleting = nil, nil
 	left := slices.DeleteFunc(backend.ids(), func(id string) bool { return slices.Contains(before, id) })
 	if len(left) != 1 {
 		f.t.Fatalf("snapshots left by the failed discard = %v, want one", left)
@@ -258,7 +259,7 @@ func TestASnapshotThatCannotBeDeletedStaysListed(t *testing.T) {
 // catalog restored from an older copy, it leaves alone (#269), and so the
 // records when none of them has its snapshot: then their folder is more
 // likely gone than every one of them. Administrators learn of both in the
-// activity log, once for each count.
+// activity log, once for each count but zero.
 func TestASweepMakesTheVolumeAndTheCatalogAgree(t *testing.T) {
 	for _, tc := range []struct {
 		name                    string
@@ -271,7 +272,8 @@ func TestASweepMakesTheVolumeAndTheCatalogAgree(t *testing.T) {
 			[]string{"乙"}, []string{"system missing 甲"}, []string{"system unrecorded 1"}},
 		{"no record has its snapshot", 2, 2, 0, files.SnapshotSweep{Unfound: 2},
 			[]string{"乙", "甲"}, nil, []string{"system unfound 2"}},
-		{"the catalog knows none", 0, 0, 2, files.SnapshotSweep{Unrecorded: 2}, nil, nil, []string{"system unrecorded 2"}},
+		{"the catalog knows none", 0, 0, 2, files.SnapshotSweep{Unrecorded: 2},
+			nil, nil, []string{"system unrecorded 2", "system unrecorded 1"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, backend := newMemorySnapshotFixture(t)
@@ -310,12 +312,12 @@ func TestASweepMakesTheVolumeAndTheCatalogAgree(t *testing.T) {
 				t.Fatalf("activity of the space = %q, want %q", events, tc.spaceEvents)
 			}
 
-			backend.set("snapshot:late", true)
-			tc.want.Unrecorded++
+			// One that the catalog does not know goes, if there is any.
+			backend.set("snapshot:foreign-0", false)
+			tc.want.Unrecorded = max(0, tc.foreign-1)
 			f.expectSweep(tc.want)
-			want := append(tc.events, fmt.Sprintf("system unrecorded %d", tc.want.Unrecorded))
-			if events := f.events(accounts.Space{}); !slices.Equal(events, want) {
-				t.Fatalf("activity = %q, want %q", events, want)
+			if events := f.events(accounts.Space{}); !slices.Equal(events, tc.events) {
+				t.Fatalf("activity = %q, want %q", events, tc.events)
 			}
 		})
 	}
