@@ -5,6 +5,7 @@ import { HttpResponse } from "msw";
 import { describe, expect, it, vi } from "vitest";
 
 import type { Volume } from "../api.generated";
+import { announceRestored } from "../files/changes";
 import {
   familyShot,
   folder,
@@ -1761,7 +1762,8 @@ describe("BackupCenter", () => {
       modifiedAt: hoursAgo(0),
     }));
     const listed: string[] = [];
-    serve({ removed: { [personal.id]: [contracts, photo], [shared.id]: [recipe] } });
+    const removed = { [personal.id]: [contracts, photo], [shared.id]: [recipe] };
+    serve({ removed });
     server.use(
       ...restored.handlers,
       // Counts the lists asked for; answering nothing, it passes each on to serve's handler.
@@ -1809,6 +1811,12 @@ describe("BackupCenter", () => {
     await user.click(screen.getByRole("radio", { name: "个人空间" }));
     await waitFor(() => expect(screen.queryByText("菜谱.docx")).toBeNull());
     expect(await screen.findByText("照片.jpg")).toBeTruthy();
+
+    // So does one that another window made, such as the recycle bin.
+    removed[personal.id] = [contracts];
+    act(() => announceRestored(personal.id));
+    await waitFor(() => expect(screen.queryByText("照片.jpg")).toBeNull());
+    expect(await screen.findByText("合同")).toBeTruthy();
   });
 
   it("does not restore until the destination listing confirms the name", async () => {
