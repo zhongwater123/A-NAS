@@ -36,15 +36,21 @@ export function Viewer({
   const [trialPlaying, setTrialPlaying] = useState(false);
   const preview = useRef<() => void>(() => {});
   const screen = useRef<HTMLElement>(null);
-  const playing = trial ? trialPlaying : view.playing;
+  // The film plays under a trial only when started from outside the page (a
+  // media key): it shows, the trial waits, and the button is the film's.
+  const covers = trial && !view.playing;
+  const playing = covers ? trialPlaying : view.playing;
   const index = current.slot - 1;
   const jump = (i: number) => {
     player.pause();
     store.set({ playhead: timeline.shots[i].start, trial: undefined });
   };
   useLayoutEffect(() => {
-    toggleRef.current = trial ? () => preview.current() : player.toggle;
-  }, [toggleRef, trial, player.toggle]);
+    toggleRef.current = covers ? () => preview.current() : player.toggle;
+  }, [toggleRef, covers, player.toggle]);
+  useEffect(() => {
+    if (view.playing && trialPlaying) preview.current();
+  }, [view.playing, trialPlaying]);
   const label = playing ? m.pause : m.play;
   return (
     <section ref={screen} className={s.viewer} aria-label={m.player}>
@@ -78,6 +84,7 @@ export function Viewer({
             <Preview
               key={clip.assetId}
               selected={clip === trial}
+              covers={!!covers}
               trial={clip}
               workId={work.id}
               toggleRef={preview}
@@ -135,12 +142,14 @@ function Position() {
 // The candidate uses its own silent media element. The film player stays paused at the same song time.
 function Preview({
   selected,
+  covers,
   trial,
   workId,
   toggleRef,
   setPlaying,
 }: {
   selected: boolean;
+  covers: boolean; // the film is not playing: the trial is what shows
   trial: Trial;
   workId: string;
   toggleRef: RefObject<() => void>;
@@ -226,7 +235,7 @@ function Preview({
       className={p.picture}
       ref={video}
       src={proxyURL(workId, trial.assetId)}
-      data-front={shown}
+      data-front={shown && covers}
       muted
       playsInline
       preload="auto"

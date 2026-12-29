@@ -19,5 +19,6 @@ export { useCandidates, useImported, useSongStructure, useTimeline } from "./fil
 export { footageTiming, localFootageServed, useFootageHost, useLocalFootage } from "./localFootage";
 export { PictureWait, type PlayerView, type Trouble, usePlayerMedia, usePlayerView } from "./player";
 export { CutScreen, type CutViewModel, useCutPage, useCutScreen, useStudioPage } from "./screen";
+export { type Selection, useSelection } from "./selection";
 export { useShortcuts } from "./shortcuts";
 export { trackPick } from "./track";
