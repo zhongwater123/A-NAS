@@ -393,6 +393,39 @@ func TestTagsMadeBeforeShowWhereMakingThemAgainFails(t *testing.T) {
 	}
 }
 
+// Pages opened together have the tags made once; footage read anew meanwhile
+// has them made again before they are said to be there.
+func TestTagsAreMadeOnceForManyPagesAndAgainForNewFootage(t *testing.T) {
+	e, library, project := tagEnv(t, map[string][]photos.WindowMatch{"虾": at(2, .8, "a", "b", "c", "d")}, "a", "b", "c", "d")
+	e.play(project, "a")
+	e.tagsOf(project)
+	e.store.Exec(t, "DELETE FROM venus_tags")
+	before, _ := library.searched()
+	gate := make(chan struct{})
+	library.set(func() { library.gate = gate })
+	var pages sync.WaitGroup
+	for range 8 {
+		pages.Go(func() {
+			if tags, err := e.store.VenusTags(t.Context(), alice, project); err != nil || !tags.Pending {
+				t.Errorf("a page: %+v, %v", tags, err)
+			}
+		})
+	}
+	pages.Wait()
+	eventually(t, "the photo library is never asked", func() bool { asks, _ := library.searched(); return asks > before })
+	e.store.Exec(t, "UPDATE steps SET input_key = 'anew' WHERE name = 'catalog'")
+	close(gate)
+	if got := e.tagsOf(project); got != "美食4" {
+		t.Fatalf("tags %q", got)
+	}
+	if asks, _ := library.searched(); asks != before+2 {
+		t.Fatalf("asked %d times, want once for each footage", asks-before)
+	}
+	if tags, err := e.store.VenusTags(t.Context(), alice, project); err != nil || tags.Pending {
+		t.Fatalf("made over and over: %+v, %v", tags, err)
+	}
+}
+
 // Searching for a word that names a tag gives what a click on it does, all of
 // it, shown or not; any other text is searched for as before.
 func TestSearchingForAWordThatNamesATag(t *testing.T) {

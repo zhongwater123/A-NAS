@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -26,7 +26,9 @@ afterEach(() => vi.restoreAllMocks());
 
 const button = (name: string) => screen.getByRole("button", { name });
 async function openFilm(poll = 60_000, files = [input]) {
-  const project = fake.made("film", files);
+  return openProject(fake.made("film", files), poll);
+}
+async function openProject(project: ReturnType<VenusFake["made"]>, poll = 60_000) {
   render(<VideoCutPanel poll={poll} />);
   await userEvent.click(await screen.findByRole("button", { name: project.name }));
   await screen.findByRole("button", { name: m.shot(1) });
@@ -832,6 +834,80 @@ describe("the tags above the candidates", () => {
     await screen.findByRole("group", { name: t.tags }, { timeout: 4000 });
     expect(names()).toContain("船");
     on("船");
+  });
+  it("loads a long tag's pictures as the panel is scrolled to them, each in its own place", async () => {
+    let near = () => undefined as void;
+    let root: unknown;
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        constructor(call: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+          root = options?.root;
+          near = () => call([{ isIntersecting: true } as IntersectionObserverEntry], this as never);
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    try {
+      const work = fake.made(
+        "film",
+        Array.from({ length: 45 }, (_, i) => ({ ...input, name: `clip${i}.mp4` })),
+      );
+      fake.tagged = { ...fake.tagged, 人物: videos };
+      await openProject(work);
+      await screen.findByRole("group", { name: t.tags });
+      const panel = document.querySelector<HTMLElement>("[data-scrolls]");
+      if (!panel) throw new Error("no panel");
+      vi.spyOn(panel, "clientHeight", "get").mockReturnValue(600);
+      vi.spyOn(panel, "scrollHeight", "get").mockReturnValue(3000);
+      await userEvent.click(tag("人物"));
+      await screen.findByLabelText(t.option(1));
+      const list = panel.querySelector("[data-count]") as HTMLElement;
+      const asked = () => list.querySelectorAll("img").length;
+      // All but the shot's own video have a place from the start.
+      const places = () => [...list.children].filter((node) => !node.matches("[hidden]")).length;
+      expect([asked(), places()]).toEqual([18, 44]);
+      expect(root).toBe(panel);
+      act(near);
+      expect([asked(), places()]).toEqual([36, 44]);
+      act(near);
+      expect([asked(), places()]).toEqual([44, 44]);
+      fireEvent.load(list.querySelectorAll("img")[40]);
+      expect(places()).toBe(44);
+      expect(list).toHaveAttribute("data-count", "44");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+  it("leaves the tags where they are for a shorter list, and starts another tag's at its top", async () => {
+    await open();
+    await screen.findByRole("group", { name: t.tags });
+    const choosing = row().parentElement as HTMLElement;
+    const results = choosing.nextElementSibling as HTMLElement;
+    const panel = choosing.parentElement as HTMLElement;
+    vi.spyOn(panel, "clientHeight", "get").mockReturnValue(600);
+    vi.spyOn(panel, "offsetTop", "get").mockReturnValue(40);
+    vi.spyOn(choosing, "offsetHeight", "get").mockReturnValue(100);
+    vi.spyOn(results, "offsetTop", "get").mockReturnValue(500);
+    await userEvent.click(tag("人物"));
+    await offered();
+    panel.scrollTop = 700;
+    fireEvent.scroll(panel);
+    // Room for the panel to stay scrolled so, whatever comes.
+    expect(results).toHaveStyle({ minHeight: "500px" });
+    await userEvent.click(button(m.shot(5)));
+    await offered();
+    expect(results).toHaveStyle({ minHeight: "500px" });
+    expect(panel.scrollTop).toBe(700);
+    // The list is at 500 in a panel at 40, under 100 of search and tags.
+    await userEvent.click(tag("湖"));
+    expect(panel.scrollTop).toBe(360);
+    panel.scrollTop = 0;
+    fireEvent.scroll(panel);
+    expect(results.style.minHeight).toBe("");
+    await userEvent.click(tag("美食"));
+    expect(panel.scrollTop).toBe(0);
   });
   it("shows no row where there are no tags", async () => {
     server.use(
