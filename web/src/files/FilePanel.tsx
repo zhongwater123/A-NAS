@@ -17,6 +17,7 @@ import type { FileEntry, Space } from "../api.generated";
 import { VersionsDialog } from "../backup/VersionsDialog";
 import { useWindowActive } from "../desktop/windowActivation";
 import { nameErrorText, nameProblem } from "../lib/fileNames";
+import { composing } from "../lib/keys";
 import { carriesFiles, type PickedFile } from "../lib/pickedFiles";
 import { spaceLabel as kindLabel } from "../lib/spaces";
 import { lastPointerWasTouch, touchScreen } from "../lib/touch";
@@ -309,7 +310,7 @@ export function FilePanel({
   useEffect(() => {
     if (!pendingDelete && !renaming && !viewMenuOpen && !uploadMenuOpen) return;
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || activity) return;
+      if (event.key !== "Escape" || activity || composing(event)) return;
       setPendingDelete(undefined);
       setRenaming(undefined);
       setViewMenuOpen(false);

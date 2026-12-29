@@ -1311,6 +1311,20 @@ describe("file operations across navigation", () => {
     );
   });
 
+  it("keeps the rename dialog when Esc only dismisses pinyin candidates", async () => {
+    serve({ spaces: [space], entries: [file] });
+    const user = userEvent.setup();
+    renderFiles();
+    await user.click(await screen.findByRole("row", { name: /A.bin/ }));
+    await user.keyboard("{F2}");
+    const input = screen.getByRole("textbox", { name: "新名称" });
+    await user.type(input, "照片");
+    fireEvent.keyDown(input, { key: "Escape", isComposing: true });
+    expect(input).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(input).not.toBeInTheDocument();
+  });
+
   it("selects the name before its extension and keeps a refused name's error in the dialog", async () => {
     const writes = fileWrites();
     serve({ spaces: [space] });
