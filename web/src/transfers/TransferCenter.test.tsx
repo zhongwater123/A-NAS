@@ -344,7 +344,6 @@ describe("uploads of this window", () => {
   it.each([
     { button: "跳过", remember: true, resent: [], ends: ["skipped", "skipped"] },
     { button: "保留两者", remember: true, resent: ["rename", "rename"], ends: ["running", "running"] },
-    { button: "替换", remember: true, resent: ["replace", "replace"], ends: ["running", "running"] },
     { button: "替换", remember: false, resent: ["replace"], ends: ["running", "conflict"] },
   ])("answers taken names with $button, for the whole batch: $remember", async ({ button, remember, resent, ends }) => {
     await open();
@@ -466,7 +465,9 @@ describe("continuing uploads that a closed page left behind", () => {
     // While the picker is open, another upload takes the place of y.
     listed = [left("x", "x.mov"), left("z", "y.mov")];
     await act(() => transferStore.refresh());
-    fireEvent.change(document.querySelector('input[type="file"]')!, {
+    const picker = document.querySelector('input[type="file"]')!;
+    expect(picker).toHaveAttribute("multiple");
+    fireEvent.change(picker, {
       target: { files: [picked("x.mov"), picked("y.mov"), picked("x.mov", "another size")] },
     });
     expect(

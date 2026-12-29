@@ -49,24 +49,30 @@ describe("the indicator in the status bar", () => {
     expect(next()).toEqual(["第 1 集.mkv50%", "第 3 集.mkv0%", "第 4 集.mkv0%", "第 2 集.mkv同名冲突", ...queued]);
     await userEvent.click(pill());
     expect(onOpen).toHaveBeenCalledOnce();
+
+    act(() => transferStore.resolveConflicts(transferStore.getSnapshot().batches[0].id, "skip", true));
+    expect(pill()).toHaveAccessibleName("传输中心：正在上传 第 1 集.mkv 等 7 个任务，已完成 7%");
   });
 
   it("lists every file another app queued, not only the one it sends, until the last one ended", () => {
-    render(<TransferIndicator onOpen={() => undefined} />);
-    const track = (name: string) =>
+    const [a, b, c] = ["a.jpg", "b.jpg", "c.jpg"].map((name) =>
       transferStore.trackExternal(
         { key: name, app: "photos", name, size: 4, label: "相册 · 图库", batch: "photos-1" },
         { queued: true },
-      );
+      ),
+    );
+    render(<TransferIndicator onOpen={() => undefined} />);
     act(() => {
-      const [a, b, c] = ["a.jpg", "b.jpg", "c.jpg"].map(track);
       a.done();
       b.start();
       b.progress(0.5);
       c.progress(0);
     });
     expect(pill()).toHaveAccessibleName("传输中心：正在上传 b.jpg 等 2 个任务，已完成 25%");
-    act(() => transferStore.reset());
+    act(() => {
+      b.done();
+      c.done();
+    });
     expect(screen.queryByRole("button")).toBeNull();
   });
 });
@@ -95,6 +101,8 @@ describe("the toasts of the desktop", () => {
     expect(screen.queryByRole("alertdialog")).toBeNull();
     expect(uploads.slice(2).map(({ options }) => options.metadata.conflict)).toEqual(resent);
     expect(phases()).toEqual(ends);
+    // A skipped file was not uploaded.
+    expect(toast()).toBeNull();
   });
 
   const saved = "保存在 共享空间 › 照片。";
