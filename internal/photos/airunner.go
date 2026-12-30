@@ -669,6 +669,29 @@ func (r *aiRunner) releaseModels(ctx context.Context, detector Detector, reason 
 	}
 }
 
+// yieldModels releases the models background work loaded and keeps the text
+// encoder, to make room for a search; released is whether there were any. A
+// Worker that did not get to it in time may still hold them, so they stay
+// recorded.
+func (r *aiRunner) yieldModels(ctx context.Context, detector Detector) (released bool, err error) {
+	r.mu.Lock()
+	detecting, reading := r.detectorLoaded, r.readerLoaded
+	r.detectorLoaded, r.readerLoaded = false, false
+	r.mu.Unlock()
+	if !detecting && !reading {
+		return false, nil
+	}
+	err = detector.Release(ctx, false)
+	if err != nil && ctx.Err() != nil {
+		r.mu.Lock()
+		r.detectorLoaded, r.readerLoaded = r.detectorLoaded || detecting, r.readerLoaded || reading
+		r.mu.Unlock()
+		return false, err
+	}
+	// A Worker that has gone has released everything already.
+	return true, nil
+}
+
 // switchPhase releases the Worker's background models of the other phase
 // before reading text or detecting: the text reader and the detection models
 // are not loaded together (docs/architecture/photo-ocr.md#资源策略). The

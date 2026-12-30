@@ -294,6 +294,38 @@ func TestWindowSearchBeforeAnyWindowsAndOutOfBounds(t *testing.T) {
 	}
 }
 
+// Starting what a search needs ahead of it asks the Worker, as the grant's
+// owner alone, and says when there is no Worker to start.
+func TestPrepareWindowSearch(t *testing.T) {
+	ctx := context.Background()
+	f := newSearchFixture(t)
+	f.restart(t)
+	before := f.embedder.infos
+	for name, refused := range map[string]struct {
+		as    photos.Principal
+		grant string
+		want  error
+	}{
+		"no grant":          {granting(namedAlice), "grant:missing", photos.ErrGrantNotFound},
+		"another's grant":   {granting(namedBob), f.tripGrant.ID, photos.ErrGrantNotFound},
+		"not under a grant": {namedAlice, f.tripGrant.ID, photos.ErrForbidden},
+	} {
+		if err := f.service.PrepareWindowSearch(ctx, refused.as, refused.grant); !errors.Is(err, refused.want) {
+			t.Errorf("%s: PrepareWindowSearch() = %v, want %v", name, err, refused.want)
+		}
+	}
+	if f.embedder.infos != before {
+		t.Fatal("a refused request reached the Worker")
+	}
+	if err := f.service.PrepareWindowSearch(ctx, granting(namedAlice), f.tripGrant.ID); err != nil || f.embedder.infos != before+1 {
+		t.Fatalf("PrepareWindowSearch() = %v, %d calls", err, f.embedder.infos-before)
+	}
+	f.embedder.unavailable = true
+	if err := f.service.PrepareWindowSearch(ctx, granting(namedAlice), f.tripGrant.ID); !errors.Is(err, photos.ErrAIUnavailable) {
+		t.Fatalf("PrepareWindowSearch() without the Worker = %v", err)
+	}
+}
+
 // The index and the Catalog answer alike: with every video in the index,
 // with one queued for it, and when the index is asked for no more than it
 // must give.

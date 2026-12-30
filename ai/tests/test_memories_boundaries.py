@@ -12,38 +12,18 @@ except ImportError:  # make ai-test runs on the standard library; the evaluation
 from eval import memories_boundaries as b
 
 
-def day():
-    """Ten photos on one day: two scenes (vectors e0, e1) with a 2-hour gap between
-    them, and a 1-hour gap inside the first scene."""
-    start = datetime(2015, 6, 1, 9)
-    times, vectors = [], []
-    for i in range(10):
-        extra = timedelta(hours=1) if i >= 3 else timedelta()
-        extra += timedelta(hours=2) if i >= 6 else timedelta()
-        times.append(start + timedelta(minutes=10 * i) + extra)
-        v = np.zeros(4)
-        v[0 if i < 6 else 1] = 1.0
-        vectors.append(v)
-    labels = {"asked": [3, 6], "locked": [], "cuts": [6]}
-    return times, np.stack(vectors), labels
-
-
 class BoundaryTest(unittest.TestCase):
-    def test_rows_carry_gap_and_visual_change(self):
-        times, vectors, labels = day()
-        rows = b.within_day(times, vectors, labels)
-        self.assertEqual([r[0] for r in rows], [3, 6])
-        self.assertAlmostEqual(rows[0][1], 1 + 10 / 60)
-        self.assertAlmostEqual(rows[0][2], 0.0)
-        self.assertAlmostEqual(rows[1][2], 1.0)
-        self.assertEqual([r[3] for r in rows], [False, True])
-
-    def test_visual_rule_beats_a_plain_gap_here_and_calibration_finds_it(self):
-        times, vectors, labels = day()
-        rows = b.within_day(times, vectors, labels)
-        self.assertEqual(b.scores(rows, b.fixed(1))["precision"], 0.5)
-        params = b.calibrate(rows)
-        self.assertEqual(b.scores(rows, b.visual(**params))["f1"], 1.0)
+    def test_a_visual_rule_beats_a_plain_gap_where_only_one_gap_changes_the_scene(self):
+        # Ten photos ten minutes apart; an hour more before the 4th, two more before the 7th,
+        # where the scene (the vector) changes too.
+        times = [datetime(2015, 6, 1, 9) + timedelta(hours=i / 6 + (i >= 3) + 2 * (i >= 6)) for i in range(10)]
+        vectors = np.eye(4)[[0] * 6 + [1] * 4]
+        rows = b.within_day(times, vectors, {"asked": [3, 5, 6], "locked": [5], "cuts": [6]})
+        self.assertEqual([(i, round(gap, 3), round(change, 6), marked) for i, gap, change, marked in rows],
+                         [(3, 1.167, 0.0, False), (6, 2.167, 1.0, True)])
+        self.assertEqual(b.scores(rows, b.fixed(1)),
+                         {"f1": 2 / 3, "precision": 0.5, "recall": 1.0, "cuts": 2, "truth": 1})
+        self.assertEqual(b.scores(rows, b.visual(**b.calibrate(rows)))["f1"], 1.0)
         self.assertEqual(b.column_auc(rows, 2), 1.0)
 
 

@@ -79,7 +79,7 @@
 
 - Host 校验：[`localorigin` 测试](../../internal/localorigin/localorigin_test.go)覆盖 IP 字面量放行与域名拒绝；[终端测试](../../internal/terminal/terminal_test.go)覆盖经入口以 IP 访问时可建立会话、以域名访问时被拒绝。
 - 会话：[`TestProductAPIKeepsLocalConsoleSessionsUntilSignOut`](../../internal/httpapi/product_test.go)覆盖带转发头的登录只得到 12 小时会话。
-- 记住密码：[桌面测试](../../web/src/App.test.tsx)覆盖登录表单不关闭自动填写、账号与密码框标为 `username` 与 `current-password`、输入的账号名随即写成小写且去掉空格，设置新密码的表单带着账号名；[设置测试](../../web/src/settings/SettingsPanel.test.tsx)覆盖“修改密码”的表单带着账号名，添加成员与重置成员密码的表单带着成员的账号名。浏览器是否提示保存、下次是否填入，尚未在真实浏览器中确认。
+- 记住密码：[桌面测试](../../web/src/App.test.tsx)覆盖登录表单不关闭自动填写、账号与密码框标为 `username` 与 `current-password`、输入的账号名随即写成小写且去掉空格，设置新密码的表单带着账号名；[账号设置测试](../../web/src/settings/AccountSection.test.tsx)覆盖“修改密码”的表单带着账号名，[用户管理测试](../../web/src/settings/UsersSection.test.tsx)覆盖添加成员与重置成员密码的表单带着成员的账号名。浏览器是否提示保存、下次是否填入，尚未在真实浏览器中确认。
 - 登录限制：[`TestProductAPIMakesAClientThatKeepsFailingToSignInWait`](../../internal/httpapi/product_test.go)覆盖第 6 次返回 `429` 与 `Retry-After: 30`、其他客户端照常登录；[登录测试](../../internal/accounts/signin_test.go)覆盖等待翻倍到 15 分钟、换账号名的客户端在 20 次后等待且不再写审计、每次尝试恰好一次密码校验、同时至多 2 个校验。
 - 并发与内存边界：[并发登录测试](../../internal/accounts/signin_test.go)覆盖同一账号与轮换账号的并发失败、退避结束后的再次突发请求，以及哈希和审计次数；[内部边界测试](../../internal/accounts/signin_internal_test.go)覆盖超长账号名、首次诱饵初始化、取消排队与客户端状态释放。复现与原因见[登录退避调查](../investigations/2026-11-04-sign-in-admission-and-memory.md)。
 - 会话绑定：[`TestProductAPIAcceptsSessionsOnlyFromTheClientThatSignedIn`](../../internal/httpapi/product_test.go)覆盖应用容器经 Caddy 重放、其他局域网地址、回环与局域网互用、本机会话经 Caddy 均返回 `401`，以及应用加的同名 Cookie 排在前面时仍用本人的会话；[账号测试](../../internal/accounts/session_client_test.go)覆盖 IPv6 /64、IPv4 映射地址与规则生效前的旧会话。
