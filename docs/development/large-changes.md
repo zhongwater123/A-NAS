@@ -27,6 +27,7 @@
 
 ## 关联
 
+- [大文件重构与验证](refactoring.md)
 - [评审](review.md)
 - [测试与验证](testing.md)
 - [规格模板](../specs/_TEMPLATE.md)
