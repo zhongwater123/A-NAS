@@ -1,7 +1,7 @@
 # 安装剪辑的内置曲库
 
 状态：draft（2026-12-11 演示机已按本手册装上 20 首的曲库；实验 NAS 上的安装还没做）
-更新时间：2026-12-29
+更新时间：2026-12-30
 
 ## 目的
 
@@ -9,7 +9,7 @@
 
 成功后：
 
-- `GET /api/v1/videocut/catalog` 回答 200，列出曲库里的歌：固定显示快、中、慢各一首，排在最前；
+- `GET /api/v1/videocut/catalog` 回答 200，列出曲库里的歌：默认歌在第一，其余按清单里写的顺序，其中固定显示快、中、慢各一首；
 - 准备页“选择音乐”列出曲库前 9 首，包含这三首。试听最多 8 秒。
 
 ## 前提与风险
@@ -42,7 +42,7 @@
      ```
 
    - 只有原曲的歌（如 V0 曲库）：平铺放进一个目录，重复的只留一份，按第 2 步分析。
-   - 歌单是一个 JSON 文件，逐首写文件夹名、`id`（小写字母、数字和连字符）、标题、分类（`mood`，五类之一）、是否固定显示，固定显示的三首各写一个速度 `fast`、`medium`、`slow`，`default` 写新作品的默认歌。格式见 [`videocut-catalog.py`](../../scripts/videocut-catalog.py) 开头的说明；现在用的歌单见下方“当前歌单”。
+   - 歌单是一个 JSON 文件，逐首写文件夹名、`id`（小写字母、数字和连字符）、标题、分类（`mood`，五类之一）、是否固定显示，固定显示的三首各写一个速度 `fast`、`medium`、`slow`，`default` 写新作品的默认歌（不写就是固定的快歌）。歌单里的顺序就是网页上的顺序，默认歌总在第一；网页只列前 9 首，固定显示的三首要写在前 9 首里。格式见 [`videocut-catalog.py`](../../scripts/videocut-catalog.py) 开头的说明；现在用的歌单见下方“当前歌单”。
    - 完成标准：歌单里有 3 到 20 首，固定显示的正好三首：欢快的快、轻松的中、静谧的慢。
 2. **分析只有原曲的歌**（都有 `structure-*.json` 时跳过）。用剪辑服务分析导入歌的同一个 Worker（[配乐分析设计](../architecture/videocut-music.md)），在 x86_64 的 Linux 上做：
    1. 构建配乐分析的运行环境：`scripts/build-videocut-music-runtime.sh <镜像>`，得到 `build/videocut-music-runtime/<id>.tar.gz`（[启用配乐分析](enable-videocut-music.md)第 1 步）。镜像要是带 `python3-venv` 的 Debian 13；共享开发服务器上没有默认的 `anas-ai-dev:trixie` 时，在 `anas-systemd:trixie` 上装 `python3-venv` 即可。编 NATTEN 内存大，共享开发服务器上用 `anas-heavy` 跑。
@@ -73,6 +73,17 @@
    - 预期：输出 `<输出目录>/catalog.json: <首数> songs`。输出目录里是 `catalog.json` 和按 `id` 改了名的原曲。脚本用 `ffprobe` 量每首歌的时长，用 `ffmpeg` 量每 0.1 秒的音量（`energy`，成片页的波形，也用来[找副歌](../specs/venus-pick-by-pictures.md#1-三种长度)）。
    - 已装的曲库没有 `energy` 时，成片页的音乐轨显示“波形加载失败”，副歌只按 allin1 的标注，不影响播放和导出。不用重新生成：把目标机器的曲库目录拷出来，运行 `scripts/videocut-catalog.py --energy <曲库目录>` 补上，再按下面的步骤装回去。
    - **先更新剪辑服务，再装带 `energy` 的曲库。** 旧版剪辑服务不认识这一项，会拒绝整份清单（日志里 `the song catalog is not served`）。软件退回旧版时，曲库也要换回没有 `energy` 的备份。
+   - **只换顺序或固定显示的歌**，不用重新生成：把目标机器的曲库目录整个拷出来，改 `catalog.json` 里 `songs` 的顺序和 `pinned`、`tempo`，再按下面的步骤装回去。2026-12-30 之前的剪辑服务总把固定显示的三首按快、中、慢提前，所以**先更新剪辑服务，再换清单**：旧版读新清单不会报错，只是顺序不对（下方“当前歌单”会显示成 Fortnight、Symphony、Forever、All My Days）。改成“当前歌单”前四首的命令（从 2026-12-11 的清单改起，后面的歌不变）：
+
+     ```bash
+     jq --indent 1 '["fortnight", "forever", "symphony", "all-my-days"] as $first
+       | .default = "fortnight"
+       | .songs |= ([$first[] as $id | .[] | select(.id == $id)] + map(select(.id | IN($first[]) | not)))
+       | .songs |= map(if .id == "symphony" then .pinned = true | .tempo = "fast"
+                       elif .id == "all-my-days" then .pinned = false | del(.tempo) else . end)' \
+       old/catalog.json > <输出目录>/catalog.json
+     ```
+
 4. **装到开发机**：停掉 anas-api，删掉 `<数据卷>/videocut/catalog/` 里的演示曲库，把输出目录里的文件复制进去，再启动 anas-api。
 5. **装到演示机**：把输出目录传到共享开发服务器。新曲库先装进旁边的 `catalog.new/`，装完整了才把旧的 `catalog/` 改名成带时间的备份、把新的改名就位；中间任何一步失败，旧曲库原样不动，也不会重启：
 
@@ -120,14 +131,14 @@
 
 ## 当前歌单
 
-配乐分五类：动感、欢快、轻松、静谧、自然。固定显示的三首依次是欢快（快）、轻松（中）、静谧（慢），剪辑服务读入时会核对（2026-12-02 PRD 更新）。2026-12-11 起演示机装的是下面 20 首（用户决定见“前提与风险”的来源）。旧 10 首的分类是按速度和风格先分的；V0 的分类沿用它的文件夹，“情绪氛围”归“静谧”。试听后再调。
+配乐分五类：动感、欢快、轻松、静谧、自然。固定显示的三首是欢快（快）、轻松（中）、静谧（慢）各一首，剪辑服务读入时会核对（2026-12-02 PRD 更新）。2026-12-11 起演示机装的是下面 20 首（用户决定见“前提与风险”的来源）。旧 10 首的分类是按速度和风格先分的；V0 的分类沿用它的文件夹，“情绪氛围”归“静谧”。试听后再调。2026-12-30 用户决定把 All My Days 从最前面几首挪到第四（卡点没卡准），Symphony 放第三，并接替它做固定的快歌；下表的顺序就是清单里的顺序。
 
 | id | 歌 | 来源 | 分类 | 固定显示 | 有副歌 |
 |---|---|---|---|---|---|
-| `all-my-days` | All My Days · Forester | 旧 10 首 | 欢快 | 快 | 是 |
 | `fortnight` | Fortnight · Taylor Swift, Post Malone | 旧 10 首 | 轻松 | 中（新作品的默认） | 是 |
 | `forever` | Forever · keshi | 旧 10 首 | 静谧 | 慢 | 是 |
-| `symphony` | Symphony · Forester | 旧 10 首 | 欢快 | | 是 |
+| `symphony` | Symphony · Forester | 旧 10 首 | 欢快 | 快 | 是 |
+| `all-my-days` | All My Days · Forester | 旧 10 首 | 欢快 | | 是 |
 | `bad-guy` | bad guy · Billie Eilish | 旧 10 首 | 动感 | | 是 |
 | `stay` | STAY · The Kid LAROI, Justin Bieber | 旧 10 首 | 动感 | | 是 |
 | `seaside-festival` | Seaside Festival · FASSounds | V0 动感卡点 | 动感 | | 是 |

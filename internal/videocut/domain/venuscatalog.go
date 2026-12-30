@@ -148,15 +148,14 @@ var venusSongFormats = []string{".mp3", ".m4a", ".wav", ".flac"}
 // NewVenusSongs checks an installed catalog: 1 to 20 songs, each with a
 // file of its own beside catalog.json, one of the five moods, a span a film
 // can be cut to and a highlight on a beat; three pinned, one of each tempo,
-// 欢快 fast, 轻松 medium and 静谧 slow. The pinned
-// come first, fast to slow, then the others as listed.
+// 欢快 fast, 轻松 medium and 静谧 slow. The songs stay in the order they are
+// listed, pinned or not.
 func NewVenusSongs(file VenusCatalogFile) (*VenusSongs, error) {
 	if len(file.Songs) == 0 || len(file.Songs) > MaxVenusCatalogSongs {
 		return nil, fmt.Errorf("%w: it has %d songs, not 1 to %d", ErrVenusCatalog, len(file.Songs), MaxVenusCatalogSongs)
 	}
 	catalog := &VenusSongs{byID: map[string]int{}}
-	pinned := map[string]VenusBuiltinSong{}
-	var others []VenusBuiltinSong
+	pinned := map[string]string{} // the song of each tempo
 	files := map[string]bool{}
 	for _, entry := range file.Songs {
 		song, err := builtinSong(entry)
@@ -166,30 +165,23 @@ func NewVenusSongs(file VenusCatalogFile) (*VenusSongs, error) {
 		if _, seen := catalog.byID[entry.ID]; seen || files[entry.File] {
 			return nil, fmt.Errorf("%w: song %q is listed twice", ErrVenusCatalog, entry.ID)
 		}
-		catalog.byID[entry.ID], files[entry.File] = -1, true
+		catalog.byID[entry.ID], files[entry.File] = len(catalog.songs), true
+		catalog.songs = append(catalog.songs, song)
 		if !entry.Pinned {
-			others = append(others, song)
 			continue
 		}
-		if !slices.Contains(venusTempos, entry.Tempo) || pinned[entry.Tempo].ID != "" {
+		if !slices.Contains(venusTempos, entry.Tempo) || pinned[entry.Tempo] != "" {
 			return nil, fmt.Errorf("%w: pinned song %q needs a tempo of its own among fast, medium and slow", ErrVenusCatalog, entry.ID)
 		}
 		if want := venusPinnedMoods[entry.Tempo]; song.Mood != want {
 			return nil, fmt.Errorf("%w: the %s pinned song %q is %s, not %s", ErrVenusCatalog, entry.Tempo, entry.ID, song.Mood, want)
 		}
-		pinned[entry.Tempo] = song
+		pinned[entry.Tempo] = entry.ID
 	}
 	if len(pinned) != len(venusTempos) {
 		return nil, fmt.Errorf("%w: it pins %d songs, not one fast, one medium and one slow", ErrVenusCatalog, len(pinned))
 	}
-	for _, tempo := range venusTempos {
-		catalog.songs = append(catalog.songs, pinned[tempo])
-	}
-	catalog.songs = append(catalog.songs, others...)
-	for i, song := range catalog.songs {
-		catalog.byID[song.ID] = i
-	}
-	catalog.initial = pinned[VenusFast].ID
+	catalog.initial = pinned[VenusFast]
 	if file.Default != "" {
 		if _, ok := catalog.byID[file.Default]; !ok {
 			return nil, fmt.Errorf("%w: the default song %q is not listed", ErrVenusCatalog, file.Default)
