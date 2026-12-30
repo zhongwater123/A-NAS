@@ -16,7 +16,7 @@ func TestTurningPeopleOffClearsWhatWasRecognisedAndKeepsNames(t *testing.T) {
 	private, shared := libraries(t, service, alice)
 	worker := newFacingEmbedder()
 	imported := importPeople(t, service, private, map[string][]int{"a": {0}, "b": {0}, "c": {0}, "d": {0}, "e": {1}, "f": {1}, "g": {1}})
-	organise(t, service, worker)
+	index(t, service, worker)
 	red := people(t, service, alice, false)[0]
 	rename(t, service, red.ID, "小明")
 	if err := service.RemoveFromPerson(ctx, alice, red.ID, imported["d"].ID); err != nil {
@@ -27,7 +27,7 @@ func TestTurningPeopleOffClearsWhatWasRecognisedAndKeepsNames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	organise(t, service, worker)
+	index(t, service, worker)
 	cleared := inPhoto(t, service, imported["a"].ID)[0].OccurrenceID
 
 	// Only the owner of a private library, and an administrator for the
@@ -69,7 +69,7 @@ func TestTurningPeopleOffClearsWhatWasRecognisedAndKeepsNames(t *testing.T) {
 	// Nothing is scanned for it any more, and its photos count as organised.
 	scanned := len(worker.faceInputs)
 	importPhoto(t, service, alice, private.ID, "", "h", peoplePhoto(t, 7, 0))
-	organise(t, service, worker)
+	index(t, service, worker)
 	if status := aiStatus(t, service, alice); len(worker.faceInputs) != scanned || status.Pending != 0 || status.Ready != 8 {
 		t.Errorf("with people off scanned %d photos and AIStatus() = %+v; want none and every photo organised", len(worker.faceInputs)-scanned, status)
 	}
@@ -79,7 +79,7 @@ func TestTurningPeopleOffClearsWhatWasRecognisedAndKeepsNames(t *testing.T) {
 	if lib, err := service.SetPeople(ctx, alice, private.ID, true); err != nil || !lib.People {
 		t.Fatalf("SetPeople(on) = %+v, %v", lib, err)
 	}
-	organise(t, service, worker)
+	index(t, service, worker)
 	if len(worker.faceInputs) != scanned+7 {
 		t.Errorf("scanned %d photos after turning on, want the 7 without a scan", len(worker.faceInputs)-scanned)
 	}
@@ -101,7 +101,7 @@ func TestAnotherMembersPeopleAreIndistinguishableFromNothing(t *testing.T) {
 	libraries(t, service, bob)
 	libraries(t, service, admin)
 	photo := importPeople(t, service, private, map[string][]int{"a": {0}, "b": {0}, "c": {0}})["a"]
-	organise(t, service, newFacingEmbedder())
+	index(t, service, newFacingEmbedder())
 	person := people(t, service, alice, false)[0]
 	rename(t, service, person.ID, "小明")
 	occurrence := inPhoto(t, service, photo.ID)[0].OccurrenceID

@@ -108,7 +108,7 @@ func TestAssistantChangesNothing(t *testing.T) {
 	must(err)
 	_, err = service.AddToAlbum(ctx, member, album.ID, tagged.ID)
 	must(err)
-	organise(t, service, worker)
+	index(t, service, worker)
 	found := people(t, service, assistant, false)
 	if len(found) != 2 || found[0].CanChange || found[1].CanChange {
 		t.Fatalf("the assistant's People() = %+v, want two it may not change", found)

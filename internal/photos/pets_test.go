@@ -140,7 +140,7 @@ func petsFound(t *testing.T, service *photos.Service) string {
 
 func TestCatsAndDogsClusterIntoPetsAlike(t *testing.T) {
 	service, worker, root := newPetLibrary(t)
-	organise(t, service, worker)
+	index(t, service, worker)
 	// Only the sure pets are embedded: the 8 dogs and the 3 cats.
 	if got := petsFound(t, service); got != allPets || len(worker.embedded) != 11 {
 		t.Fatalf("embedded %d animals and found %s; want the 11 sure ones and %s", len(worker.embedded), got, allPets)
@@ -156,7 +156,7 @@ func TestCatsAndDogsClusterIntoPetsAlike(t *testing.T) {
 	// cat stays.
 	worker.detector, worker.blind = "detector-2", true
 	service = openPetService(t, root, "detector-2")
-	organise(t, service, worker)
+	index(t, service, worker)
 	if got, want := petsFound(t, service), "cat in [5 6 7]"; got != want {
 		t.Fatalf("after the dogs left every photo found %s, want %s", got, want)
 	}
@@ -165,7 +165,7 @@ func TestCatsAndDogsClusterIntoPetsAlike(t *testing.T) {
 func TestPetsDetectedBeforeTheAnimalModelAreScannedOnceItArrives(t *testing.T) {
 	service, worker, root := newPetLibrary(t)
 	worker.animalModel = ""
-	organise(t, service, worker)
+	index(t, service, worker)
 	if got := petsFound(t, service); got != "" || len(worker.embedded) != 0 {
 		t.Fatalf("with no animal model embedded %d animals and found %s", len(worker.embedded), got)
 	}
@@ -174,7 +174,7 @@ func TestPetsDetectedBeforeTheAnimalModelAreScannedOnceItArrives(t *testing.T) {
 	// The animal model arrives with a release, which restarts the service.
 	worker.animalModel = "animals-1"
 	service = openPetService(t, root, "detector-1")
-	organise(t, service, worker)
+	index(t, service, worker)
 	if got := petsFound(t, service); got != allPets || worker.detections != detections {
 		t.Fatalf("detected %d more times and found %s; want no detection again and %s", worker.detections-detections, got, allPets)
 	}
@@ -182,7 +182,7 @@ func TestPetsDetectedBeforeTheAnimalModelAreScannedOnceItArrives(t *testing.T) {
 
 func TestReconcileRescansAMissingAvatarSheetAndRemovesAStrayOne(t *testing.T) {
 	service, worker, root := newPetLibrary(t)
-	organise(t, service, worker)
+	index(t, service, worker)
 	sheets, err := filepath.Glob(filepath.Join(root, "derived", "pets-v1", "*", "*.jpg"))
 	if err != nil || len(sheets) != 7 {
 		t.Fatalf("pet sheets = %v, %v; want one per photo with a pet", sheets, err)
@@ -200,7 +200,7 @@ func TestReconcileRescansAMissingAvatarSheetAndRemovesAStrayOne(t *testing.T) {
 	if _, err := os.Stat(stray); !os.IsNotExist(err) {
 		t.Fatalf("stray sheet kept: %v", err)
 	}
-	organise(t, service, worker)
+	index(t, service, worker)
 	if _, err := os.Stat(sheets[0]); err != nil {
 		t.Fatalf("missing sheet not rescanned: %v", err)
 	}
@@ -221,7 +221,7 @@ func TestFacesOnADogAreNotPeople(t *testing.T) {
 	}
 	imported := importPeople(t, service, private, map[string][]int{"dog1": {0}, "dog2": {0}, "dog3": {0},
 		"held1": {-1, 2}, "held2": {-1, 2}, "held3": {-1, 2}})
-	organise(t, service, worker)
+	index(t, service, worker)
 	found := people(t, service, alice, true)
 	if len(found) != 1 || !slices.Equal(personPhotos(t, service, alice, found[0].ID), []string{"held1", "held2", "held3"}) {
 		t.Fatalf("People() = %+v; want only the person holding the dog", found)

@@ -162,7 +162,7 @@ func TestRemovingAnAccountDeletesItsLibrary(t *testing.T) {
 		}
 		importPhoto(t, service, member, library.ID, "", "both.png", pngBytes(t, 5))
 	}
-	organise(t, service, newFacingEmbedder())
+	index(t, service, newFacingEmbedder())
 	for _, member := range []photos.Principal{alice, bob} {
 		found := people(t, service, member, false)
 		if len(found) != 1 {

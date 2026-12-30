@@ -192,13 +192,6 @@ func openPeopleService(t *testing.T, root string) *photos.Service {
 	}})
 }
 
-// organise runs thumbnails, then every AI job and clustering until nothing is
-// left.
-func organise(t *testing.T, service *photos.Service, worker photos.Embedder) {
-	t.Helper()
-	index(t, service, worker)
-}
-
 func people(t *testing.T, service *photos.Service, p photos.Principal, hidden bool) []photos.Person {
 	t.Helper()
 	found, err := service.People(context.Background(), p, "", hidden)
@@ -225,7 +218,7 @@ func twoPeople(t *testing.T) (service *photos.Service, imported map[string]photo
 	service, _ = newPeopleService(t)
 	private, _ := libraries(t, service, alice)
 	imported = importPeople(t, service, private, map[string][]int{"r1": {0}, "r2": {0}, "r3": {0}, "both": {0, 1}, "g1": {1}, "g2": {1}})
-	organise(t, service, newFacingEmbedder())
+	index(t, service, newFacingEmbedder())
 	found := people(t, service, alice, false)
 	if len(found) != 2 || found[0].Photos != 4 || found[1].Photos != 3 {
 		t.Fatalf("People() = %+v; want red in four photos and green in three", found)
@@ -277,7 +270,7 @@ func TestFacesShareTheDetectionInputAndClusterIntoPeople(t *testing.T) {
 	worker := newFacingEmbedder()
 	// Red is in four photos, green in three, blue only twice: too few.
 	importPeople(t, service, private, map[string][]int{"1": {0}, "2": {0, 1}, "3": {1, -1, 0}, "4": {2, 0, 1}, "5": {2}})
-	organise(t, service, worker)
+	index(t, service, worker)
 
 	if len(worker.faceInputs) != 5 || len(worker.inputs) != 5 {
 		t.Fatalf("face scans %d, detections %d; want one of each per photo", len(worker.faceInputs), len(worker.inputs))
@@ -310,7 +303,7 @@ func TestTwoFacesOfOnePhotoNeverShareAPerson(t *testing.T) {
 	private, _ := libraries(t, service, alice)
 	// Two red faces in each photo: twins, or one person twice.
 	imported := importPeople(t, service, private, map[string][]int{"a": {0, 0}, "b": {0, 0}, "c": {0, 0}})
-	organise(t, service, newFacingEmbedder())
+	index(t, service, newFacingEmbedder())
 	if found := people(t, service, alice, true); len(found) != 2 || found[0].Photos != 3 || found[1].Photos != 3 {
 		t.Fatalf("People() = %+v; want the two faces as two people in three photos", found)
 	}
@@ -327,7 +320,7 @@ func TestNamesMergesAndRemovalsSurviveARescan(t *testing.T) {
 	private, _ := libraries(t, service, alice)
 	worker := newFacingEmbedder()
 	removed := importPeople(t, service, private, map[string][]int{"a": {0}, "b": {0}, "c": {0}, "d": {0}})["d"]
-	organise(t, service, worker)
+	index(t, service, worker)
 	red := people(t, service, alice, false)[0]
 	rename(t, service, red.ID, "小明")
 	if err := service.RemoveFromPerson(ctx, alice, red.ID, removed.ID); err != nil {
@@ -337,7 +330,7 @@ func TestNamesMergesAndRemovalsSurviveARescan(t *testing.T) {
 	// come with a release and scan every photo again.
 	kept := func(stage string, scans int) {
 		t.Helper()
-		organise(t, service, worker)
+		index(t, service, worker)
 		if len(worker.faceInputs) != scans {
 			t.Fatalf("%s: %d face scans, want %d", stage, len(worker.faceInputs), scans)
 		}
@@ -464,7 +457,7 @@ func TestEveryMemberMaintainsTheSharedLibrarysPeople(t *testing.T) {
 	private, shared := libraries(t, service, alice)
 	importPeople(t, service, shared, map[string][]int{"a": {2}, "b": {2}, "c": {2}})
 	importPeople(t, service, private, map[string][]int{"d": {3}, "e": {3}, "f": {3}})
-	organise(t, service, newFacingEmbedder())
+	index(t, service, newFacingEmbedder())
 	seen := people(t, service, bob, false)
 	if len(seen) != 1 || seen[0].LibraryID != shared.ID || !seen[0].CanChange {
 		t.Fatalf("bob's People() = %+v; want the shared library's person, changeable", seen)
@@ -492,7 +485,7 @@ func TestFacesWithoutACalibrationFindNobody(t *testing.T) {
 	private, _ := libraries(t, service, alice)
 	worker := newFacingEmbedder()
 	importPeople(t, service, private, map[string][]int{"a": {0}, "b": {0}, "c": {0}})
-	organise(t, service, worker)
+	index(t, service, worker)
 	if got := people(t, service, alice, true); len(worker.faceInputs) != 3 || len(got) != 0 {
 		t.Fatalf("%d face scans and People() = %+v; want every photo scanned and nobody found", len(worker.faceInputs), got)
 	}
@@ -535,7 +528,7 @@ func TestTheCentroidRuleStopsAChainOfLookAlikes(t *testing.T) {
 			importPhoto(t, service, alice, private.ID, "", string(rune('a'+i)), peoplePhoto(t, uint8(i), person))
 			clock.Advance(time.Minute)
 		}
-		organise(t, service, worker)
+		index(t, service, worker)
 		if found := people(t, service, alice, true); len(found) != want {
 			t.Errorf("%s: People() = %+v; want %d", rule, found, want)
 		}
@@ -549,7 +542,7 @@ func TestNewModelsUndoAnOlderModelsMergeAndKeepTheName(t *testing.T) {
 	// The old models cannot tell red from green: both at 0 degrees.
 	worker.angles = []float64{0, 0}
 	imported := importPeople(t, service, private, map[string][]int{"r1": {0}, "r2": {0}, "r3": {0}, "g1": {1}, "g2": {1}, "g3": {1}})
-	organise(t, service, worker)
+	index(t, service, worker)
 	mixed := people(t, service, alice, false)
 	if len(mixed) != 1 || mixed[0].Photos != 6 {
 		t.Fatalf("People() under the old models = %+v; want one mixed person", mixed)
@@ -567,7 +560,7 @@ func TestNewModelsUndoAnOlderModelsMergeAndKeepTheName(t *testing.T) {
 	worker.angles = []float64{0, 90}
 	_ = service.Close()
 	service = openPeopleService(t, root)
-	organise(t, service, worker)
+	index(t, service, worker)
 	if got := personPhotos(t, service, alice, mixed[0].ID); !slices.Equal(got, []string{"r1", "r2", "r3"}) {
 		t.Fatalf("小红's photos after the new models = %v", got)
 	}
