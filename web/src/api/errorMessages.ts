@@ -225,9 +225,10 @@ const domains = {
     no_conversion: "数据卷已经在转换，或者没有需要转换的内容。",
   },
 } satisfies Record<string, Record<string, string>>;
-export type ErrorDomain = keyof typeof domains;
+// A lazy-loaded window can keep its domain messages in its own chunk.
+export type ErrorDomain = keyof typeof domains | Readonly<Record<string, string>>;
 export function errorCodeText(code: string, domain?: ErrorDomain): string | undefined {
-  const overrides: Record<string, string> | undefined = domain ? domains[domain] : undefined;
+  const overrides: Readonly<Record<string, string>> | undefined = typeof domain === "string" ? domains[domain] : domain;
   return overrides && Object.hasOwn(overrides, code)
     ? overrides[code]
     : Object.hasOwn(messages, code)

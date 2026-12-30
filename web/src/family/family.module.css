@@ -84,6 +84,12 @@
 .fc-problem {
   font-size: 12.5px;
 }
+.fc-journal-read {
+  display: grid;
+  gap: 8px;
+  max-height: 12rem;
+  overflow: auto;
+}
 .fc-grow {
   flex: 1;
 }
