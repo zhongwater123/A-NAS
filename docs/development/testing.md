@@ -119,6 +119,8 @@ git grep -n '^//go:build' -- '*_test.go'
 
 ## 反向对照
 
+拆分文件先按[重构清单](refactoring.md#按对象检查)比较移动前后行为，再对修复做反向对照。
+
 补测试的 PR 要证明测试守得住：去掉修复，或让被守的检查不生效，测试必须失败。
 
 - 对照脚本先确认文件真的改了，没改就报错。`sed` 没有匹配到任何一行时，测试照样通过，却什么也没证明。
@@ -312,6 +314,8 @@ docker run --rm --privileged -e CGO_ENABLED=1 \
 ## 系统测试
 
 [主脚本](../../scripts/system-test.sh)在同一个 Bash 进程中按顺序加载各场景。后面的场景会复用前面建立的账号和文件，所有检查共用失败计数。新增场景时直接用 `.` 加载脚本，避免放进条件判断导致 `set -e` 在场景内失效。
+
+[场景调度测试](../../scripts/test_system_test_scenarios.py)用临时场景运行主脚本的调度段，检查共享状态、失败计数和意外退出。新增的 `scripts/lib/system-test-*.sh` 默认是场景，直接或经已有场景加载一次。只定义函数的辅助脚本在测试的 `HELPERS` 中列明用途。
 
 安装和重启后需要等待产品服务就绪时，使用 [wait_for_api](../../scripts/lib/system-test-health.sh)。探测耗尽时必须返回失败，避免最后一次 `sleep` 的成功状态掩盖故障。连续失败时脚本会报告所在阶段并退出，见[健康等待回归测试](../../scripts/test_system_test_health.py)。
 
