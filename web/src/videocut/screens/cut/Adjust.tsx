@@ -255,7 +255,7 @@ export function Adjust({
             </span>
           </h3>
           <TagRow tags={tags.data} waits={tags.isPending} shown={named} pick={pick} />
-          <p className={s.showing}>{named ? t.ofTag(named) : query ? t.likeText(query) : t.likeShot(num(shot.slot))}</p>
+          <p className={s.showing}>{named ? t.ofTag(named) : query ? t.likeText(query) : t.likeShot}</p>
         </div>
         <div className={s.results} ref={results} aria-busy={pending} style={{ minHeight: room || undefined }}>
           {pending ? (

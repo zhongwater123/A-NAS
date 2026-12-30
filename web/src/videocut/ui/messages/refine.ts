@@ -57,7 +57,7 @@ export const filmText = {
   tags: "推荐标签",
   more: "更多",
   less: "收起",
-  likeShot: (number: string) => `和镜头 ${number} 最像的画面`,
+  likeShot: "当前镜头候选",
   likeText: (text: string) => `和「${text}」最像的画面`,
   ofTag: (tag: string) => `「${tag}」的画面`,
   replaceDrag: "替换画面",

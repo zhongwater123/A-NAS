@@ -691,7 +691,7 @@ describe("the tags above the candidates", () => {
     await open();
     expect(await screen.findByRole("group", { name: t.tags })).toBeVisible();
     expect(names()).toEqual(["精选", "人物", "湖", "美食", "公路", t.more]);
-    expect(screen.getByText(t.likeShot("01"))).toBeVisible();
+    expect(screen.getByText(t.likeShot)).toBeVisible();
     const first = await offered();
     expect(first).toHaveLength(6);
     await userEvent.click(tag("人物"));
@@ -708,7 +708,7 @@ describe("the tags above the candidates", () => {
     expect(await offered()).toEqual([17, 18, 19, 5]);
     await userEvent.click(tag("美食"));
     noneOn();
-    expect(screen.getByText(t.likeShot("01"))).toBeVisible();
+    expect(screen.getByText(t.likeShot)).toBeVisible();
     expect(await offered()).toEqual(first);
   });
   it("lets the last thing done say what is shown", async () => {
@@ -719,7 +719,7 @@ describe("the tags above the candidates", () => {
     const before = [...row().children];
     await userEvent.click(button(m.shot(5)));
     noneOn();
-    expect(screen.getByText(t.likeShot("05"))).toBeVisible();
+    expect(screen.getByText(t.likeShot)).toBeVisible();
     expect([...row().children]).toEqual(before);
     for (const [i, node] of before.entries()) expect(row().children[i]).toBe(node);
     // A search: the tag goes.
@@ -782,7 +782,7 @@ describe("the tags above the candidates", () => {
     await waitFor(() => expect(button(m.undo)).toBeEnabled());
     await userEvent.click(button(m.undo));
     await waitFor(() => noneOn());
-    expect(screen.getByText(t.likeShot("01"))).toBeVisible();
+    expect(screen.getByText(t.likeShot)).toBeVisible();
   });
   it("adds the tags once they are made, and changes none after", async () => {
     fake.tagging = true;
@@ -919,7 +919,7 @@ describe("the tags above the candidates", () => {
     expect(await offered()).toHaveLength(6);
     expect(screen.queryByRole("group", { name: t.tags })).toBeNull();
     // Nor is its place kept: what is shown is said right under the title.
-    const said = screen.getByText(t.likeShot("01"));
+    const said = screen.getByText(t.likeShot);
     await waitFor(() => expect(said.previousElementSibling?.tagName).toBe("H3"));
   });
 });
