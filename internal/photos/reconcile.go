@@ -39,13 +39,16 @@ var knownDerivations = []string{thumbnailDerivation}
 // sheet that went missing is scanned again.
 var sheetDerivations = []string{facesDerivation, petsDerivation}
 
-// Reconcile cleans up staging and derived data after a crash. It only
-// reports discrepancies for originals: a missing reference cannot tell a
-// crash leftover from a committed import newer than a database backup.
+// Reconcile cleans up staging and derived data after a crash and finishes the
+// deletions it interrupted. It only reports discrepancies for other
+// originals: a missing reference cannot tell a crash leftover from a
+// committed import newer than a database backup.
 func (s *Service) Reconcile(ctx context.Context) (ReconcileReport, error) {
 	s.commitMu.Lock()
 	defer s.commitMu.Unlock()
 	var report ReconcileReport
+	// ExpireTrash, which runs next and tries again, reports what fails.
+	_ = s.finishRemovals(ctx)
 
 	stagingEntries, err := fs.ReadDir(s.root.FS(), stagingDir)
 	if err != nil {

@@ -767,16 +767,19 @@ func (s *Service) EmptyTrash(ctx context.Context, p Principal, libraryID string,
 	return s.purge(ctx, p.UserID, "photo.purged", records)
 }
 
-// ExpireTrash permanently deletes assets whose retention has elapsed. It runs
-// as the photo service itself and needs no user session.
+// ExpireTrash permanently deletes assets whose retention has elapsed, and the
+// files that earlier deletions left behind. It runs as the photo service
+// itself and needs no user session.
 func (s *Service) ExpireTrash(ctx context.Context) (int, error) {
 	s.commitMu.Lock()
 	defer s.commitMu.Unlock()
+	leftErr := s.finishRemovals(ctx)
 	records, err := s.queryAssets(ctx, s.db, "WHERE a.purge_after <= ? ORDER BY a.purge_after", formatTime(s.now()))
 	if err != nil {
-		return 0, err
+		return 0, errors.Join(leftErr, err)
 	}
-	return s.purge(ctx, "system", "photo.purged.retention", records)
+	purged, err := s.purge(ctx, "system", "photo.purged.retention", records)
+	return purged, errors.Join(leftErr, err)
 }
 
 // purge deletes trashed assets and every content object they were the last
@@ -785,7 +788,7 @@ func (s *Service) ExpireTrash(ctx context.Context) (int, error) {
 // unlinked.
 func (s *Service) purge(ctx context.Context, actorID, action string, records []assetRecord) (int, error) {
 	var purged int
-	var unused unusedObjects
+	var unused []string
 	err := s.withTx(ctx, func(tx *sql.Tx) error {
 		var objects []string
 		for _, record := range records {
@@ -808,7 +811,7 @@ func (s *Service) purge(ctx context.Context, actorID, action string, records []a
 			}
 		}
 		var err error
-		unused, err = forgetUnusedObjects(ctx, tx, objects)
+		unused, err = s.forgetUnusedObjects(ctx, tx, objects)
 		return err
 	})
 	if err != nil {
@@ -817,20 +820,13 @@ func (s *Service) purge(ctx context.Context, actorID, action string, records []a
 	return purged, s.removeObjectFiles(unused)
 }
 
-// unusedObjects are content objects whose catalog rows a transaction deleted
-// because no asset used them any more, with their derived files.
-type unusedObjects struct {
-	ids     []string
-	derived map[string][]string
-}
-
 // forgetUnusedObjects deletes, among objectIDs, the catalog rows of the
-// objects no asset uses any more. Their files go with removeObjectFiles once
-// the transaction commits. The caller holds commitMu, so no import can
-// decide to reuse an object between its last reference disappearing and its
-// file being unlinked.
-func forgetUnusedObjects(ctx context.Context, tx *sql.Tx, objectIDs []string) (unusedObjects, error) {
-	unused := unusedObjects{derived: make(map[string][]string)}
+// objects no asset uses any more, and writes down that their files are to go,
+// which removeObjectFiles does once the transaction commits. The caller holds
+// commitMu, so no import can decide to reuse an object between its last
+// reference disappearing and its file being unlinked.
+func (s *Service) forgetUnusedObjects(ctx context.Context, tx *sql.Tx, objectIDs []string) ([]string, error) {
+	var unused []string
 	checked := make(map[string]bool, len(objectIDs))
 	for _, objectID := range objectIDs {
 		if objectID == "" || checked[objectID] {
@@ -839,48 +835,18 @@ func forgetUnusedObjects(ctx context.Context, tx *sql.Tx, objectIDs []string) (u
 		checked[objectID] = true
 		var referenced bool
 		if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM assets WHERE object_id = ? OR motion_object_id = ?)", objectID, objectID).Scan(&referenced); err != nil {
-			return unusedObjects{}, err
+			return nil, err
 		}
 		if referenced {
 			continue
 		}
-		derivations, err := derivationsOf(ctx, tx, objectID)
-		if err != nil {
-			return unusedObjects{}, err
-		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM objects WHERE id = ?", objectID); err != nil {
-			return unusedObjects{}, err
-		}
-		unused.ids = append(unused.ids, objectID)
-		unused.derived[objectID] = derivations
-	}
-	return unused, nil
-}
-
-// removeObjectFiles removes the files of objects forgetUnusedObjects took out
-// of the catalog. Reconcile reports any leftover original on the next open.
-func (s *Service) removeObjectFiles(unused unusedObjects) error {
-	s.detected.forget(unused.ids)
-	var removeErr error
-	for _, id := range unused.ids {
-		removeErr = errors.Join(removeErr, s.removeObject(id), s.removeDerived(id, unused.derived[id]))
-	}
-	return removeErr
-}
-
-func derivationsOf(ctx context.Context, q queryer, objectID string) ([]string, error) {
-	rows, err := q.QueryContext(ctx, "SELECT derivation FROM derived_files WHERE object_id = ?", objectID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var derivations []string
-	for rows.Next() {
-		var derivation string
-		if err := rows.Scan(&derivation); err != nil {
 			return nil, err
 		}
-		derivations = append(derivations, derivation)
+		unused = append(unused, objectID)
 	}
-	return derivations, rows.Err()
+	if len(unused) == 0 {
+		return nil, nil
+	}
+	return unused, s.noteRemoval(unused)
 }

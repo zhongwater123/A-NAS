@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -473,9 +474,9 @@ func (s *Service) writeDerived(target string, content []byte) error {
 }
 
 // removeDerived deletes every derived file of an object whose rows are gone.
-func (s *Service) removeDerived(objectID string, derivations []string) error {
+func (s *Service) removeDerived(objectID string) error {
 	var removeErr error
-	for _, derivation := range derivations {
+	for _, derivation := range slices.Concat(knownDerivations, sheetDerivations) {
 		err := s.root.Remove(derivedPath(derivation, objectID))
 		if !errors.Is(err, fs.ErrNotExist) {
 			removeErr = errors.Join(removeErr, err)
