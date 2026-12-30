@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Timeline } from "../api/client";
 import { SLOWEST } from "../lib/shots";
+import { dimmed } from "../lib/transitions";
 import { VenusFake } from "../mocks/fake";
 import { FilmPlayer, type PlayheadState, type PlayheadStore, type Trouble } from "./player";
 
@@ -296,6 +297,92 @@ describe("troubles", () => {
     expect(front.getAttribute("src")).not.toBe(url);
     expect(front.getAttribute("src")).toMatch(/\/asset-0\/proxy\?retry=\d+$/);
     expect(player.getView().awaiting).toBe(false);
+    close();
+  });
+});
+
+describe("the fade at the film's end", () => {
+  // The filter of a picture faded to lit, as an element's style gives it back.
+  function shade(lit: number) {
+    const { style } = document.createElement("video");
+    style.filter = dimmed(lit);
+    return style.filter;
+  }
+
+  // Two shots of three seconds, the last coming in by a transition or cut to.
+  function ending(change: Partial<Timeline["shots"][number]> = {}) {
+    const long = { start: 0, end: 3, from: 2, to: 5, speed: 1, sourceDuration: 9 };
+    const pool = previewPool([1, 1], [long, { ...long, start: 3, end: 6, ...change }]);
+    // The film is as long as its shots.
+    pool.player.setFilm({ workId, shots: pool.shots, duration: 6, songFrom: 0 });
+    pool.videos.forEach((video) => load(video));
+    const front = () => pool.videos[pool.player.getView().front];
+    return { ...pool, front };
+  }
+  const dissolve = { transition: { kind: "dissolve", duration: 0.4 } } as const;
+
+  it.each([
+    ["cut to", {}],
+    ["with a transition", dissolve],
+  ])("fades the last shot, %s, to black in its last second, and nothing before", (_, change) => {
+    const { player, audio, front, videos, close } = ending(change);
+    player.play();
+    for (const t of [1, 2.5, 2.9, 3.1, 3.5, 4.9]) {
+      songAt(audio, t);
+      for (const video of videos) expect(video.style.filter ?? "").toBe("");
+    }
+    songAt(audio, 5.5);
+    expect(front().style.filter).toBe(shade(0.5));
+    songAt(audio, 6);
+    expect(player.getView().playing).toBe(false);
+    expect(front().style.filter).toBe(shade(0));
+    close();
+  });
+
+  it("stays as it is while paused, follows the playhead dragged, and is gone when played again", () => {
+    const { player, audio, front, store, close } = ending(dissolve);
+    player.play();
+    songAt(audio, 5.5);
+    player.pause();
+    expect(front().style.filter).toBe(shade(0.5));
+    store.set({ dragging: true });
+    store.set({ playhead: 5.75 });
+    expect(front().style.filter).toBe(shade(0.25));
+    store.set({ playhead: 4 });
+    expect(front().style.filter).toBe("");
+    store.set({ playhead: 6 });
+    store.set({ dragging: false });
+    expect(front().style.filter).toBe(shade(0));
+    player.play();
+    expect(store.get().playhead).toBe(0);
+    expect(front().style.filter).toBe("");
+    songAt(audio, 1);
+    expect(front().style.filter).toBe("");
+    close();
+  });
+
+  it("keeps the last frame dark through a seek back within its video, and lights it once that is done", () => {
+    const { player, audio, front, store, close } = ending();
+    player.play();
+    songAt(audio, 6);
+    const last = front();
+    const seeking = vi.spyOn(last, "seeking", "get").mockReturnValue(true);
+    store.set({ playhead: 3.5 });
+    expect(front()).toBe(last);
+    expect(last.style.filter).toBe(shade(0));
+    seeking.mockReturnValue(false);
+    last.dispatchEvent(new Event("seeked"));
+    expect(last.style.filter).toBe("");
+    close();
+  });
+
+  it("fades both pictures when the last shot is so short that its transition still runs", () => {
+    const { player, audio, videos, close } = ending({ ...dissolve, start: 3, end: 3.42, from: 2, to: 2.42 });
+    player.play();
+    songAt(audio, 2.82);
+    songAt(audio, 3.15);
+    const dim = shade((3.42 - 3.15) / 0.31);
+    expect(videos.filter((video) => video.style.filter === dim)).toHaveLength(2);
     close();
   });
 });

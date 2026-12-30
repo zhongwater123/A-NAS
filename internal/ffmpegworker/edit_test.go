@@ -954,6 +954,46 @@ func TestRealFFmpegTransitions(t *testing.T) {
 	}
 }
 
+// TestRealFFmpegEndingFade renders a film's last shot with FFmpeg when it is
+// installed, cut to and with each kind of transition: its last FadeFrames go
+// evenly to black either way, and the frame before them is untouched.
+func TestRealFFmpegEndingFade(t *testing.T) {
+	tools, ok := LocalTools()
+	if !ok {
+		codectest.Missing(t, "FFmpeg is not installed")
+	}
+	dark := realSample(t, tools, "dark.mp4", "-f lavfi -i color=c=0x505050:size=1280x720:rate=30:duration=2 -c:v libx264 -pix_fmt yuv420p")
+	light := realSample(t, tools, "light.mp4", "-f lavfi -i color=c=0xa0a0a0:size=1280x720:rate=30:duration=4 -c:v libx264 -pix_fmt yuv420p")
+	local := Local{Tools: cappedTools(t, tools)}
+	for _, kind := range []string{"", TransitionDissolve, TransitionWipe, TransitionFlash} {
+		request := SegmentRequest{Start: 0.5, Frames: 75, FadeFrames: 30, Offset: 60}
+		var before *os.File
+		if kind != "" {
+			before, request.Transition = dark, &Transition{Kind: kind, Start: 1, Frames: 14}
+		}
+		body, err := local.Segment(context.Background(), light, before, request)
+		if err != nil {
+			t.Fatalf("%q: %v", kind, err)
+		}
+		path := filepath.Join(t.TempDir(), "last.ts")
+		data, err := io.ReadAll(body)
+		_ = body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		grays, err := exec.Command(tools.FFmpeg, "-v", "error", "-i", path, "-vf", "scale=1:1:flags=area,format=gray", "-f", "rawvideo", "-").Output()
+		if err != nil || len(grays) != request.Frames {
+			t.Fatalf("%q: %d frames, %v", kind, len(grays), err)
+		}
+		if grays[44] < 150 || grays[60] < 60 || grays[60] > 90 || grays[74] > 8 {
+			t.Errorf("%q: the fade goes from %d over %d to %d", kind, grays[44], grays[60], grays[74])
+		}
+	}
+}
+
 // TestRealFFmpegPortraitFilm renders a portrait film with FFmpeg when it is
 // installed: a wide picture cropped about its centre, fitted on black and
 // on its blurred self, and a shot slowed far past 2.5 times.
