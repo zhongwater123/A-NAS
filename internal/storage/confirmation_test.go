@@ -101,3 +101,25 @@ func TestAConfirmedPlanDoesNotRunOnceItExpires(t *testing.T) {
 	}
 	assertPlanState(t, service, executor, plan.ID, storage.PlanStateExpired)
 }
+
+// The plan that made the data volume is the record of it. An old page can
+// still confirm that plan after its ten minutes, and it must stay finished:
+// without the record, no file could be opened any more.
+func TestAFinishedPlanDoesNotExpire(t *testing.T) {
+	service, plan, clock, _ := planned(t)
+	if _, err := service.ConfirmPlan(t.Context(), storageAdministrator, plan.ID, plan.ConfirmationPhrase); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.ExecutePlan(t.Context(), storageAdministrator, plan.ID); err != nil {
+		t.Fatal(err)
+	}
+	volume := service.DataVolumeFilesystemUUID()
+	clock.Set(plan.ExpiresAt)
+	again, err := service.ConfirmPlan(t.Context(), storageAdministrator, plan.ID, plan.ConfirmationPhrase)
+	if !errors.Is(err, storage.ErrPlanState) || again.State != storage.PlanStateSucceeded {
+		t.Errorf("ConfirmPlan() of a finished plan = %q, %v; want it to stay finished", again.State, err)
+	}
+	if got := service.DataVolumeFilesystemUUID(); volume == "" || got != volume {
+		t.Errorf("the data volume = %q, want %q", got, volume)
+	}
+}
