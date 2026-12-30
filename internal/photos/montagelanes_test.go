@@ -426,6 +426,83 @@ func TestMemoryShortForAMomentStopsEveryLaneUntilTheNextLook(t *testing.T) {
 	}
 }
 
+// shortGate has too little memory to start work, though not to go on, until
+// the models are released.
+type shortGate struct {
+	mu    sync.Mutex
+	short bool
+}
+
+func (g *shortGate) set(short bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.short = short
+}
+
+func (g *shortGate) Open(context.Context, uint64) (bool, string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.short {
+		return false, "memory_low"
+	}
+	return true, ""
+}
+
+func (g *shortGate) Continue(context.Context, uint64) (bool, string) { return true, "" }
+
+// freeingWorker gives its memory back when it is released.
+type freeingWorker struct {
+	*describingEmbedder
+	gate     *shortGate
+	released chan struct{}
+}
+
+func (e *freeingWorker) Release(context.Context, bool) error {
+	e.gate.set(false)
+	e.released <- struct{}{}
+	return nil
+}
+
+// Memory that runs short between two chunks, and is there again once the
+// round has released the models, also leaves the work to the next look.
+func TestMemoryShortBetweenChunksWaitsForTheNextLook(t *testing.T) {
+	f, video := lanesFixture(t, 2, 5)
+	gate := &shortGate{}
+	embedder := &freeingWorker{describingEmbedder: newDescribingEmbedder(), gate: gate, released: make(chan struct{}, 64)}
+	f.learn(t, embedder)
+	f.service.MarkReaderLoaded()
+	f.service.ForgetWake()
+	video.step = make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		f.service.RunAI(ctx, embedder, gate, time.Hour, nil)
+	}()
+	defer func() { cancel(); <-stopped }()
+	for range 2 {
+		select {
+		case <-video.held:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the lanes never had their frames under way")
+		}
+	}
+	gate.set(true)
+	for range 2 {
+		video.step <- struct{}{}
+	}
+	select {
+	case <-embedder.released:
+	case <-time.After(10 * time.Second):
+		t.Fatal("short memory released nothing")
+	}
+	select {
+	case <-video.held:
+		t.Fatal("work went on right after the models were released")
+	case <-time.After(500 * time.Millisecond):
+	}
+}
+
 // A lane that pressure held back works again once it passes, while the
 // other lane never stopped.
 func TestALaneComesBackAfterPressure(t *testing.T) {

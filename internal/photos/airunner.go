@@ -166,16 +166,14 @@ func (r *aiRunner) run(ctx context.Context, embedder Embedder, gate Gate, idle t
 		}
 	}()
 	for {
-		processed, ended, err := r.montagePictures(ctx, embedder, gate)
-		switch {
-		case ended:
-			// Hung up, or the Worker is away: looking again at once would
-			// only load the models anew.
-			processed = false
-		case err == nil:
-			var worked bool
-			worked, err = r.round(ctx, embedder, gate)
-			processed = processed || worked
+		// Only the round's own work has the runner look again at once. The
+		// lanes stop with nothing left to do, or where a round would end: at
+		// a gate that shut, a hang-up or a Worker that is away. Going on then
+		// would only load the models anew.
+		var processed bool
+		ended, err := r.montagePictures(ctx, embedder, gate)
+		if !ended && err == nil {
+			processed, err = r.round(ctx, embedder, gate)
 		}
 		if err != nil && ctx.Err() == nil && logError != nil {
 			logError(err)

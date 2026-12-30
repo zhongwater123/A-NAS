@@ -233,20 +233,20 @@ func (p *montagePhase) wait(ctx context.Context, pieces int) bool {
 // that the descriptions and the photos' own work still come after every
 // picture, and it does what the lanes leave: it asks the Worker for its
 // model first, reports why work waits and unloads the models. It reports
-// whether the lanes did any work, and whether what ends a round ended them:
-// no round follows then, and the runner waits before it looks again.
-func (r *aiRunner) montagePictures(ctx context.Context, embedder Embedder, gate Gate) (worked, ended bool, err error) {
+// whether what ends a round ended the lanes: no round follows then, and the
+// runner waits before it looks again.
+func (r *aiRunner) montagePictures(ctx context.Context, embedder Embedder, gate Gate) (ended bool, err error) {
 	if r.lanes < 2 {
-		return false, false, nil
+		return false, nil
 	}
 	due, err := r.lib.montagePicturesDue(ctx)
 	if err != nil || !due {
-		return false, false, err
+		return false, err
 	}
 	// The detection rendered ahead waits for the phase to end, so its job
 	// goes back to the queue, as in a round of montage work.
 	if err := r.lib.returnDetection(context.WithoutCancel(ctx), r.ahead.take()); err != nil {
-		return false, false, err
+		return false, err
 	}
 	montage, _ := forMember(gate)
 	phase := &montagePhase{gate: montage, lanes: r.lanes, changed: make(chan struct{})}
@@ -259,7 +259,7 @@ func (r *aiRunner) montagePictures(ctx context.Context, embedder Embedder, gate 
 		detector, _ := embedder.(Detector)
 		r.hungUp(ctx, detector, phase.reason)
 	}
-	return phase.pieces > 0, phase.ended, phase.err
+	return phase.ended, phase.err
 }
 
 // montageLane does one piece of work after another, each after asking the
