@@ -363,6 +363,28 @@ describe("v1.12 start", () => {
     expect(fake.project(project.id).files).toHaveLength(1);
     expect(localImport.getSnapshot().entries[0].state).toBe("read");
   });
+  it("chooses nothing with the press that opens a card's menu, wherever it is let go", async () => {
+    const { project } = fake.create("create-1", [
+      { name: "a.mp4", size: 1, modifiedAt: new Date().toISOString(), read: true, duration: 8 },
+    ]);
+    render(<VideoCutPanel poll={40} />);
+    const item = (name: string) => screen.findByRole("menuitem", { name });
+    const user = userEvent.setup(); // One pointer, held from one call to the next.
+    // Twice: a choice made in the menu does not carry over to its next opening.
+    for (const name of ["删除", "重命名"]) {
+      await user.pointer({ keys: "[MouseLeft>]", target: await button(/的更多操作/) });
+      await user.pointer([{ target: await item("删除") }, { keys: "[/MouseLeft]", target: await item("删除") }]);
+      expect(screen.queryByRole("alertdialog")).toBeNull();
+      await user.click(await item(name));
+      if (name === "删除") {
+        await screen.findByRole("alertdialog", { name: "删除作品？" });
+        await click("取消");
+      }
+    }
+    const input = await screen.findByRole<HTMLInputElement>("textbox", { name: "重命名" });
+    await waitFor(() => expect(input).toHaveFocus());
+    expect(input.value.slice(input.selectionStart ?? 0, input.selectionEnd ?? 0)).toBe(project.name);
+  });
   it("validates names in place and cancels on Esc without opening a work", async () => {
     const { project } = fake.create("create-1", [
       { name: "a.mp4", size: 1, modifiedAt: new Date().toISOString(), read: true, duration: 8 },

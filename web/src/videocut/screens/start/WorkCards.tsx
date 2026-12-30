@@ -1,6 +1,6 @@
 import { Ellipsis, Pencil, Play, Trash2 } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 
 import type { ProjectSummary } from "../../api/client";
 import { fileThumbnailURL, frameURL, useEntryOf, useLocalFiles, useNav, useObjectURL, useWork } from "../../app/shell";
@@ -126,6 +126,7 @@ function Card({ work, now, onDelete }: { work: ProjectSummary; now: Date; onDele
   const rename = useRename(work.id);
   const input = useRef<HTMLInputElement>(null);
   const more = useRef<HTMLButtonElement>(null);
+  const pressedInMenu = useRef(false);
   const [name, setName] = useState<string>();
   const [warning, setWarning] = useState("");
   const state = stateLine(work);
@@ -134,9 +135,6 @@ function Card({ work, now, onDelete }: { work: ProjectSummary; now: Date; onDele
     setName(undefined);
     setWarning("");
   };
-  useEffect(() => {
-    if (editing) input.current?.select();
-  }, [editing]);
   async function save() {
     if (rename.isPending) return;
     const next = name?.trim();
@@ -201,7 +199,11 @@ function Card({ work, now, onDelete }: { work: ProjectSummary; now: Date; onDele
         </div>
       )}
       {editing && statusLine}
-      <DropdownMenu.Root>
+      <DropdownMenu.Root
+        onOpenChange={() => {
+          pressedInMenu.current = false;
+        }}
+      >
         <DropdownMenu.Trigger ref={more} className={styles.more} aria-label={m.moreActions(work.name)}>
           <Ellipsis size={24} aria-hidden="true" />
         </DropdownMenu.Trigger>
@@ -211,8 +213,21 @@ function Card({ work, now, onDelete }: { work: ProjectSummary; now: Date; onDele
             align="end"
             side="top"
             sideOffset={2}
+            // The menu opens as the button is pressed, and Radix chooses the
+            // item a press is let go on, wherever it began. The press that
+            // opened the menu chooses nothing: 删除 is right above the button.
+            onPointerDownCapture={() => {
+              pressedInMenu.current = true;
+            }}
+            onPointerUpCapture={(e) => {
+              if (!pressedInMenu.current) e.preventDefault();
+            }}
+            // The open menu keeps the focus to itself, so the name takes it here.
             onCloseAutoFocus={(e) => {
-              if (input.current) e.preventDefault();
+              if (!input.current) return;
+              e.preventDefault();
+              input.current.focus();
+              input.current.select();
             }}
           >
             <DropdownMenu.Item onSelect={() => setName(work.name)}>
