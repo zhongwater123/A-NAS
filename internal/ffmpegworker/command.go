@@ -28,7 +28,7 @@ func (t Tools) command(request Request) (string, []string) {
 		// One picture needs no more: with a thread for each core, a 4K HEVC
 		// frame took no less time and 550 MB instead of 200, and all
 		// workers share one memory limit.
-		args := append(append([]string{"-nostdin"}, quiet...), "-threads", editThreads)
+		args := append(append([]string{"-nostdin"}, quiet...), "-threads", strconv.Itoa(editThreads))
 		if request.At > 0 {
 			args = append(args, "-ss", seconds(request.At))
 		}

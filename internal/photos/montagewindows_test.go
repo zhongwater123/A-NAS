@@ -238,6 +238,8 @@ type montageFixture struct {
 	// release is the product release the store opens as; a restart with
 	// another one is an update.
 	release string
+	// lanes is how many videos RunAI analyses at once.
+	lanes int
 }
 
 func newMontageFixture(t *testing.T) montageFixture {
@@ -254,7 +256,7 @@ func newMontageFixture(t *testing.T) montageFixture {
 func (f *montageFixture) open(t *testing.T) {
 	t.Helper()
 	options := photos.Options{Now: f.clock.Now, Media: f.media, Compute: f.computeWorker(), DisableCapacityReserve: true, Vectors: f.vectors,
-		Release: f.release}
+		Release: f.release, MontageLanes: f.lanes}
 	if f.search {
 		options.AI = f.embedder
 	}

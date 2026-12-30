@@ -26,6 +26,11 @@ type aiRunner struct {
 	// ahead is the detection rendered while the Worker detected the one
 	// before.
 	ahead detectionAhead
+	// lanes is how many videos of the montage center are analysed at once
+	// (montagelanes.go), and encoding gives their frames turns at the
+	// Worker.
+	lanes    int
+	encoding turns
 
 	mu sync.Mutex
 	// model, detector, faces, animals and reader are the Worker's models
@@ -33,6 +38,8 @@ type aiRunner struct {
 	// round asks. windows is the identity of the window vectors that model
 	// makes.
 	model, detector, faces, animals, reader, windows string
+	// info is what the Worker said when model was recorded.
+	info EmbedderInfo
 	// generation counts the times they were forgotten, so that a requeue
 	// running meanwhile does not record them again.
 	generation int
@@ -49,8 +56,8 @@ type aiRunner struct {
 	settled catalogState
 }
 
-func newAIRunner(lib *Service) *aiRunner {
-	return &aiRunner{lib: lib, wake: make(chan struct{}, 1), need: lib.storedMemoryNeed()}
+func newAIRunner(lib *Service, lanes int) *aiRunner {
+	return &aiRunner{lib: lib, wake: make(chan struct{}, 1), need: lib.storedMemoryNeed(), lanes: lanes, encoding: newTurns()}
 }
 
 // workerFile keeps what the AI Worker last said about itself, across starts
@@ -159,7 +166,15 @@ func (r *aiRunner) run(ctx context.Context, embedder Embedder, gate Gate, idle t
 		}
 	}()
 	for {
-		processed, err := r.round(ctx, embedder, gate)
+		// Only the round's own work has the runner look again at once. The
+		// lanes stop with nothing left to do, or where a round would end: at
+		// a gate that shut, a hang-up or a Worker that is away. Going on then
+		// would only load the models anew.
+		var processed bool
+		ended, err := r.montagePictures(ctx, embedder, gate)
+		if !ended && err == nil {
+			processed, err = r.round(ctx, embedder, gate)
+		}
 		if err != nil && ctx.Err() == nil && logError != nil {
 			logError(err)
 		}
@@ -210,7 +225,8 @@ func (r *aiRunner) round(ctx context.Context, embedder Embedder, gate Gate) (pro
 	// need no model of the AI Worker, so they come before its gate. Work the
 	// gate hung up ends the round, as a hung-up chunk of windows does below.
 	montage, forMembers := forMember(gate)
-	if worked, ended, err := r.montageCards(ctx, montage, detector); worked || ended || err != nil {
+	hungUp := func(reason string) { r.hungUp(ctx, detector, reason) }
+	if worked, ended, err := r.montageCards(ctx, montage, hungUp); worked || ended || err != nil {
 		return worked, err
 	}
 	// While the library is in use, the montage center's windows and
@@ -303,7 +319,7 @@ func (r *aiRunner) round(ctx context.Context, embedder Embedder, gate Gate) (pro
 	}
 	// The montage center's analysis comes first: a member waits for it. A
 	// chunk the gate hung up ends the round as a paused detection does.
-	if worked, ended, err := r.montageWindows(ctx, embedder, montage, info); worked || ended || err != nil {
+	if worked, ended, err := r.montageWindows(ctx, embedder, montage, info, hungUp); worked || ended || err != nil {
 		return worked, err
 	}
 	// Then the descriptions, in the reading phase: one card a round.
@@ -633,6 +649,13 @@ func (r *aiRunner) releaseModels(ctx context.Context, detector Detector, reason 
 	}
 }
 
+// hungUp reports that the gate hung work up for reason, and frees the
+// Worker's models as the reason asks.
+func (r *aiRunner) hungUp(ctx context.Context, detector Detector, reason string) {
+	r.progress.set(AIPaused, reason, "")
+	r.releaseModels(ctx, detector, reason)
+}
+
 // takeLoaded is which background models the Worker may hold, recorded as
 // released from now on.
 func (r *aiRunner) takeLoaded() (detecting, reading bool) {
@@ -806,6 +829,7 @@ ON CONFLICT(object_id, derivation) DO NOTHING`, now, now, petsDerivation, info.A
 	defer r.mu.Unlock()
 	if r.generation == generation {
 		r.model, r.detector, r.faces, r.animals, r.reader = info.Model, info.Detector, info.Faces, info.Animals, info.OCR
+		r.info = info
 		r.windows = windowsIdentity(info.Model, info.Dimensions)
 	}
 	return nil
