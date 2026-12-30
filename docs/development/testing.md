@@ -315,6 +315,8 @@ docker run --rm --privileged -e CGO_ENABLED=1 \
 
 [主脚本](../../scripts/system-test.sh)在同一个 Bash 进程中按顺序加载各场景。后面的场景会复用前面建立的账号和文件，所有检查共用失败计数。新增场景时直接用 `.` 加载脚本，避免放进条件判断导致 `set -e` 在场景内失效。
 
+[场景调度测试](../../scripts/test_system_test_scenarios.py)用临时场景运行主脚本的调度段，检查共享状态、失败计数和意外退出。新增的 `scripts/lib/system-test-*.sh` 默认是场景，直接或经已有场景加载一次。只定义函数的辅助脚本在测试的 `HELPERS` 中列明用途。
+
 安装和重启后需要等待产品服务就绪时，使用 [wait_for_api](../../scripts/lib/system-test-health.sh)。探测耗尽时必须返回失败，避免最后一次 `sleep` 的成功状态掩盖故障。连续失败时脚本会报告所在阶段并退出，见[健康等待回归测试](../../scripts/test_system_test_health.py)。
 
 root 集成测试与相册冒烟都由测试进程直接启动服务，覆盖不到正式 systemd unit 的沙箱。[ADR 0008 升级后 Web 文件无法使用](../investigations/2026-10-08-host-agent-loses-setuid-under-systemd.md)正是这类缺口。系统测试在以 systemd 为 PID 1 的 Debian 13 容器中，从签名软件源用 apt 安装 A-NAS 的软件包（[ADR 0034](../adr/0034-release-as-signed-debian-packages-and-update-devices-with-sysupdate.md)），再按用户检查：

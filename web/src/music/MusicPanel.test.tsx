@@ -56,6 +56,17 @@ it("loads the library, starts a scan and plays a song on double click, also whil
   expect(panel).not.toBeInTheDocument();
 });
 
+it("keeps the media mocks until test cleanup releases the player", async () => {
+  await openMusic();
+  // An early restore leaves jsdom to report unimplemented methods without failing the test.
+  const pause = vi.mocked(HTMLMediaElement.prototype.pause).mockClear();
+  const load = vi.mocked(HTMLMediaElement.prototype.load).mockClear();
+  onTestFinished(() => {
+    expect(pause).toHaveBeenCalled();
+    expect(load).toHaveBeenCalled();
+  });
+});
+
 it.each([
   { status: musicStatus(0, { scan: { state: "scanning", done: 0, total: 0 } }), says: "正在整理你的音乐" },
   {
