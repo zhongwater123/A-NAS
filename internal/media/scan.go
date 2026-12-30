@@ -1,11 +1,13 @@
 package media
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -346,6 +348,12 @@ func (s *Service) scanLocked(ctx context.Context, actor accounts.User, library l
 			}
 		}
 	}
+	// Moving one of the library's folders into another finds its videos below
+	// both. Each stays with the nearer one, where it was before the move.
+	slices.SortFunc(videos, func(a, b scannedVideo) int {
+		return cmp.Or(strings.Compare(a.entry.ID, b.entry.ID), cmp.Compare(len(a.folder), len(b.folder)))
+	})
+	videos = slices.CompactFunc(videos, func(a, b scannedVideo) bool { return a.entry.ID == b.entry.ID })
 	return s.commitScan(ctx, library, videos, shows, firstScan)
 }
 

@@ -288,6 +288,33 @@ func TestScanForgetsTitlesOnlyOfAFolderThatIsGone(t *testing.T) {
 	}
 }
 
+// A library cannot be made of folders one inside the other, but one can be
+// moved into another later. Its videos are then found twice and count once, as
+// what they were before the move.
+func TestScanCountsAVideoOnceWhenItsFolderMovesIntoAnother(t *testing.T) {
+	env := newTestEnv(t, nil)
+	env.write(t, env.shared, "剧集/漫长的季节/S01E01.mkv", "video")
+	env.write(t, env.shared, "动画/S01E01.mkv", "video")
+	library := env.library(t, env.admin, env.shared, LibraryShows, "剧集", "动画")
+	before := env.titles(env.bob)
+	noErr(t, os.Rename(env.path(env.shared, "动画"), env.path(env.shared, "剧集/动画")))
+	env.scan(t, library)
+	if titles := env.titles(env.bob); !reflect.DeepEqual(titles, before) {
+		t.Errorf("after the move: %+v\nwant %+v", titles, before)
+	}
+
+	env.write(t, env.shared, "剧集/动画/S01E02.mkv", "video")
+	env.scan(t, library)
+	described, titles := must(env.media.GetLibrary(env.ctx, env.bob, library.ID)), env.titles(env.bob)
+	if described.Scan.Error != "" || described.Counts.Shows != 2 || described.Counts.Episodes != 3 ||
+		titles["动画"].ID != before["动画"].ID {
+		t.Errorf("with a new episode: %+v, titles %+v; want it in the show there was: %+v", described, titles, before)
+	}
+	if n := count(env.media, "SELECT COUNT(*) FROM videos WHERE folder = '' AND root_entry = '"+library.Folders[1].EntryID+"'"); n != 2 {
+		t.Errorf("%d episodes belong to the moved folder, want 2", n)
+	}
+}
+
 // The cache keeps the frames, subtitles and artwork of the titles there are,
 // and a file being written; the rest goes, such as what work under way wrote
 // after its video was deleted. A read of the catalog that fails part way, as
