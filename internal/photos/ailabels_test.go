@@ -117,11 +117,12 @@ func TestCorrectionsTakeOnePhotoOutOfACluster(t *testing.T) {
 }
 
 // Label counts cover a search's scope: the caller's and the shared library,
-// without photos taken out of a cluster.
+// without photos in the trash or taken out of a cluster.
 func TestLabelCountsCoverTheSearchScope(t *testing.T) {
 	ctx := context.Background()
 	service, embedder, _, imported := labelService(t, "colour-1", map[string][]byte{
-		"clearest.png": solidPNG(250, 5, 5), "red.png": red, "hiding.png": red, "blue.png": blue})
+		"clearest.png": solidPNG(250, 5, 5), "red.png": red, "hiding.png": red, "blue.png": blue,
+		"trashed.png": solidPNG(255, 0, 0)})
 	alicePrivate, shared := libraries(t, service, namedAlice)
 	bobPrivate, _ := libraries(t, service, namedBob)
 	importPhoto(t, service, namedBob, shared.ID, "", "shared.png", red)
@@ -131,6 +132,9 @@ func TestLabelCountsCoverTheSearchScope(t *testing.T) {
 	}
 	index(t, service, embedder)
 	if _, err := service.HideAILabel(ctx, namedAlice, imported["hiding.png"].ID, "red"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Trash(ctx, namedAlice, imported["trashed.png"].ID); err != nil {
 		t.Fatal(err)
 	}
 	counts, ready, err := service.LabelCounts(ctx, namedAlice, "")

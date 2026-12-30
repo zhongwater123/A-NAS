@@ -151,7 +151,8 @@ func TestCuttingCardsThatStoppedOrTimedOutIsTriedAgain(t *testing.T) {
 }
 
 // Cards are cut from the windows of one analysis only: not while the
-// windows are queued again, and not from windows of two identities.
+// windows are queued again, and not from windows of two identities or that
+// the Catalog cannot read, which are tried again.
 func TestCardsAreNotCutFromWindowsBeingRedoneOrOfTwoIdentities(t *testing.T) {
 	f := newCardsFixture(t)
 	db := catalog(t, f.root)
@@ -162,14 +163,22 @@ func TestCardsAreNotCutFromWindowsBeingRedoneOrOfTwoIdentities(t *testing.T) {
 	f.idles(t, context.Background(), f.gate)
 	f.wantJob(t, cardsJob, jobRow{state: "pending"})
 	change(t, db, "DELETE FROM jobs WHERE derivation = 'montage-windows/v1'")
-	// Windows a chunk of another model overwrote in part.
-	change(t, db, "UPDATE video_windows SET identity = 'another' WHERE idx < 5")
-	f.rounds(t, 1)
-	f.wantJob(t, cardsJob, jobRow{state: "pending", class: "io", attempts: 1})
-	if f.compute.cut != 0 {
-		t.Fatalf("asked the Worker for cards %d times from windows of two identities or being redone", f.compute.cut)
+	for i, windows := range []struct{ breaks, mends string }{
+		// Windows a chunk of another model overwrote in part.
+		{"UPDATE video_windows SET identity = 'another' WHERE idx < 5",
+			"UPDATE video_windows SET identity = (SELECT identity FROM video_windows WHERE idx = 34)"},
+		// A fault of the Catalog.
+		{"ALTER TABLE video_windows RENAME TO windows_away", "ALTER TABLE windows_away RENAME TO video_windows"},
+	} {
+		change(t, db, windows.breaks)
+		f.rounds(t, 1)
+		f.wantJob(t, cardsJob, jobRow{state: "pending", class: "io", attempts: i + 1})
+		change(t, db, windows.mends)
+		f.clock.Advance(time.Hour)
 	}
-	change(t, db, "UPDATE video_windows SET identity = (SELECT identity FROM video_windows WHERE idx = 34)")
+	if f.compute.cut != 0 {
+		t.Fatalf("asked the Worker for cards %d times without the windows of one analysis", f.compute.cut)
+	}
 	f.finishes(t)
 }
 
