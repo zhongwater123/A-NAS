@@ -1039,14 +1039,21 @@ describe("VenusFake for the start and prepare pages", () => {
       expect(project.settings).toMatchObject({ aspect: "16:9", aspectMode: "manual" });
     });
 
-    it("takes the four presets and custom with its words, and no other style", () => {
+    it("takes the open preset and custom with its words, and no other style", () => {
       const fake = stepped();
       const { project } = fake.create("k", [file("a.mp4")]);
       expect(catalog.styles.map((style) => style.label)).toEqual(["智能推荐", "人物优先", "风景优先", "时间顺序"]);
+      expect(catalog.styles.filter((style) => style.open).map((style) => style.id)).toEqual(["smart"]);
       expect(project.settings.style).toBe("smart");
       fake.settings(project.id, { style: CUSTOM_STYLE, styleText: "多拍孩子" });
       expect(project.settings).toMatchObject({ style: "custom", styleText: "多拍孩子" });
-      expect(refused(() => fake.settings(project.id, { style: "natural" }))).toMatchObject({ status: 400 });
+      for (const style of ["people", "scenery", "chronological", "natural"]) {
+        expect(refused(() => fake.settings(project.id, { style }))).toMatchObject({
+          status: 400,
+          code: "validation_failed",
+        });
+      }
+      expect(project.settings.style).toBe("custom");
     });
 
     it("takes 自定义's words up to 100 characters, as the server does", () => {

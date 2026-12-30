@@ -218,6 +218,8 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 	owner.do(http.MethodPatch, path+"/settings", `{"length":"full","lengthMode":"auto"}`, nil, http.StatusBadRequest)
 	owner.do(http.MethodPatch, path+"/settings", `{"lengthMode":"auto"}`, nil, http.StatusOK)
 	owner.do(http.MethodPatch, path+"/settings", `{"builtinSong":"other"}`, nil, http.StatusBadRequest)
+	// 未开放: in the catalog, and refused as a style it does not have.
+	owner.do(http.MethodPatch, path+"/settings", `{"style":"people"}`, nil, http.StatusBadRequest)
 	bob.do(http.MethodPatch, path+"/settings", `{"style":"smart"}`, nil, http.StatusNotFound)
 	// A song from the browser (#777), then the project's song to listen to.
 	octets := map[string]string{"Content-Type": "application/octet-stream"}

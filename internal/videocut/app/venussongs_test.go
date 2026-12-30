@@ -130,6 +130,9 @@ func TestTheSettingsChangeAsTheMemberChoosesUntilGenerating(t *testing.T) {
 		"a song not had":  {BuiltinSong: text("other")},
 		"an aspect":       {Aspect: text("4:3")},
 		"a style":         {Style: text("fast")},
+		"people, closed":  {Style: text("people")},
+		"scenery, closed": {Style: text("scenery")},
+		"order, closed":   {Style: text("chronological"), Aspect: text("9:16")},
 		"a mode":          {AspectMode: text("sometimes")},
 		"an aspect, auto": {Aspect: text("9:16"), AspectMode: text("auto")},
 		"a length":        {Length: length("long")},
@@ -141,6 +144,10 @@ func TestTheSettingsChangeAsTheMemberChoosesUntilGenerating(t *testing.T) {
 		if _, err := set(change); !errors.Is(err, domain.ErrInvalid) {
 			t.Errorf("%s: err = %v", name, err)
 		}
+	}
+	// A refused change changes nothing of the project.
+	if kept := e.project(owner, project.ID).Settings; kept.Style != "custom" || kept.Aspect != "16:9" {
+		t.Fatalf("after the refusals: %+v", kept)
 	}
 	if _, err := e.store.SetVenusSettings(t.Context(), owner, app.VenusSampleID, app.VenusSettingsChange{Style: text("smart")}); !errors.Is(err, domain.ErrSampleReadOnly) {
 		t.Fatalf("the sample: %v", err)

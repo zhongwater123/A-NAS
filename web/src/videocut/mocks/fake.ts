@@ -73,10 +73,10 @@ export const catalog: VideoCutCatalog = {
     { id: "9:16", label: "竖屏 9:16" },
   ],
   styles: [
-    { id: "smart", label: "智能推荐" },
-    { id: "people", label: "人物优先" },
-    { id: "scenery", label: "风景优先" },
-    { id: "chronological", label: "时间顺序" },
+    { id: "smart", label: "智能推荐", open: true },
+    { id: "people", label: "人物优先", open: false },
+    { id: "scenery", label: "风景优先", open: false },
+    { id: "chronological", label: "时间顺序", open: false },
   ],
   defaults: { song: "builtin:summer", aspect: "16:9", style: "smart" },
 };
@@ -871,7 +871,7 @@ export class VenusFake {
     if (
       change.style !== undefined &&
       change.style !== CUSTOM_STYLE &&
-      !catalog.styles.some((s) => s.id === change.style)
+      !catalog.styles.some((s) => s.open && s.id === change.style)
     ) {
       throw new FakeError(400, "validation_failed");
     }

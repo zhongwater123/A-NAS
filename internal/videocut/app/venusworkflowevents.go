@@ -195,7 +195,9 @@ func (s *Store) recordGenerationStart(ctx context.Context, tx *db.Tx, row db.Ven
 	// The length asked for and the one recommended; the one cut is at
 	// generate.done.
 	fields := workflowFields{"length": string(settings.Length), "lengthMode": settings.LengthMode,
-		"recommendedLength": string(venusRecommendedLength(files)), "aspect": settings.Aspect, "aspectMode": settings.AspectMode, "style": settings.Style,
+		"recommendedLength": string(venusRecommendedLength(files)), "aspect": settings.Aspect, "aspectMode": settings.AspectMode,
+		// The style planned by, which a style kept from before it was closed is not.
+		"style":              domain.VenusOpenStyle(settings.Style),
 		"customStylePresent": settings.StyleText != "", "songId": workflowSongID(settings.Song), "retry": retry}
 	if settings.FilmDuration != nil {
 		fields["filmSeconds"] = *settings.FilmDuration

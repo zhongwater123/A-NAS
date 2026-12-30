@@ -149,7 +149,8 @@
   color: var(--vn-brand);
 }
 .overviewHead button:disabled,
-.settings button:disabled {
+.settings button:disabled,
+.settings button[aria-disabled="true"] {
   opacity: 0.45;
   cursor: default;
 }
@@ -183,7 +184,7 @@
 }
 .filters button:hover,
 .segmented button:hover,
-.chips button:hover {
+.chips button:not([aria-disabled="true"]):hover {
   color: white;
 }
 .filters button[aria-pressed="true"],
@@ -529,7 +530,8 @@
   gap: 1px;
   height: 46px;
 }
-.lengths small {
+.lengths small,
+.chips small {
   color: #85858c;
   font-size: var(--vn-text-11, 11px);
 }
@@ -552,7 +554,15 @@
   gap: 2px;
 }
 .chips button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
   height: 37px;
+}
+.chips:has(small) button {
+  height: 46px;
 }
 .shape {
   width: 15px;

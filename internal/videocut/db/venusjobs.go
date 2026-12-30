@@ -71,6 +71,13 @@ func (tx *Tx) ReopenVenusJob(ctx context.Context, jobID string, at time.Time) (b
 	return changed > 0, err
 }
 
+// SetVenusJobSettings keeps settings, encoded, as failed jobID's: what it
+// goes on with once it is reopened.
+func (tx *Tx) SetVenusJobSettings(ctx context.Context, jobID, settings string) error {
+	_, err := tx.tx.ExecContext(ctx, "UPDATE jobs SET settings_json = ? WHERE id = ? AND state = 'failed'", settings, jobID)
+	return err
+}
+
 // VenusWait is how long a Venus job waited for one thing: seconds in waits
 // that ended, and since when it waits now (nil when it does not).
 type VenusWait struct {

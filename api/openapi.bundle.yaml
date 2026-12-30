@@ -5496,7 +5496,7 @@ paths:
     patch:
       operationId: updateVideoCutSettings
       summary: The project name, aspect, length, style, or one of the catalog's songs (M4), saved as they change. An id the catalog does not have is validation_failed (400)
-      description: 'Send name alone to rename in any state. The name is trimmed, nonblank and need not be unique. Other changes are only allowed while importing or pending (project_state, 409 otherwise). Choosing an aspect makes aspectMode manual; aspectMode auto has the server set it by the selected files again, so an aspect with aspectMode auto is validation_failed (400). length and lengthMode go the same way: choosing a length makes lengthMode manual, auto has the server set it again, and a length with lengthMode auto is validation_failed (400). style is a preset of the catalog or custom; styleText follows any of them. Once generating was asked for the settings are its snapshot, and changing them is project_state (409).'
+      description: 'Send name alone to rename in any state. The name is trimmed, nonblank and need not be unique. Other changes are only allowed while importing or pending (project_state, 409 otherwise). Choosing an aspect makes aspectMode manual; aspectMode auto has the server set it by the selected files again, so an aspect with aspectMode auto is validation_failed (400). length and lengthMode go the same way: choosing a length makes lengthMode manual, auto has the server set it again, and a length with lengthMode auto is validation_failed (400). style is an open preset of the catalog or custom; one not open is validation_failed (400). styleText follows any of them. Once generating was asked for the settings are its snapshot, and changing them is project_state (409).'
       parameters:
         - $ref: '#/components/parameters/VideoCutProjectID'
         - $ref: '#/components/parameters/CSRFToken'
@@ -20472,6 +20472,22 @@ components:
           minLength: 1
         label:
           type: string
+    VideoCutCatalogStyle:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - label
+        - open
+      properties:
+        id:
+          type: string
+          minLength: 1
+        label:
+          type: string
+        open:
+          type: boolean
+          description: Whether a project can choose it. One not open is shown as 未开放; a project that chose it before keeps it, and is made as the default style from now on.
     VideoCutCatalog:
       type: object
       additionalProperties: false
@@ -20498,7 +20514,7 @@ components:
           minItems: 1
           description: 'The presets (M4-4): 智能推荐, 人物优先, 风景优先, 时间顺序. 自定义 is not one of them: its id is custom.'
           items:
-            $ref: '#/components/schemas/VideoCutCatalogItem'
+            $ref: '#/components/schemas/VideoCutCatalogStyle'
         defaults:
           type: object
           additionalProperties: false
@@ -20901,7 +20917,7 @@ components:
           description: 'New projects start at manual 16:9. For auto the server sets aspect by the selected files, landscape or portrait by which are more, landscape when as many. manual once the member chose an aspect: it is not changed for them again.'
         style:
           type: string
-          description: 'A style''s id from the catalog, or custom: styleText then says what the member wants.'
+          description: 'A style''s id from the catalog, or custom: styleText then says what the member wants. One the catalog has not open, chosen before it was closed, is kept here; what is made from now on is made as the catalog''s default style.'
         styleText:
           type: string
           maxLength: 100

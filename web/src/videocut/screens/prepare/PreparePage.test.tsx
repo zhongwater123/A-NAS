@@ -546,7 +546,7 @@ describe("the prepare page's files", () => {
         readFailed: true,
       })),
     );
-    fake.settings(project.id, { aspect: "9:16", builtinSong: "builtin:road", style: "people" });
+    fake.settings(project.id, { aspect: "9:16", builtinSong: "builtin:road", length: "full" });
     await openWork(project, 60_000);
     const failed = await screen.findByRole("dialog", { name: "全部导入失败" });
     const back = within(failed).getByRole("button", { name: "返回准备页" });
@@ -569,7 +569,7 @@ describe("the prepare page's files", () => {
     expect(fake.project(project.id).settings).toMatchObject({
       aspect: "9:16",
       song: { id: "builtin:road" },
-      style: "people",
+      length: "full",
     });
   });
   it("keeps failed details until ignored and removes only failed files", async () => {

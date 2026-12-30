@@ -365,7 +365,8 @@ describe("生成设置 (M5-2)", () => {
 
   it("shows a preset with the member's first 12 characters after it, uncut emoji included", async () => {
     const id = fake.create("n", [file("n.mp4")]).project.id;
-    fake.settings(id, { style: "people", styleText: "先风景后人物" });
+    // Chosen while 人物优先 was open (用户 12-30).
+    Object.assign(fake.project(id).settings, { style: "people", styleText: "先风景后人物" });
     fake.generate(id, "n:g");
     await open(id);
     await screen.findByRole("progressbar", { name: messages.makingBars.upload });
@@ -381,7 +382,7 @@ describe("生成设置 (M5-2)", () => {
 
   it("shows a preset alone when the member wrote nothing", async () => {
     const id = fake.create("o", [file("o.mp4")]).project.id;
-    fake.settings(id, { style: "scenery", styleText: "  " });
+    Object.assign(fake.project(id).settings, { style: "scenery", styleText: "  " });
     fake.generate(id, "o:g");
     await open(id);
     await screen.findByRole("progressbar", { name: messages.makingBars.upload });
