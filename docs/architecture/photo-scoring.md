@@ -37,7 +37,7 @@ Host Agent ── 按 /etc/a-nas/modules/scoring.json 建 module-scoring 子卷�
 
 ## 数据
 
-`scoring.db` 由 [`sqlitedb`](../../internal/sqlitedb/sqlitedb.go) 打开：WAL、`synchronous=FULL`、外键、一个连接。`PRAGMA user_version` 是已执行的迁移数，[`store.go`](../../internal/scoring/store.go) 的 `schema` 逐个执行；第 2 版加入打分项，第 1 版的批次升级后只打总体；第 3 版加入自定义打分项，并让总体可以排在第一项以外（见下面的 `rating_scores`）；第 4 版给批次加上打分方式，之前的批次都是两位小数的数轴；第 5 版重建 `batches` 让它收五档，并给与新内置项同名的自定义项改名（见下面的 `batches`）；第 6 版同样给与新名称同名的自定义项改名。
+`scoring.db` 由 [`sqlitedb`](../../internal/sqlitedb/sqlitedb.go) 打开：WAL、`synchronous=FULL`、外键、一个连接。`PRAGMA user_version` 是已执行的迁移数，[`store.go`](../../internal/scoring/store.go) 的 `schema` 逐个执行；第 2 版加入打分项，第 1 版的批次升级后只打总体；第 3 版加入自定义打分项，并让总体可以排在第一项以外（见下面的 `rating_scores`）；第 4 版给批次加上打分方式，之前的批次都是两位小数的数轴；第 5 版重建 `batches` 让它收五档，并给与新内置项同名的自定义项改名（见下面的 `batches`）；第 6 版同样给与新名称同名的自定义项改名；第 7 版给删除批次时要找的 `claims.item_id` 与 `items.sha256` 加索引，此前删一个 2400 张照片的批次要逐张全表扫，实测 33 秒。
 
 第 5 版起迁移用项目共用的 `sqlitedb.Schema`：每一步带反向步骤，以后的版本留下的数据库，本版本按存下的反向步骤退回。第 4 版及以前的版本是手写的迁移，遇到更新的数据库拒绝启动，不会执行反向步骤；所以模块升级已有的数据库之前，先把它复制成 `backups/scoring-<日期>-v<原版本>.db`（`store.go` 的 `migrate`），复制不成功就不升级。回到这些版本时恢复这份副本（[运行手册](../runbooks/install-and-remove-photo-scoring.md#回滚或恢复)）。副本与每天的备份一起计数，保留最近 14 份。
 

@@ -45,6 +45,19 @@ func (s *Store) migrate(ctx context.Context) error {
 var databaseSchema = sqlitedb.Schema{
 	Name:     "media.db",
 	Baseline: func(ctx context.Context, db *sql.DB) error { return (&Store{db: db}).baseline(ctx) },
+	Steps: []sqlitedb.Step{{
+		// Deleting a video, as a scan does for every file gone and a removed
+		// library for all of its, finds its progress (a foreign key), its
+		// favorites and its places in collections (videos_forget). Without
+		// these each lookup read the whole table: a library of 5000 videos
+		// took 23 s to remove, all of it holding the catalog.
+		Up: `CREATE INDEX progress_by_video ON progress(video_id);
+CREATE INDEX favorites_by_target ON favorites(target_id);
+CREATE INDEX collection_members_by_target ON collection_members(target_id);`,
+		Down: `DROP INDEX progress_by_video;
+DROP INDEX favorites_by_target;
+DROP INDEX collection_members_by_target;`,
+	}},
 }
 
 // baseline is the structure the store made before it had steps.

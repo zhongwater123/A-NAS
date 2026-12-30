@@ -158,8 +158,14 @@ func Open(dbPath, contentDir string, options Options) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	replayed, err := s.loadPublished()
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	for _, r := range s.records {
-		changed := false
+		// Writing the document folds the replayed progress into it.
+		changed := replayed[r.Share.ID]
 		if r.Share.Status == "preparing" {
 			r.Share.Status = "failed"
 			r.Share.Error = "Preparation interrupted by service restart"
@@ -266,11 +272,64 @@ func (s *Store) persist(r *record) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.db.Exec(`INSERT INTO share_documents(id,document) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET document=excluded.document`, r.Share.ID, raw)
+	// The document holds the save progress recorded since it was last
+	// written, so those rows go with the same commit.
+	err = sqlitedb.WithTx(context.Background(), s.db, func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`INSERT INTO share_documents(id,document) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET document=excluded.document`, r.Share.ID, raw); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`DELETE FROM share_save_progress WHERE share_id = ?`, r.Share.ID)
+		return err
+	})
 	if err == nil {
 		r.dirty = false
 	}
 	return err
+}
+
+// recordPublished keeps one entry a save job published, already counted in
+// memory, as a row of its own. Writing the whole document for every entry
+// made a save of n files write O(n²) bytes (2000 files: 0.8 GB), each
+// commit with a full sync while every share waited for mu.
+func (s *Store) recordPublished(r *record, jobID string, e publishedEntry) error {
+	err := s.volume(context.Background())
+	if err == nil {
+		_, err = s.db.Exec(`INSERT INTO share_save_progress(share_id, job_id, entry_id, marks_saved, is_file) VALUES(?,?,?,?,?)`,
+			r.Share.ID, jobID, e.id, e.marksSaved, e.isFile)
+	}
+	if err != nil {
+		// The next write of the document, or Close, keeps it instead.
+		r.dirty = true
+	}
+	return err
+}
+
+// loadPublished applies the save progress recorded after each document was
+// last written, in the order it was published, and names the shares it
+// changed.
+func (s *Store) loadPublished() (map[string]bool, error) {
+	rows, err := s.db.Query(`SELECT share_id, job_id, entry_id, marks_saved, is_file FROM share_save_progress ORDER BY rowid`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	replayed := map[string]bool{}
+	for rows.Next() {
+		var shareID, jobID string
+		var e publishedEntry
+		if err := rows.Scan(&shareID, &jobID, &e.id, &e.marksSaved, &e.isFile); err != nil {
+			return nil, err
+		}
+		r := s.records[shareID]
+		if r == nil {
+			continue
+		}
+		replayed[shareID] = true
+		if j := r.Jobs[jobID]; j != nil {
+			confirmPublished(r, j, e)
+		}
+	}
+	return replayed, rows.Err()
 }
 func newID() string {
 	var b [16]byte
@@ -916,4 +975,18 @@ func (s *Store) String() string {
 var databaseSchema = sqlitedb.Schema{
 	Name:     "the share catalog",
 	Baseline: sqlitedb.Statements(`CREATE TABLE IF NOT EXISTS share_documents(id TEXT PRIMARY KEY, document BLOB NOT NULL)`),
+	Steps: []sqlitedb.Step{{
+		// Save progress not yet in its share's document (recordPublished).
+		Up: `CREATE TABLE share_save_progress(
+share_id TEXT NOT NULL REFERENCES share_documents(id) ON DELETE CASCADE,
+job_id TEXT NOT NULL,
+entry_id TEXT NOT NULL,
+marks_saved INTEGER NOT NULL,
+is_file INTEGER NOT NULL,
+PRIMARY KEY(share_id, job_id, entry_id))`,
+		// An older build reads documents only. Rows outlive a document write
+		// only when the service stopped during a save, and that build marks
+		// such a save interrupted with its saved count unconfirmed.
+		Down: `DROP TABLE share_save_progress`,
+	}},
 }

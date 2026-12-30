@@ -3,6 +3,7 @@ package sqlitedbtest_test
 import (
 	"database/sql"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -94,5 +95,35 @@ func TestDeclaredNamesEachClauseWithItsColumn(t *testing.T) {
 	slices.Sort(got)
 	if !slices.Equal(got, want) {
 		t.Fatalf("Declared gave %q, want %q", got, want)
+	}
+}
+
+func TestUnindexedForeignKeysNamesTheKeysNoIndexLeads(t *testing.T) {
+	db, err := openStore(filepath.Join(t.TempDir(), "keys.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if _, err := db.Exec(`
+CREATE TABLE parents (id TEXT PRIMARY KEY, a TEXT, b TEXT, UNIQUE (a, b));
+CREATE TABLE by_primary_key (parent_id TEXT REFERENCES parents(id), n INTEGER, PRIMARY KEY (parent_id, n));
+CREATE TABLE by_index (parent_id TEXT REFERENCES parents(id), other TEXT);
+CREATE INDEX by_index_parent ON by_index(parent_id, other);
+CREATE TABLE by_rowid (id INTEGER PRIMARY KEY REFERENCES numbered(id));
+CREATE TABLE numbered (id INTEGER PRIMARY KEY);
+CREATE TABLE second_column (other TEXT, parent_id TEXT REFERENCES parents(id));
+CREATE INDEX second_column_index ON second_column(other, parent_id);
+CREATE TABLE partly (parent_id TEXT REFERENCES parents(id), open INTEGER);
+CREATE INDEX partly_open ON partly(parent_id) WHERE open = 1;
+CREATE TABLE pair (b TEXT, a TEXT, FOREIGN KEY (a, b) REFERENCES parents(a, b));
+CREATE INDEX pair_index ON pair(b, a);
+CREATE TABLE half_pair (a TEXT, b TEXT, FOREIGN KEY (a, b) REFERENCES parents(a, b));
+CREATE INDEX half_pair_index ON half_pair(a);`); err != nil {
+		t.Fatal(err)
+	}
+	got := sqlitedbtest.UnindexedForeignKeys(t, db)
+	want := []string{"half_pair(a, b) -> parents", "partly(parent_id) -> parents", "second_column(parent_id) -> parents"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("UnindexedForeignKeys() = %q, want %q", got, want)
 	}
 }
