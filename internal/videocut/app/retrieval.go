@@ -50,6 +50,29 @@ func (about cardAbout) document(n int) videocutcompute.SearchDocument {
 	return doc
 }
 
+// searchableVideos are those of videos still there and still the same, by
+// asset. One recorded before object identities were kept (no ObjectID) is
+// checked for availability alone, as grantAvailable does.
+func (s *Store) searchableVideos(ctx context.Context, grantID string, videos []videoHead) (map[string]photoGrantedAsset, error) {
+	recorded := make(map[string]string, len(videos))
+	ids := make([]string, 0, len(videos))
+	for _, v := range videos {
+		recorded[v.AssetID] = v.ObjectID
+		ids = append(ids, v.AssetID)
+	}
+	assets, err := s.lookupAssets(ctx, grantID, ids)
+	if err != nil {
+		return nil, err
+	}
+	found := map[string]photoGrantedAsset{}
+	for _, a := range assets {
+		if object := recorded[a.AssetID]; searchableAsset(a) && (object == "" || object == a.ObjectID) {
+			found[a.AssetID] = a
+		}
+	}
+	return found, nil
+}
+
 // retrieve is shared by both interactive text searches. Generation and
 // shuffle have separate, batch picture queries and no query-level gate.
 func (s *Store) retrieve(ctx context.Context, grant, query string, input domain.VenusSearchInput, videos []videoHead) ([]rankedBeat, error) {
@@ -73,40 +96,28 @@ func (s *Store) retrieve(ctx context.Context, grant, query string, input domain.
 
 	// A text hit need not appear in the library's top 200 windows. Check
 	// current visibility and object identity before sending any descriptions.
-	ids := make([]string, 0, len(videos))
-	for _, v := range videos {
-		ids = append(ids, v.AssetID)
-	}
-	assets, err := s.lookupAssets(ctx, grant, ids)
+	shown, err := s.searchableVideos(ctx, grant, videos)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 		return nil, localRetrievalError(err)
 	}
-	visible := map[string]int{}
-	for i, a := range assets {
-		if searchableAsset(a) {
-			visible[a.AssetID] = i
-		}
-	}
-	// A video recorded before object identities were kept (no ObjectID) is
-	// checked for availability alone, as grantAvailable does. A visible video
-	// without windows still has its beats searched by their words.
-	shown := map[string]bool{}
+	// A video shown without windows still has its beats searched by their
+	// words.
 	spans := map[string]map[int][2]float64{}
 	input.Windows = map[string][][2]float64{}
 	for _, v := range videos {
-		i, ok := visible[v.AssetID]
-		if !ok || (v.ObjectID != "" && assets[i].ObjectID != v.ObjectID) {
+		asset, ok := shown[v.AssetID]
+		if !ok {
 			continue
 		}
-		if input.DistinctFrom != "" && !sameSourceDuration(assets[i].Duration, v.Duration) {
+		if input.DistinctFrom != "" && !sameSourceDuration(asset.Duration, v.Duration) {
+			delete(shown, v.AssetID)
 			continue
 		}
-		shown[v.AssetID] = true
 		// Windows still being made, or failed, give no visual score.
-		if !allDone(assets[i].Windows) {
+		if !allDone(asset.Windows) {
 			continue
 		}
 		spans[v.AssetID] = map[int][2]float64{}
@@ -129,10 +140,11 @@ func (s *Store) retrieve(ctx context.Context, grant, query string, input domain.
 		return nil, nil
 	}
 	input.In.Cards = s.describeFootage(ctx, grant, input.In, videos, func(v videoHead) bool {
-		return shown[v.AssetID] && allDone(assets[visible[v.AssetID]].Descriptions)
+		a, ok := shown[v.AssetID]
+		return ok && allDone(a.Descriptions)
 	})
 	beats := domain.SearchFootage(input, windows)
-	beats = slices.DeleteFunc(beats, func(b domain.SearchBeat) bool { return !shown[b.Video] })
+	beats = slices.DeleteFunc(beats, func(b domain.SearchBeat) bool { _, ok := shown[b.Video]; return !ok })
 	if len(beats) == 0 {
 		return nil, nil
 	}
