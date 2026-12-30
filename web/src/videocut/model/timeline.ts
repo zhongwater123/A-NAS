@@ -77,7 +77,8 @@ export const shotNow = (client: QueryClient, workId: string, slot: number): Shot
   client.getQueryData<Timeline>(keys.timeline(workId))?.shots.find((shot) => shot.slot === slot);
 
 // What a slot may take changes with the film: a beat taken out is a
-// candidate again, and the one put in is not. The lists are emptied at once
+// candidate again, the one put in is not, and those like a shot are like the
+// picture it plays, which a moved in point changes. The lists are emptied at once
 // and read again in the background, so none is clicked stale and a slow
 // read does not hold the page's lock.
 const freshCandidates = (client: QueryClient, workId: string) =>
@@ -92,9 +93,8 @@ export const rereadTimeline = (client: QueryClient, workId: string) =>
 
 /**
  * changeTimeline makes one edit, undo or redo on the revision given. Made,
- * the server's timeline goes into the cache, the candidates are read again
- * (not for a moved in point, which leaves them as they are), and it answers
- * that timeline. Refused, the data is put right before the
+ * the server's timeline goes into the cache, the candidates are read again,
+ * and it answers that timeline. Refused, the data is put right before the
  * error is thrown as it came: a revision that moved on reads the timeline
  * again, and so does a step the server no longer has to undo or redo; a
  * revision moved on, or a beat the slot may no longer take (edit_refused),
@@ -122,6 +122,6 @@ export async function changeTimeline(
     throw error;
   }
   client.setQueryData(keys.timeline(workId), timeline);
-  if (typeof change === "string" || change.kind !== "set_in_point") freshCandidates(client, workId);
+  freshCandidates(client, workId);
   return timeline;
 }

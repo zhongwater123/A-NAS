@@ -405,6 +405,14 @@ function Axis({
   );
 }
 
+// What scrolls node: the panel, or on a phone the page around it.
+function scrollerOf(node: Element) {
+  let at = node.parentElement;
+  while (at && !(/auto|scroll/.test(getComputedStyle(at).overflowY) && at.scrollHeight > at.clientHeight))
+    at = at.parentElement;
+  return at;
+}
+
 function Choices({
   workId,
   choices,
@@ -443,9 +451,8 @@ function Choices({
   useEffect(() => {
     if (!further.current) return;
     // Those passed by are loaded too, as when the list came anew scrolled on.
-    // On a phone the page scrolls, not the panel.
-    const panel = further.current.closest("[data-scrolls]");
-    const root = panel && panel.scrollHeight > panel.clientHeight ? panel : null;
+    // The margin only counts at the edges of the root: it must be what scrolls.
+    const root = scrollerOf(further.current);
     const near = new IntersectionObserver(
       (entries) => entries.some((entry) => entry.isIntersecting) && setLimit(limit + LOADED),
       { root, rootMargin: "100000px 0px 200px" },

@@ -12,6 +12,7 @@ import { messages as m } from "../../ui/messages";
 import { filmText as t } from "../../ui/messages/refine";
 import { VideoCutPanel } from "../../VideoCutPanel";
 import { zoomOffset } from "./Composition";
+import s from "./refine.module.css";
 
 let fake: VenusFake;
 const input = { name: "snow.mp4", size: 100, modifiedAt: "2026-11-20T08:00:00Z", read: true, duration: 8 };
@@ -591,6 +592,15 @@ describe("the chosen shot and the shot playing", () => {
     await userEvent.click(button(t.next));
     await waitFor(() => expect(asked).toHaveBeenCalledWith(work.id, 2, true, undefined));
   });
+  it("reads a shot's candidates again once its in point is moved: they are like what it plays now", async () => {
+    const work = await openFilm(60_000, clips);
+    await loadAll();
+    const asked = spyCandidates();
+    fireEvent.change(screen.getByRole("slider", { name: t.start }), { target: { value: "1.5" } });
+    await userEvent.click(button(t.apply));
+    await waitFor(() => expect(fake.timeline(work.id).shots[0].from).toBe(1.5));
+    await waitFor(() => expect(asked).toHaveBeenCalledWith(work.id, 1, true, undefined));
+  });
   it("changes only the pictures when another shot is chosen", async () => {
     await openFilm(60_000, clips);
     await loadAll();
@@ -835,51 +845,57 @@ describe("the tags above the candidates", () => {
     expect(names()).toContain("船");
     on("船");
   });
-  it("loads a long tag's pictures as the panel is scrolled to them, each in its own place", async () => {
-    let near = () => undefined as void;
-    let root: unknown;
-    vi.stubGlobal(
-      "IntersectionObserver",
-      class {
-        constructor(call: IntersectionObserverCallback, options?: IntersectionObserverInit) {
-          root = options?.root;
-          near = () => call([{ isIntersecting: true } as IntersectionObserverEntry], this as never);
-        }
-        observe() {}
-        disconnect() {}
-      },
-    );
-    try {
-      const work = fake.made(
-        "film",
-        Array.from({ length: 45 }, (_, i) => ({ ...input, name: `clip${i}.mp4` })),
+  // On a phone the panel is as tall as its content, and the page scrolls.
+  it.each(["panel", "page"])(
+    "loads a long tag's pictures as the %s is scrolled to them, each in its own place",
+    async (what) => {
+      let near = () => undefined as void;
+      let root: unknown;
+      vi.stubGlobal(
+        "IntersectionObserver",
+        class {
+          constructor(call: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+            root = options?.root;
+            near = () => call([{ isIntersecting: true } as IntersectionObserverEntry], this as never);
+          }
+          observe() {}
+          disconnect() {}
+        },
       );
-      fake.tagged = { ...fake.tagged, 人物: videos };
-      await openProject(work);
-      await screen.findByRole("group", { name: t.tags });
-      const panel = document.querySelector<HTMLElement>("[data-scrolls]");
-      if (!panel) throw new Error("no panel");
-      vi.spyOn(panel, "clientHeight", "get").mockReturnValue(600);
-      vi.spyOn(panel, "scrollHeight", "get").mockReturnValue(3000);
-      await userEvent.click(tag("人物"));
-      await screen.findByLabelText(t.option(1));
-      const list = panel.querySelector("[data-count]") as HTMLElement;
-      const asked = () => list.querySelectorAll("img").length;
-      // All but the shot's own video have a place from the start.
-      const places = () => [...list.children].filter((node) => !node.matches("[hidden]")).length;
-      expect([asked(), places()]).toEqual([18, 44]);
-      expect(root).toBe(panel);
-      act(near);
-      expect([asked(), places()]).toEqual([36, 44]);
-      act(near);
-      expect([asked(), places()]).toEqual([44, 44]);
-      fireEvent.load(list.querySelectorAll("img")[40]);
-      expect(places()).toBe(44);
-      expect(list).toHaveAttribute("data-count", "44");
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
+      try {
+        const work = fake.made(
+          "film",
+          Array.from({ length: 45 }, (_, i) => ({ ...input, name: `clip${i}.mp4` })),
+        );
+        fake.tagged = { ...fake.tagged, 人物: videos };
+        await openProject(work);
+        await screen.findByRole("group", { name: t.tags });
+        const panel = document.querySelector<HTMLElement>("[data-scrolls]");
+        if (!panel) throw new Error("no panel");
+        const scroller = what === "panel" ? panel : panel.closest<HTMLElement>(`.${s.film}`);
+        if (!scroller) throw new Error("no page");
+        vi.spyOn(scroller, "clientHeight", "get").mockReturnValue(600);
+        vi.spyOn(scroller, "scrollHeight", "get").mockReturnValue(3000);
+        await userEvent.click(tag("人物"));
+        await screen.findByLabelText(t.option(1));
+        const list = panel.querySelector("[data-count]") as HTMLElement;
+        const asked = () => list.querySelectorAll("img").length;
+        // All but the shot's own video have a place from the start.
+        const places = () => [...list.children].filter((node) => !node.matches("[hidden]")).length;
+        expect([asked(), places()]).toEqual([18, 44]);
+        expect(root).toBe(scroller);
+        act(near);
+        expect([asked(), places()]).toEqual([36, 44]);
+        act(near);
+        expect([asked(), places()]).toEqual([44, 44]);
+        fireEvent.load(list.querySelectorAll("img")[40]);
+        expect(places()).toBe(44);
+        expect(list).toHaveAttribute("data-count", "44");
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
   it("leaves the tags where they are for a shorter list, and starts another tag's at its top", async () => {
     await open();
     await screen.findByRole("group", { name: t.tags });
