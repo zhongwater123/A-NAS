@@ -65,6 +65,10 @@ Windows SMB ── SMB3 ── 个人子卷 / Shared 子卷
   Product Service 账号 `a-nas` 不在任何 ACL 中。数据卷挂载点的父目录 `/srv/a-nas` 与挂载点 `/srv/a-nas/data` 均授予 `a-nas-users` 穿过权限，供 smbd 与文件工作进程以用户身份进入空间；该权限不允许列出卷根。相册服务身份在这两级另有一条穿过权限。`photos` 只在 `a-nas-photos` 账号以固定 UID 存在时由 Host Agent 创建，属主、模式或 ACL 漂移在启动时和每 15 分钟修复，内容从不遍历。它与空间对账分开执行，失败只记录日志，不阻止空间修复。
 - Samba 以登录用户身份读写：`inherit acls = yes`、`nt acl support = no`、`hide unreadable = yes`、`veto files = /.a-nas-trash/`（客户端无法按名称打开或重命名回收站目录，`recycle` 不受影响），不使用 `force group`；`create mask = 0660`、`directory mask = 0770` 决定新条目的 ACL mask，缺省 `0744` 会让继承的写权限失效。
 - Web 删除与 Samba `recycle`（`keeptree`）统一写入 `<空间>/.a-nas-trash/<username>`：Web 条目为 `<trash-id>/content`，SMB 删除保留原相对路径并按文件导入回收站，原目录仍存在时恢复到原目录。每个用户的回收目录由 Host Agent 预建，恢复或清除只删除其下的空目录，不删除用户回收目录本身。共享空间中他人删除的文件对其他成员不可见。
+- Web 删除先把回收站条目写进 `files.db` 并等它落盘，再移动文件，最后把条目下各行改到新路径。中途停止（服务退出、断电或文件代理没有回答）时，条目还在而它的文件行没有改，既不列出也不到期清除；删除者下次读取回收站时按磁盘核对：文件已移走就补完，没移走就撤销条目，移走的不是原来那个文件就放回原文件夹，原文件夹没有了就放到空间根目录。
+- 恢复或彻底删除之后，Web 条目再留一分钟以上才删：Btrfs 每 30 秒才把改动写进磁盘，而下一次删除落盘时会把之前的提交一起带进 `files.db`。这时断电，文件回到回收站，条目还在，仍是原来那一个。SMB 条目由路径表明来处，不需要这样做。
+- 条目还没核对时，对账找不到的文件夹只在一小时内算“位置未确认”，之后算已删除：删除者可能几周不登录，而用到这个文件夹的影视库在此期间不会扫描。一小时后才核对的，文件夹仍是一个条目，里面的文件换新 ID。
+- 其他提交不等落盘。每次都等，在开发机上会让上传从 3.6 毫秒变成 8.3 毫秒，新建文件夹从 0.5 毫秒变成 5.4 毫秒；只等上面这一行，删除多 3 毫秒。
 - Host Agent 启动时先创建固定组，再幂等对账已注册空间并刷新经过 `testparm` 的 Samba 配置；Product Service 同步身份后也立即对账，新账号随即拥有回收目录。之后每 15 分钟以 `getfacl` 比对上述目录，修复属主、setgid 或 ACL 漂移并在 journal 记录 `repaired drifted data-volume permissions`。
 - 对账以 `openat2(RESOLVE_NO_SYMLINKS)` 打开每个目录，`chown`、`setfacl` 等只作用于已打开的目录（`/proc/<pid>/fd/<n>`），因此能改写父目录条目的用户无法在检查与修改之间把 root 引到别处。回收站路径上若出现非目录（例如在可写的共享空间中放置的符号链接），将改名为 `<名称>.displaced-<时间>` 后重建，不跟随也不删除。
 - 只读快照位于 `.a-nas-snapshots/<snapshot-hash>`，不由 Samba 发布；恢复复制到普通空间的新位置。

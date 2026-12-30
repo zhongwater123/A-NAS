@@ -252,17 +252,43 @@ func dropMissing(ctx context.Context, q queryer, spaceID string, sc scope, known
 	return wrote, nil
 }
 
+// parkFor is how long the rows of an item that is not settled are kept when a
+// scan does not find it. Only the look its deleter takes at the recycle bin
+// settles it, and they may stay away for weeks. Kept until then, a folder that
+// is really gone would count as moved: a media library with it would not be
+// scanned. After that settleTrash still has the item in one piece, but what is
+// in the folder gets new IDs.
+const parkFor = time.Hour
+
 // Both a subtree and a whole scan must keep a pending directory together.
 // Otherwise a subtree pass unplaces each child separately and the next
 // whole scan deletes them before the replacement can be undone.
-func parkPendingTrash(ctx context.Context, q queryer, spaceID string, pending map[string]trashMove, known map[uint64]knownRow, seen map[uint64]struct{}) (bool, error) {
-	if len(pending) == 0 {
+func parkPendingTrash(ctx context.Context, q queryer, spaceID string, known map[uint64]knownRow, seen map[uint64]struct{}, now time.Time) (bool, error) {
+	complete := true
+	for inode := range known {
+		if _, present := seen[inode]; !present {
+			complete = false
+			break
+		}
+	}
+	if complete {
 		return false, nil
+	}
+	pending, err := unsettledMoves(ctx, q, spaceID, "")
+	if err != nil || len(pending) == 0 {
+		return false, err
 	}
 	type location struct{ parentID, name string }
 	locations := make(map[location]bool, len(pending))
+	entries := make(map[string]bool, len(pending))
+	since, until := formatTime(now.Add(-parkFor)), formatTime(now)
 	for _, move := range pending {
+		// A clock put back must not keep them longer.
+		if move.deletedAt < since || move.deletedAt > until {
+			continue
+		}
 		locations[location{move.entry.ParentID, move.entry.Name}] = true
+		entries[move.entry.ID] = true
 	}
 	roots := make(map[uint64]knownRow)
 	var folders []string
@@ -270,7 +296,7 @@ func parkPendingTrash(ctx context.Context, q queryer, spaceID string, pending ma
 		if _, present := seen[inode]; present {
 			continue
 		}
-		if locations[location{row.parentID, row.name}] {
+		if locations[location{row.parentID, row.name}] || entries[row.id] {
 			roots[inode] = row
 			delete(known, inode)
 			if row.kind == EntryKindDirectory {

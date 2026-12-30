@@ -52,3 +52,26 @@ func TestStoredTimesSortAsText(t *testing.T) {
 		t.Fatalf("RFC3339Nano reads %s as %v, %v", FormatTime(later), parsed, err)
 	}
 }
+
+// ExecDurable waits for the disk for its own statement only.
+func TestExecDurable(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "notes.db"), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	const note = "INSERT INTO notes SELECT synchronous FROM pragma_synchronous"
+	if _, err := db.Exec("CREATE TABLE notes(synchronous INTEGER)"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ExecDurable(t.Context(), db, note); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(note); err != nil {
+		t.Fatal(err)
+	}
+	var levels string
+	if err := db.QueryRow("SELECT group_concat(synchronous) FROM notes").Scan(&levels); err != nil || levels != "2,1" {
+		t.Errorf("synchronous = %s, %v; want FULL and then NORMAL", levels, err)
+	}
+}

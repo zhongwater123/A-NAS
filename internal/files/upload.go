@@ -362,7 +362,6 @@ func (s *Service) placeUpload(ctx context.Context, actor accounts.User, spaceID,
 		if upload.replaced, err = s.trashForReplacement(ctx, actor, spaceID, root, upload.ParentID, parentPath, upload.Name, upload.replaces); err != nil {
 			if unrecorded := (*unrecordedTrash)(nil); errors.As(err, &unrecorded) {
 				upload.trashing = &unrecorded.move
-				s.order(spaceID).holdTrash(upload.trashing, true)
 			}
 			return "", err
 		}
@@ -429,11 +428,10 @@ func (s *Service) findTrashedOriginal(ctx context.Context, actor accounts.User, 
 	if upload.trashing == nil {
 		return nil
 	}
-	found, err := s.findUnrecorded(ctx, actor, root, *upload.trashing)
+	found, err := s.settleTrash(ctx, actor, root, *upload.trashing)
 	if err != nil {
 		return err
 	}
-	s.order(upload.SpaceID).holdTrash(upload.trashing, false)
 	upload.replaced, upload.trashing = found, nil
 	return nil
 }
@@ -490,11 +488,6 @@ func (s *Service) AbortUpload(ctx context.Context, actor accounts.User, upload *
 		if parentPath, err := s.parentPath(ctx, root, space.ID, upload.ParentID); err == nil {
 			temporary = filepath.Join(parentPath, upload.temporary)
 		}
-	}
-	// A failed last check must not hide a container from reconciliation
-	// once the upload no longer has a chance to settle it.
-	if upload.trashing != nil {
-		s.order(upload.SpaceID).holdTrash(upload.trashing, false)
 	}
 	if err := s.fs.Remove(ctx, temporary); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("remove upload temporary: %w", err)
@@ -654,7 +647,7 @@ func (s *Service) trashForReplacement(ctx context.Context, actor accounts.User, 
 	}
 	if _, err := s.trashEntry(ctx, actor, spaceID, existing.ID, true, current); err != nil {
 		// Only a successful rollback permits continuing with a numbered
-		// name. A failed rollback still needs findUnrecorded on retry.
+		// name. A failed rollback still needs settleTrash on retry.
 		var pending *unrecordedTrash
 		if errors.Is(err, errReplacementChanged) && !errors.As(err, &pending) {
 			return false, nil

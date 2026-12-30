@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 
@@ -78,6 +79,34 @@ func Placeholders(count int) string {
 
 // FormatTime formats value for a store.
 func FormatTime(value time.Time) string { return value.UTC().Format(TimeLayout) }
+
+// ExecDurable runs one statement and returns once it is on disk, also in a
+// database that is not Durable. It is for a note of what the caller is about
+// to change outside the database: were the change to survive a power cut and
+// the note not, nobody would know of it. The commits before it reach the disk
+// with it.
+func ExecDurable(ctx context.Context, db *sql.DB, query string, args ...any) error {
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	var synchronous int
+	if err := conn.QueryRowContext(ctx, "PRAGMA synchronous").Scan(&synchronous); err != nil {
+		return err
+	}
+	// The connection is the database's only one: a canceled caller must not
+	// leave it waiting for the disk from then on, not even when the setting
+	// itself is what it canceled.
+	defer func() {
+		_, _ = conn.ExecContext(context.WithoutCancel(ctx), "PRAGMA synchronous="+strconv.Itoa(synchronous))
+	}()
+	if _, err := conn.ExecContext(ctx, "PRAGMA synchronous=FULL"); err != nil {
+		return err
+	}
+	_, err = conn.ExecContext(ctx, query, args...)
+	return err
+}
 
 // WithTx runs apply in a transaction on db: committed when apply succeeds,
 // rolled back when it fails.

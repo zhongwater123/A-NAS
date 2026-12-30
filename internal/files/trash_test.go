@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -53,6 +54,202 @@ func TestTrashItemsSayWhereTheyCameFromAndWhenTheyGo(t *testing.T) {
 		"计划.txt": "twelve bytes", "资料": "/", "资料/项目": "/", "资料/项目/预算.txt": "four",
 		"资料/项目/往年": "/", "资料/项目/往年/预算.txt": "eighteen",
 	})
+}
+
+// A deletion that stops half way, with the service or the File Broker, leaves
+// the folder where it was or makes it one item, whichever is true on the disk.
+// Its files must not turn up as items deleted over SMB one by one.
+func TestADeletionCutShortKeepsTheFolderWhole(t *testing.T) {
+	whole := func(f *filesFixture) {
+		f.clock.Advance(5 * time.Minute)
+		f.must(f.service.ReconcileVisibleSpaces(f.ctx, f.alice))
+	}
+	for _, test := range []struct {
+		name string
+		// moved is whether the folder reached the recycle bin, and answer how
+		// the move ends when the service goes on.
+		moved  bool
+		answer error
+		// meanwhile happens before Alice looks at the recycle bin.
+		meanwhile func(*filesFixture)
+	}{
+		{name: "the service stops before the move"},
+		{name: "the service stops after the move", moved: true},
+		{name: "the service stops after the move, and the folder above is listed first", moved: true, meanwhile: func(f *filesFixture) { f.ids("") }},
+		{name: "the service stops after the move, and the space is reconciled first", moved: true, meanwhile: whole},
+		{name: "the File Broker does not answer", moved: true, answer: errBrokerGone, meanwhile: whole},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newFilesFixture(t)
+			ids := f.project()
+			f.fs.onRename(".a-nas-trash", func(_ string, move func() error) error {
+				if test.moved {
+					f.must(move())
+				}
+				if test.answer == nil {
+					runtime.Goexit() // Nothing after the move runs, as in a crash.
+				}
+				return test.answer
+			})
+			var err error
+			untilStopped(func() { _, err = f.service.DeleteByID(f.ctx, f.alice, ids["项目"]) })
+			if !errors.Is(err, test.answer) {
+				t.Errorf("DeleteByID() = %v, want %v", err, test.answer)
+			}
+			if test.answer == nil {
+				f.service = f.open(false)
+			}
+			if test.meanwhile != nil {
+				test.meanwhile(f)
+			}
+
+			items := f.trash()
+			if !test.moved {
+				f.equal("the recycle bin", items, []files.TrashItem(nil))
+			} else if len(items) != 1 || items[0].EntryID != ids["项目"] || items[0].Name != "项目" ||
+				items[0].Kind != files.EntryKindDirectory || items[0].SizeBytes != int64(len("plan")+len("budget")) {
+				t.Fatalf("the recycle bin = %+v, want the folder", items)
+			} else {
+				f.restore(items[0], files.ConflictAsk)
+			}
+			f.holds(map[string]string{"项目": "/", "项目/计划.txt": "plan", "项目/资料": "/", "项目/资料/预算.txt": "budget"})
+			f.equal("the IDs", f.catalog(), ids)
+			f.nothingLeftInTrash()
+		})
+	}
+}
+
+// untilStopped runs what a test stops half way with runtime.Goexit.
+func untilStopped(run func()) {
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		run()
+	}()
+	<-stopped
+}
+
+// nothingLeftInTrash checks that no row and no folder of an item stays once
+// the disk has had the time to write what became of it.
+func (f *filesFixture) nothingLeftInTrash() {
+	f.t.Helper()
+	f.clock.Advance(2 * time.Minute)
+	f.equal("the recycle bin", f.trash(), []files.TrashItem(nil))
+	f.equal("rows of the recycle bin", len(f.rows("SELECT id FROM trash")), 0)
+	left, err := filepath.Glob(filepath.Join(f.root, ".a-nas-trash", "alice", "*"))
+	if err != nil || len(left) != 0 {
+		f.t.Errorf("left in the recycle bin's folder: %v, %v", left, err)
+	}
+}
+
+// What a stopped deletion moved can be another file, which took the name a
+// moment before. It comes back: whoever saved it was told that it is there.
+func TestADeletionCutShortReturnsAnotherFile(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		// gone is whether the folder is deleted before anybody looks.
+		gone bool
+		want map[string]string
+	}{
+		{name: "to its folder", want: map[string]string{"docs": "/", "docs/draft.txt": "new"}},
+		{name: "to the root of the space when the folder is gone", gone: true, want: map[string]string{"draft.txt": "new"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newFilesFixture(t)
+			docs := f.mkdir("", "docs").ID
+			old := f.upload(docs, "draft.txt", "old").ID
+			var saved files.Entry
+			f.fs.onRename(".a-nas-trash", func(_ string, move func() error) error {
+				saved = f.send(files.UploadRequest{ParentID: docs, Name: "draft.txt", Conflict: files.ConflictReplace}, "new").Entry
+				f.must(move())
+				runtime.Goexit()
+				return nil
+			})
+			untilStopped(func() { _, _ = f.service.DeleteByID(f.ctx, f.alice, old) })
+			f.service = f.open(false)
+			if test.gone {
+				f.must(os.Remove(filepath.Join(f.root, "docs")))
+			}
+			f.clock.Advance(5 * time.Minute)
+			f.must(f.service.ReconcileVisibleSpaces(f.ctx, f.alice))
+			f.equal("the recycle bin", f.recycled(), []string{old})
+			f.holds(test.want)
+			for path, id := range f.catalog() {
+				if filepath.Base(path) == "draft.txt" && id != saved.ID {
+					t.Errorf("the file saved as %s came back as %s", saved.ID, id)
+				}
+			}
+		})
+	}
+}
+
+// A power cut takes back the last changes of the data volume, but not always
+// the rows that record them. A folder that was restored or deleted for good a
+// moment before is then in the recycle bin again, as the item it was.
+func TestAPowerCutPutsAFolderBackAsOneItem(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		// as is the name the folder is restored under, or "" when it is
+		// deleted for good.
+		as    string
+		whole bool
+	}{
+		{name: "restored", as: "项目"},
+		{name: "restored under another name, and the space is reconciled first", as: "旧项目", whole: true},
+		{name: "deleted for good", whole: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newFilesFixture(t)
+			ids := f.project()
+			item := f.remove(ids["项目"])
+			container := filepath.Dir(filepath.Join(f.root, f.rows("SELECT trash_relative_path FROM trash")[0]))
+			moved := filepath.Join(f.root, test.as)
+			if test.as == "" {
+				moved = filepath.Join(t.TempDir(), "purged")
+				f.must(os.Rename(filepath.Join(container, "content"), moved))
+				f.must(f.service.Purge(f.ctx, f.alice, item.ID))
+			} else {
+				f.must(f.tryRestore(item.ID, "", test.as, files.ConflictAsk))
+			}
+			f.equal("the recycle bin before the power cut", f.trash(), []files.TrashItem(nil))
+			f.refused("the same item again", files.ErrNotFound, func() error { return f.tryRestore(item.ID, "", "", files.ConflictAsk) })
+			f.must(os.Mkdir(container, 0o700))
+			f.must(os.Rename(moved, filepath.Join(container, "content")))
+			f.service = f.open(false)
+			if test.whole {
+				f.clock.Advance(5 * time.Minute)
+				f.must(f.service.ReconcileVisibleSpaces(f.ctx, f.alice))
+			}
+
+			items := f.trash()
+			if len(items) != 1 || items[0].EntryID != ids["项目"] || items[0].Name != "项目" || items[0].Kind != files.EntryKindDirectory || items[0].OriginalGone {
+				t.Fatalf("the recycle bin = %+v, want the folder", items)
+			}
+			f.restore(items[0], files.ConflictAsk)
+			got := f.tree("")
+			if test.as != "" {
+				f.equal("the IDs", got, ids)
+			}
+			f.holds(map[string]string{"项目": "/", "项目/计划.txt": "plan", "项目/资料": "/", "项目/资料/预算.txt": "budget"})
+			f.nothingLeftInTrash()
+		})
+	}
+}
+
+// Whoever restored a folder may not look at the recycle bin again for weeks.
+// When somebody then deletes the folder over SMB it is gone for everybody, and
+// not on its way: a media library that has it would stop being scanned.
+func TestARestoredFolderDeletedLaterIsGone(t *testing.T) {
+	f := newFilesFixture(t)
+	docs := f.mkdir("", "docs").ID
+	f.restore(f.remove(docs), files.ConflictAsk)
+	f.must(os.Remove(filepath.Join(f.root, "docs")))
+	f.clock.Advance(2 * time.Hour)
+	f.tree("") // Scans the space without a look at the recycle bin.
+	if _, err := f.service.Tree(f.ctx, f.alice, f.space.ID, docs); !errors.Is(err, files.ErrNotFound) || files.IsLocationUnresolved(err) {
+		t.Errorf("Tree() of the folder = %v, want that it is gone", err)
+	}
+	f.equal("rows of entries", len(f.rows("SELECT id FROM entries")), 0)
 }
 
 // A name taken where an item goes back is the user's choice. Keeping both
