@@ -384,7 +384,7 @@ func Open(root string, options Options) (*Service, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open photo library root: %w", err)
 	}
-	for _, dir := range []string{objectsDir, stagingDir, derivedDir, uploadsDir} {
+	for _, dir := range []string{objectsDir, stagingDir, derivedDir, uploadsDir, removalsDir} {
 		if err := opened.MkdirAll(dir, 0o700); err != nil {
 			_ = opened.Close()
 			return nil, fmt.Errorf("create %s: %w", dir, err)

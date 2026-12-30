@@ -2,13 +2,16 @@ package photos_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/photos"
 )
@@ -204,6 +207,95 @@ func TestReconcileRepairsWhatACrashLeft(t *testing.T) {
 	requireContent(t, encodePNG(21))(service.Open(ctx, alice, lost.ID))
 	if report, err = service.Reconcile(ctx); err != nil || report != (photos.ReconcileReport{UnexpectedEntries: 2}) {
 		t.Fatalf("second Reconcile() = %+v, %v", report, err)
+	}
+}
+
+// What a deletion could not remove, or a power cut brought back, goes later,
+// with the next hourly pass or the next start: the photo is gone from every
+// list by then, and nobody could ask for it again. The same picture imported meanwhile keeps its original.
+func TestFilesADeletionLeftBehindGoLater(t *testing.T) {
+	removeAccount := func(ctx context.Context, service *photos.Service, _ string, _ time.Time) error {
+		if _, err := service.RemoveAccount(ctx, photos.AccountRemoval{UserID: alice.UserID}); err != nil {
+			return fmt.Errorf("the account's removal reports the file: %w", err)
+		}
+		return nil
+	}
+	emptyTrash := func(ctx context.Context, service *photos.Service, library string, now time.Time) error {
+		if _, err := service.EmptyTrash(ctx, alice, library, now); err == nil {
+			return errors.New("the emptied trash does not report the file")
+		}
+		return nil
+	}
+	for _, test := range []struct {
+		name                string
+		remove              func(ctx context.Context, service *photos.Service, library string, now time.Time) error
+		restart, again, cut bool
+	}{
+		{name: "an account, by the next hour", remove: removeAccount},
+		{name: "an account, by the next start", remove: removeAccount, restart: true},
+		{name: "an account, after a power cut", remove: removeAccount, restart: true, cut: true},
+		{name: "the trash, by the next hour", remove: emptyTrash},
+		{name: "the trash, and the picture is back", remove: emptyTrash, again: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := t.Context()
+			service, clock, root := newService(t)
+			private, _ := libraries(t, service, alice)
+			original := encodePNG(40)
+			asset := importPhoto(t, service, alice, private.ID, "", "private.png", original)
+			processAll(t, service)
+			if _, err := service.Trash(ctx, alice, asset.ID); err != nil {
+				t.Fatal(err)
+			}
+			// A folder that is not empty stands in for the original meanwhile:
+			// no user can unlink it.
+			file := objectFile(root, original)
+			id := filepath.Base(file)
+			thumbnail := filepath.Join(root, "derived", "thumbnail-v1", id[0:2], id+".jpg")
+			aside := filepath.Join(t.TempDir(), "original")
+			rendered, err := os.ReadFile(thumbnail)
+			if err := errors.Join(err, os.Rename(file, aside)); err != nil {
+				t.Fatal(err)
+			}
+			if !test.cut {
+				writeFile(t, filepath.Join(file, "stuck"), nil)
+			}
+			if err := test.remove(ctx, service, private.ID, clock.Now()); err != nil {
+				t.Fatal(err)
+			}
+			if err := errors.Join(os.RemoveAll(file), os.Rename(aside, file)); err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, thumbnail, rendered)
+			if test.again {
+				library, _ := libraries(t, service, bob)
+				asset = importPhoto(t, service, bob, library.ID, "", "again.png", original)
+				processAll(t, service)
+			}
+
+			if test.restart {
+				if err := service.Close(); err != nil {
+					t.Fatal(err)
+				}
+				service = openService(t, root, clock.Now)
+				if report, err := service.Reconcile(ctx); err != nil || report != (photos.ReconcileReport{}) {
+					t.Errorf("Reconcile() = %+v, %v; want nothing to report", report, err)
+				}
+			} else if _, err := service.ExpireTrash(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if test.again {
+				requireContent(t, original)(service.Open(ctx, bob, asset.ID))
+			}
+			for _, path := range []string{file, thumbnail} {
+				if _, err := os.Stat(path); os.IsNotExist(err) == test.again {
+					t.Errorf("%s: %v; want it there %t", path, err, test.again)
+				}
+			}
+			if notes, err := os.ReadDir(filepath.Join(root, "removals")); err != nil || len(notes) != 0 {
+				t.Errorf("notes left: %v, %v", notes, err)
+			}
+		})
 	}
 }
 
