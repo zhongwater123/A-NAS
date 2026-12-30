@@ -112,6 +112,7 @@
   - 作品读出时按歌的分析结果刷新状态，所以分析完成不用另外通知作品。`ready` 时按与曲库相同的规则算出 `highlightStart`，网页用 `GET /projects/{id}/song/audio` 试听。
   - 换歌或删作品后，没人用的歌照首版的规则清掉；首版判断“有没有人用”时也算上 Venus 作品设置里导入的歌。
   - `GET /projects/{id}/song/audio` 播作品当前的歌（内置的或导入的），带 Range，不缓存（同一个地址的歌会换）。ETag 带上歌的身份（曲库的 `id` 或导入歌的内容哈希）、大小和修改时间，换回一首更早存下的歌也不会被当成没变而回答 304。
+  - 两个试听接口发给浏览器的都不一定是歌的原文件，见下面的“播放副本”。
 - **成员音乐库**：`PUT /projects/{id}/song`（成员自己音乐库里的歌）初版不接，从契约里删掉，连同网页替身。
 - **剪辑风格**：
   - 目录给四个预设（智能推荐、人物优先、风景优先、时间顺序），每个带 `open`，现在只有智能推荐为真（[决定](../decisions/2026-12-30-venus-styles-not-open.md)）。哪些开放只写在 [`domain.VenusStyles`](../../internal/videocut/domain/venuscatalog.go)：网页照它置灰，`PATCH /settings` 指定未开放的风格时回答 `validation_failed`（400），规划按 `domain.VenusOpenStyle` 换成智能推荐。已存的风格不改；
@@ -121,6 +122,26 @@
   - 风格怎么写进提示词见规格的[剪辑风格](../specs/venus-start-prepare.md#规则)，那句话由 [`domain.VenusStylePrompt`](../../internal/videocut/domain/venusstyle.go) 生成。
   - 规划沿用剪辑中心的任务：[`domain.VenusPlanning`](../../internal/videocut/domain/venusstyle.go) 先把未开放的风格当成智能推荐，再由 `domain.VenusStylePlanning` 把风格换成任务设置的 `ask`（自定义停用期间，默认指令后只接所选风格那句话，成员写的字照存且不交给规划模型）与 `chronological`（只有时间顺序为真，见[决定](../decisions/2026-12-03-venus-style-shot-order.md)）。Venus 建规划任务时取这两项，歌和其余设置由任务自己定。两项随排片的请求给规划发起方（[按画面选片](../specs/venus-pick-by-pictures.md#规划发起方与剪辑中心)）；风格换成哪句话，测试读[样例](../../internal/videocut/domain/testdata/venus-style-planning.json)。
 - **比例**：新建作品固定以手动横屏开始，保留旧项目的自动模式。自动时由服务端按勾选的段的横竖多数算，横竖各半取横屏；成员选过之后变手动，不再重算。
+
+#### 播放副本
+
+Safari 在 FLAC、MP3 这类没有逐帧索引的文件里跳转会差几秒到二十秒，`currentTime` 却显示正确（[调查](../investigations/2026-12-30-venus-song-seek-in-safari.md)）。所以 `GET /songs/{id}/audio` 与 `GET /projects/{id}/song/audio` 只对 MP4 和 WAV 直接发原文件，其余的歌发一份解码出来的 WAV（[`venusplayback.go`](../../internal/videocut/app/venusplayback.go)）。按文件开头的字节判断，不看扩展名。
+
+比较过的做法：
+
+| 做法 | 结论 |
+|---|---|
+| **服务端解码成 WAV（选定）** | 位置由时间直接算出，各浏览器都准。没有编码延迟。用的是 FFmpeg Worker 已有的 PCM 解码，与 allin1 分析时的参数一样，所以副本的零点就是拍点的零点。代价是大：每分钟约 10 MB，4 分钟的歌约 42 MB |
+| 服务端转成 M4A（AAC） | 每分钟 1.5 到 2 MB。现有 Worker 只能输出分段 MP4，开头会多出一段编码延迟，歌里有封面图时还会带上视频轨；要改公共的 Worker，再重写索引。播放又多一次有损压缩 |
+| 网页整首解码后用 Web Audio 放 | 4 分钟的歌占约 85 MB 内存，要先下载完整首；播放头、音量和系统媒体键都要重写 |
+| 网页按浏览器修正位置 | 误差没有规律，修不了 |
+| 只给 FLAC 补 SEEKTABLE | 实测没有用 |
+
+- **什么时候做**：第一次有人听时做，这个请求等它做完，之后直接用。已经导入的歌和已有作品因此不用重新导入或重剪。开发服务器上 4 分钟的歌要 0.6 到 1.7 秒，实验 NAS 上没有测。同一首歌同时来的请求共用一次解码，浏览器中途离开不打断它。最多等 100 秒，低于产品服务等应答的 2 分钟。
+- **放在哪**：导入的歌放在 `songs/<sha256>/playback.wav`，随歌一起删，几位成员选同一首共用一份。曲库的歌放在 `catalog-playback/`，因为装曲库时会换掉整个 `catalog/`；文件名带 `id`、原文件的大小和修改时间，曲库换了文件就另做一份，不再用的在服务启动时删。20 首 4 分钟的歌都听过一遍约占 0.8 GB。写之前照常检查数据卷的保留空间。
+- **解码中断**：Worker 的 PCM 流正常结束和半途中断，读起来一样。副本比歌的时长短半秒以上时再解码一次，两次停在同一个采样才算完整。不能只比时长：没有 Xing 头的 MP3，时长是估计的，可能偏长。
+- **做不出来**：Worker 不在、超时或空间不够回答 503 `media_unavailable`，歌解不出来回答 422 `not_audio`，不退回原文件。成片页提示“音乐播放失败”，波形处可以重试；准备页提示试听失败，再点一次就重试。
+- **导出**：仍读原文件（`OpenVenusSong`），FFmpeg 取的位置是准的。
 
 ### 4. 开始生成后用 tus 把原片传进相册
 

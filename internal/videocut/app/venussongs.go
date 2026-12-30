@@ -83,10 +83,15 @@ type CatalogAudio struct {
 	File        *os.File
 	ContentType string
 	Tag         string
+	// seconds is how long the song is, by its header.
+	seconds float64
+	// playback is where an imported song's copy to play is (venusplayback.go);
+	// a catalog's song has its own, "" here.
+	playback string
 }
 
-// OpenCatalogSong opens a song of the catalog to listen to (试听); the
-// caller closes it.
+// OpenCatalogSong opens a song of the catalog, as installed; the caller
+// closes it. ListenCatalogSong is what a browser plays (试听).
 func (s *Store) OpenCatalogSong(id string) (CatalogAudio, error) {
 	song, ok := s.catalog.Song(id)
 	if !ok {
@@ -96,7 +101,7 @@ func (s *Store) OpenCatalogSong(id string) (CatalogAudio, error) {
 	if err != nil {
 		return CatalogAudio{}, err
 	}
-	return CatalogAudio{File: file, ContentType: audioType(song.File), Tag: "catalog-" + song.ID}, nil
+	return CatalogAudio{File: file, ContentType: audioType(song.File), Tag: "catalog-" + song.ID, seconds: song.Duration}, nil
 }
 
 // audioType is the media type of a song's file by its extension.

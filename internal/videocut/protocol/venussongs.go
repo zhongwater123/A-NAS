@@ -23,9 +23,9 @@ func (h *handler) catalog(w http.ResponseWriter, r *http.Request, _ accounts.Use
 
 // catalogSong serves a song of the catalog to listen to, with Range support.
 func (h *handler) catalogSong(w http.ResponseWriter, r *http.Request, _ accounts.User) {
-	audio, err := h.store.OpenCatalogSong(r.PathValue("songID"))
+	audio, err := h.store.ListenCatalogSong(r.Context(), r.PathValue("songID"))
 	if err != nil {
-		h.fail(w, r, err)
+		h.failAudio(w, r, err)
 		return
 	}
 	// A catalog replaced may keep a song's id for another file, so the
@@ -33,9 +33,20 @@ func (h *handler) catalogSong(w http.ResponseWriter, r *http.Request, _ accounts
 	h.serveAudio(w, r, audio)
 }
 
-// serveAudio sends a song's file, which it closes, with Range support. Both
-// a catalog song and a project's may be another file under the same
-// address later, so the browser asks again each time.
+// failAudio is fail, but for a browser that left while the song's copy to
+// play was made, as they do when another place in it is asked for: nothing
+// failed.
+func (h *handler) failAudio(w http.ResponseWriter, r *http.Request, err error) {
+	if r.Context().Err() != nil {
+		return
+	}
+	h.fail(w, r, err)
+}
+
+// serveAudio sends a song's file, or its copy to play (app/venusplayback.go),
+// which it closes, with Range support. Both a catalog song and a project's may
+// be another file under the same address later, so the browser asks again each
+// time.
 func (h *handler) serveAudio(w http.ResponseWriter, r *http.Request, audio app.CatalogAudio) {
 	defer func() { _ = audio.File.Close() }()
 	info, err := audio.File.Stat()
@@ -71,9 +82,9 @@ func (h *handler) importVenusSong(w http.ResponseWriter, r *http.Request, user a
 
 // venusSong serves the project's song to listen to, with Range support.
 func (h *handler) venusSong(w http.ResponseWriter, r *http.Request, user accounts.User) {
-	audio, err := h.store.OpenVenusSong(r.Context(), user.ID, r.PathValue("projectID"))
+	audio, err := h.store.ListenVenusSong(r.Context(), user.ID, r.PathValue("projectID"))
 	if err != nil {
-		h.fail(w, r, err)
+		h.failAudio(w, r, err)
 		return
 	}
 	// The project's song changes under the same URL as the member chooses.

@@ -179,6 +179,10 @@ func (s *Store) ProxyRow(ctx context.Context, id, assetID string) (state, reason
 // ProxiesDir is where Venus project id's proxies are kept.
 func (s *Store) ProxiesDir(id string) string { return proxyDir(s.root, id) }
 
+// TidyPlayback is what the service does with the songs' copies to play as it
+// starts.
+func (s *Store) TidyPlayback() error { return s.tidyPlayback() }
+
 // TakeExportPlace takes the background place as an export does, from the
 // proxy being made (#936); release lets it go.
 func (s *Store) TakeExportPlace(ctx context.Context) (release func(), err error) {

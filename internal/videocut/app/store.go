@@ -15,6 +15,8 @@ import (
 	"time"
 
 	lru "github.com/hashicorp/golang-lru/v2"
+	"golang.org/x/sync/singleflight"
+
 	"github.com/zhongwater123/A-NAS/internal/capacity"
 	"github.com/zhongwater123/A-NAS/internal/keylock"
 	"github.com/zhongwater123/A-NAS/internal/videocut/db"
@@ -36,6 +38,9 @@ type Store struct {
 	// songs serialises the song copies: a copy arriving and the copies
 	// no row names any more being removed.
 	songs sync.Mutex
+	// playbacks makes each song's copy to play once at a time, by its path
+	// (venusplayback.go).
+	playbacks singleflight.Group
 	// wake tells AnalyzeSongs a song arrived.
 	wake chan struct{}
 	// filmRender names how this release renders films (venusFilmRenderOf).
@@ -270,6 +275,11 @@ func (s *Store) StartWorkers(ctx context.Context) error {
 	// those of projects deleted while it stopped go (#936).
 	if err := s.tidyProxies(ctx); err != nil {
 		return err
+	}
+	// Copies to play are made again when they are asked for: one that cannot
+	// be removed now is no reason not to start.
+	if err := s.tidyPlayback(); err != nil {
+		s.logger.WarnContext(ctx, "removing unused song copies to play failed", "error", err)
 	}
 	s.soon(s.AnalyzeSongs)
 	s.soon(s.RunJobs)

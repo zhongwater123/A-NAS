@@ -33,6 +33,11 @@
   get:
     operationId: getVideoCutCatalogSongAudio
     summary: "One of the catalog's songs, to listen to before choosing it (试听), with Range support"
+    description: >-
+      What browsers play: a song in MP4 or WAV as it is, any other from a WAV of its samples, as Safari starts a FLAC or
+      an MP3 of changing bitrate in the wrong place. The first request for a song waits a few seconds while the WAV is
+      made. One that cannot be made is media_unavailable (503), or not_audio (422) when the song cannot be decoded; the
+      song's own file is not sent instead.
     parameters:
       - { $ref: "../components/videocut.yaml#/parameters/VideoCutSongID" }
       - { name: Range, in: header, schema: { type: string } }
@@ -42,6 +47,8 @@
       "304": { description: "The browser's copy, by its ETag, is still the song: asked again each time, as the file under the address may change." }
       "404": { $ref: "../components/common.yaml#/responses/ProductError" }
       "416": { description: The range is outside the song. }
+      "422": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "503": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/videocut/projects:
   get:
     operationId: listVideoCutProjects
@@ -317,6 +324,11 @@
   get:
     operationId: getVideoCutSongAudio
     summary: "The project's song, to listen to and for the film page's preview, with Range support"
+    description: >-
+      What browsers play: a song in MP4 or WAV as it is, any other from a WAV of its samples, as Safari starts a FLAC or
+      an MP3 of changing bitrate in the wrong place. The first request for a song waits a few seconds while the WAV is
+      made. One that cannot be made is media_unavailable (503), or not_audio (422) when the song cannot be decoded; the
+      song's own file is not sent instead.
     parameters:
       - { $ref: "../components/videocut.yaml#/parameters/VideoCutProjectID" }
       - { name: Range, in: header, schema: { type: string } }
@@ -326,6 +338,8 @@
       "304": { description: "The browser's copy, by its ETag, is still the song: asked again each time, as the file under the address may change." }
       "404": { $ref: "../components/common.yaml#/responses/ProductError" }
       "416": { description: The range is outside the song. }
+      "422": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "503": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/videocut/projects/{projectId}/heartbeat:
   post:
     operationId: reportVideoCutProject

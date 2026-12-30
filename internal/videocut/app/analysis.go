@@ -270,9 +270,16 @@ func (s *Store) decodeInto(ctx context.Context, file *os.File, pipe *os.File, ch
 		_, err = io.Copy(pipe, stream)
 		err = errors.Join(err, stream.Close())
 	}
-	switch {
-	case err == nil:
+	if err == nil {
 		return nil
+	}
+	return decodingError(err)
+}
+
+// decodingError is err, decoding a song failing: ErrNotAudio when the song is
+// the cause, else ErrMediaUnavailable.
+func decodingError(err error) error {
+	switch {
 	case errors.Is(err, ffmpegworker.ErrUnreadable), errors.Is(err, ffmpegworker.ErrInvalid), errors.Is(err, ffmpegworker.ErrTooLarge):
 		return fmt.Errorf("%w: %v", domain.ErrNotAudio, err)
 	}
