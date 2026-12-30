@@ -200,23 +200,26 @@ func TestVirtualDirectoriesOrganiseWithoutChangingAssets(t *testing.T) {
 	elsewhere := create(shared.ID, "", "Elsewhere")
 	asset := importPhoto(t, service, alice, private.ID, month.ID, "cat.png", encodePNG(1))
 
-	for name, tc := range map[string]struct{ err, want error }{
-		"a sibling's name":        {photoErr(service.CreateDirectory(ctx, alice, private.ID, "", "2026")), photos.ErrConflict},
-		"move beside its name":    {photoErr(service.UpdateDirectory(ctx, alice, inner.ID, photos.DirectoryUpdate{ParentID: new("")})), photos.ErrConflict},
-		"an invalid name":         {photoErr(service.CreateDirectory(ctx, alice, private.ID, "", "a/b")), photos.ErrInvalidName},
-		"move into itself":        {photoErr(service.UpdateDirectory(ctx, alice, year.ID, photos.DirectoryUpdate{ParentID: new(year.ID)})), photos.ErrConflict},
-		"move under its child":    {photoErr(service.UpdateDirectory(ctx, alice, year.ID, photos.DirectoryUpdate{ParentID: new(inner.ID)})), photos.ErrConflict},
-		"move to another library": {photoErr(service.UpdateDirectory(ctx, alice, inner.ID, photos.DirectoryUpdate{ParentID: new(elsewhere.ID)})), photos.ErrNotFound},
-		"delete with a photo":     {service.DeleteDirectory(ctx, alice, month.ID), photos.ErrConflict},
-		"delete with a directory": {service.DeleteDirectory(ctx, alice, year.ID), photos.ErrConflict},
-		// The rename sent along does not apply either.
-		"photo to another library": {photoErr(service.Update(ctx, alice, asset.ID,
-			photos.AssetUpdate{Name: new("dog.png"), DirectoryID: new(elsewhere.ID)})), photos.ErrNotFound},
-	} {
-		if !errors.Is(tc.err, tc.want) {
-			t.Errorf("%s: %v, want %v", name, tc.err, tc.want)
+	refused := func(what string, err, want error) {
+		t.Helper()
+		if !errors.Is(err, want) {
+			t.Fatalf("%s: %v, want %v", what, err, want)
 		}
 	}
+	into := func(id, parentID string) error {
+		return photoErr(service.UpdateDirectory(ctx, alice, id, photos.DirectoryUpdate{ParentID: new(parentID)}))
+	}
+	refused("a sibling's name", photoErr(service.CreateDirectory(ctx, alice, private.ID, "", "2026")), photos.ErrConflict)
+	refused("an invalid name", photoErr(service.CreateDirectory(ctx, alice, private.ID, "", "a/b")), photos.ErrInvalidName)
+	refused("move beside its name", into(inner.ID, ""), photos.ErrConflict)
+	refused("move into itself", into(year.ID, year.ID), photos.ErrConflict)
+	refused("move under its child", into(year.ID, inner.ID), photos.ErrConflict)
+	refused("move to another library", into(inner.ID, elsewhere.ID), photos.ErrNotFound)
+	refused("delete with a photo", service.DeleteDirectory(ctx, alice, month.ID), photos.ErrConflict)
+	refused("delete with a directory", service.DeleteDirectory(ctx, alice, year.ID), photos.ErrConflict)
+	// The rename sent along does not apply either.
+	refused("photo to another library", photoErr(service.Update(ctx, alice, asset.ID,
+		photos.AssetUpdate{Name: new("dog.png"), DirectoryID: new(elsewhere.ID)})), photos.ErrNotFound)
 	level := func(directoryID string, directory photos.Directory, assets ...photos.Asset) {
 		t.Helper()
 		listing, err := service.ListDirectory(ctx, alice, private.ID, directoryID, "", 0)
@@ -228,15 +231,32 @@ func TestVirtualDirectoriesOrganiseWithoutChangingAssets(t *testing.T) {
 	level(year.ID, month)
 	level(month.ID, inner, asset)
 
-	moved, err := service.Update(ctx, alice, asset.ID, photos.AssetUpdate{Name: new("kitten.png"), DirectoryID: new(year.ID)})
-	asset.Name, asset.DirectoryID = "kitten.png", year.ID
-	if err != nil || !reflect.DeepEqual(moved, asset) {
-		t.Fatalf("Update() = %+v, %v; want %+v", moved, err, asset)
+	// Moving and renaming, together and alone: neither changes the other.
+	for _, to := range []struct {
+		update            photos.AssetUpdate
+		name, directoryID string
+	}{
+		{photos.AssetUpdate{Name: new("dog.png"), DirectoryID: new("")}, "dog.png", ""},
+		{photos.AssetUpdate{DirectoryID: new(year.ID)}, "dog.png", year.ID},
+		{photos.AssetUpdate{Name: new("kitten.png")}, "kitten.png", year.ID},
+	} {
+		asset.Name, asset.DirectoryID = to.name, to.directoryID
+		if got, err := service.Update(ctx, alice, asset.ID, to.update); err != nil || !reflect.DeepEqual(got, asset) {
+			t.Fatalf("Update() = %+v, %v; want %+v", got, err, asset)
+		}
 	}
-	movedInner, err := service.UpdateDirectory(ctx, alice, inner.ID, photos.DirectoryUpdate{Name: new("Inner"), ParentID: new(year.ID)})
-	inner.Name, inner.ParentID = "Inner", year.ID
-	if err != nil || !reflect.DeepEqual(movedInner, inner) {
-		t.Fatalf("UpdateDirectory() = %+v, %v; want %+v", movedInner, err, inner)
+	for _, to := range []struct {
+		update         photos.DirectoryUpdate
+		name, parentID string
+	}{
+		{photos.DirectoryUpdate{Name: new("Inner"), ParentID: new(year.ID)}, "Inner", year.ID},
+		{photos.DirectoryUpdate{Name: new("Innermost")}, "Innermost", year.ID},
+		{photos.DirectoryUpdate{ParentID: new("")}, "Innermost", ""},
+	} {
+		inner.Name, inner.ParentID = to.name, to.parentID
+		if got, err := service.UpdateDirectory(ctx, alice, inner.ID, to.update); err != nil || !reflect.DeepEqual(got, inner) {
+			t.Fatalf("UpdateDirectory() = %+v, %v; want %+v", got, err, inner)
+		}
 	}
 
 	// A photo in the trash does not keep its directory, and is restored

@@ -36,44 +36,52 @@ func rationalTag(id uint16, parts ...uint32) tiffTag {
 }
 
 // exifTags are the entries of a picture's EXIF: of its first directory and of
-// the Exif and GPS directories, which are left out when empty.
-type exifTags struct{ ifd0, exif, gps []tiffTag }
+// the Exif and GPS directories, which are left out when empty. bigEndian turns
+// the entries, as an iPhone writes them, but not the bytes of their values.
+type exifTags struct {
+	ifd0, exif, gps []tiffTag
+	bigEndian       bool
+}
 
 // withEXIF puts an APP1 segment with the tags into a JPEG file.
 func withEXIF(picture []byte, tags exifTags) []byte {
-	le := binary.LittleEndian
+	order, mark := binary.AppendByteOrder(binary.LittleEndian), "Exif\x00\x00II"
+	if tags.bigEndian {
+		order, mark = binary.BigEndian, "Exif\x00\x00MM"
+	}
 	// A directory at an offset, followed by the values too long for its entries.
 	directory := func(at int, entries ...tiffTag) []byte {
 		slices.SortFunc(entries, func(a, b tiffTag) int { return cmp.Compare(a.id, b.id) })
-		out, values := le.AppendUint16(nil, uint16(len(entries))), []byte(nil)
+		out, values := order.AppendUint16(nil, uint16(len(entries))), []byte(nil)
 		valuesAt := at + 2 + 12*len(entries) + 4
 		for _, entry := range entries {
-			out = le.AppendUint16(le.AppendUint16(out, entry.id), entry.kind)
-			out = le.AppendUint32(out, entry.count)
+			out = order.AppendUint16(order.AppendUint16(out, entry.id), entry.kind)
+			out = order.AppendUint32(out, entry.count)
 			if len(entry.value) <= 4 {
 				out = append(append(out, entry.value...), make([]byte, 4-len(entry.value))...)
 				continue
 			}
-			out = le.AppendUint32(out, uint32(valuesAt+len(values)))
+			out = order.AppendUint32(out, uint32(valuesAt+len(values)))
 			values = append(values, entry.value...)
 			values = append(values, make([]byte, len(values)%2)...)
 		}
-		return append(le.AppendUint32(out, 0), values...)
+		return append(order.AppendUint32(out, 0), values...)
 	}
 	first := func(exifAt, gpsAt int) []byte {
 		entries := slices.Clone(tags.ifd0)
 		if len(tags.exif) > 0 {
-			entries = append(entries, tiffTag{0x8769, 4, 1, le.AppendUint32(nil, uint32(exifAt))})
+			entries = append(entries, tiffTag{0x8769, 4, 1, order.AppendUint32(nil, uint32(exifAt))})
 		}
 		if len(tags.gps) > 0 {
-			entries = append(entries, tiffTag{0x8825, 4, 1, le.AppendUint32(nil, uint32(gpsAt))})
+			entries = append(entries, tiffTag{0x8825, 4, 1, order.AppendUint32(nil, uint32(gpsAt))})
 		}
 		return directory(8, entries...)
 	}
 	exifAt := 8 + len(first(0, 0))
 	exif := directory(exifAt, tags.exif...)
 	gpsAt := exifAt + len(exif)
-	segment := slices.Concat([]byte("Exif\x00\x00II*\x00\x08\x00\x00\x00"), first(exifAt, gpsAt), exif, directory(gpsAt, tags.gps...))
+	header := order.AppendUint32(order.AppendUint16([]byte(mark), 42), 8)
+	segment := slices.Concat(header, first(exifAt, gpsAt), exif, directory(gpsAt, tags.gps...))
 	return slices.Concat(picture[:2], []byte{0xff, 0xe1}, binary.BigEndian.AppendUint16(nil, uint16(len(segment)+2)), segment, picture[2:])
 }
 

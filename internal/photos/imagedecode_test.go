@@ -31,7 +31,12 @@ func TestImageDecodeBudget(t *testing.T) {
 		{"8 bits over", color.RGBAModel, 8192, 8193, ErrTooLarge},
 		{"16 bits", color.RGBA64Model, 8192, 4096, nil},
 		{"16 bits over", color.NRGBA64Model, 8192, 4097, ErrTooLarge},
-		{"grey is resized in colour", color.GrayModel, 8192, 8193, ErrTooLarge},
+		// Resizing takes four bytes a pixel, however few the file has.
+		{"grey over", color.GrayModel, 8192, 8193, ErrTooLarge},
+		{"16-bit grey over", color.Gray16Model, 8192, 8193, ErrTooLarge},
+		{"palette over", color.Palette{color.Black}, 8192, 8193, ErrTooLarge},
+		{"JPEG over", color.YCbCrModel, 8192, 8193, ErrTooLarge},
+		{"CMYK JPEG over", color.CMYKModel, 8192, 8193, ErrTooLarge},
 		{"longest side", color.RGBAModel, 65535, 1, nil},
 		{"thin", color.RGBAModel, 1, 65536, ErrTooLarge},
 		{"overflow", color.RGBAModel, math.MaxInt, math.MaxInt, ErrTooLarge},
@@ -122,6 +127,9 @@ func TestLocalImageDecodersShareOneSlot(t *testing.T) {
 	if _, _, _, err := service.renderPhoto(ctx, open("large", header), 1, 512, 82); !errors.Is(err, ErrTooLarge) {
 		t.Errorf("renderPhoto() over the budget = %v, want ErrTooLarge", err)
 	}
+	if _, _, err := renderSearchImage(ctx, header); !errors.Is(err, ErrTooLarge) {
+		t.Errorf("renderSearchImage() over the budget = %v, want ErrTooLarge", err)
+	}
 	if class := decodeFailure(ErrTooLarge); class != jobErrorUndecodable {
 		t.Errorf("a job over the budget fails as %q; no later attempt can help it", class)
 	}
@@ -130,8 +138,12 @@ func TestLocalImageDecodersShareOneSlot(t *testing.T) {
 // Here the panic comes from a service without a store, before the header is
 // read; one of a header's decoder is handled the same way.
 func TestAnUploadWhoseHeaderPanicsIsUnsupported(t *testing.T) {
+	panics := imagetest.LoggedPanics(t)
 	var s Service
 	if _, err := s.readMetadata(stagedObject{name: "staged", mediaType: "image/png"}); !errors.Is(err, ErrUnsupportedType) {
 		t.Fatalf("readMetadata() error = %v, want ErrUnsupportedType", err)
+	}
+	if logged := panics(); len(logged) != 1 || logged[0].Decoder != "photo import" {
+		t.Fatalf("logged %+v, want the panic of the photo import", logged)
 	}
 }

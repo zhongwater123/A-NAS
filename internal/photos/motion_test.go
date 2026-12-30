@@ -84,9 +84,16 @@ WHERE o.media_type LIKE 'video/%'`).Scan(&videoJobs); err != nil || videoJobs !=
 	}
 }
 
-// appleJPEG is a photo whose EXIF has Apple's maker note with a Live Photo's
-// content identifier.
+// appleJPEG is a photo as an iPhone writes it: big-endian EXIF with Apple's
+// maker note, which has a Live Photo's content identifier.
 func appleJPEG(t testing.TB, id string) []byte {
+	return withEXIF(jpegBytes(t), exifTags{
+		ifd0: []tiffTag{asciiTag(0x010f, "Apple")}, exif: []tiffTag{appleNote(t, id)}, bigEndian: true,
+	})
+}
+
+// appleNote is the maker note, whose byte order is its own.
+func appleNote(t testing.TB, id string) tiffTag {
 	if len(id) < 1 || len(id) > 100 {
 		t.Fatal("invalid fixture identifier")
 	}
@@ -99,9 +106,7 @@ func appleJPEG(t testing.TB, id string) []byte {
 		note = append(binary.BigEndian.AppendUint32(note, 32), 0, 0, 0, 0)
 		note = append(append(note, id...), 0)
 	}
-	return withEXIF(jpegBytes(t), exifTags{
-		ifd0: []tiffTag{asciiTag(0x010f, "Apple")}, exif: []tiffTag{{0x927c, 7, uint32(len(note)), note}},
-	})
+	return tiffTag{0x927c, 7, uint32(len(note)), note}
 }
 
 func FuzzAppleJPEGContentID(f *testing.F) {
@@ -132,9 +137,8 @@ func heifBox(kind string, body []byte) []byte {
 	return slices.Concat(binary.BigEndian.AppendUint32(nil, uint32(8+len(body))), []byte(kind), body)
 }
 
-// appleHEIC is a HEIC photo with the EXIF of appleJPEG.
-func appleHEIC(t *testing.T, id string) []byte {
-	jpeg := appleJPEG(t, id)
+// heicOf is a HEIC photo with the EXIF of a JPEG.
+func heicOf(jpeg []byte) []byte {
 	tiff := jpeg[12 : 4+int(binary.BigEndian.Uint16(jpeg[4:6]))]
 	return append(heicBytes(1), heifBox("Exif", append(make([]byte, 4), tiff...))...)
 }
@@ -153,6 +157,7 @@ func TestAppleContentIdentifiersPairAndRejectMismatch(t *testing.T) {
 	}
 	silentPicture := motionProbe()
 	silentPicture.Streams = nil
+	littleEndian := withEXIF(jpegBytes(t), exifTags{exif: []tiffTag{appleNote(t, liveID)}})
 	for _, tc := range []struct {
 		name   string
 		still  []byte
@@ -163,7 +168,9 @@ func TestAppleContentIdentifiersPairAndRejectMismatch(t *testing.T) {
 		{name: "no identifiers", still: jpegBytes(t), movie: "live.MOV", probe: motionProbe()},
 		{name: "short identifier", still: appleJPEG(t, "abc"), movie: "live.mov", probe: liveProbe("abc")},
 		{name: "usual identifier", still: appleJPEG(t, liveID), movie: "live.mov", probe: liveProbe(liveID)},
-		{name: "HEIC", still: appleHEIC(t, liveID), movie: "live.mov", probe: liveProbe(liveID)},
+		{name: "HEIC", still: heicOf(appleJPEG(t, liveID)), movie: "live.mov", probe: liveProbe(liveID)},
+		{name: "little-endian", still: littleEndian, movie: "live.mov", probe: liveProbe(liveID)},
+		{name: "little-endian HEIC", still: heicOf(littleEndian), movie: "live.mov", probe: liveProbe(liveID)},
 		{name: "as long as allowed", still: jpegBytes(t), movie: "live.mov", probe: lasting(30)},
 		{name: "another photo's video", still: appleJPEG(t, "abc"), movie: "live.mov", probe: liveProbe("bad"), refuse: true},
 		{name: "only the still has one", still: appleJPEG(t, "abc"), movie: "live.mov", probe: liveProbe(""), refuse: true},
