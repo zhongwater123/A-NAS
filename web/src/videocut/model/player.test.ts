@@ -387,6 +387,86 @@ describe("the fade at the film's end", () => {
   });
 });
 
+describe("the song's fades", () => {
+  // A film of ten seconds, starting 20 s into its song.
+  function tenSeconds() {
+    const pool = previewPool([1, 1], [{ end: 5 }, { start: 5, end: 10 }], { songFrom: 20 });
+    pool.player.setFilm({ workId, shots: pool.shots, duration: 10, songFrom: 20 });
+    return pool;
+  }
+
+  it("fades the song in and out with the playhead, on timeupdate alone, and in again when played again", () => {
+    // A hidden page draws no frames.
+    vi.spyOn(window, "requestAnimationFrame").mockReturnValue(0);
+    const { player, audio, store, close } = tenSeconds();
+    expect(audio.volume).toBe(0);
+    player.play();
+    for (const [t, volume] of [
+      [0.15, 0.5],
+      [0.3, 1],
+      [7.5, 1],
+      [8.75, 0.5],
+      [9.75, 0.1],
+      [10, 0],
+    ]) {
+      songAt(audio, 20 + t);
+      expect(audio.volume).toBeCloseTo(volume);
+    }
+    expect(player.getView().playing).toBe(false);
+    player.play();
+    expect(store.get().playhead).toBe(0);
+    expect(audio.volume).toBe(0);
+    songAt(audio, 21);
+    expect(audio.volume).toBe(1);
+    close();
+  });
+
+  it("is as loud as the playhead's place says while paused, dragged or jumped to, muted or not", () => {
+    const { player, audio, store, close } = tenSeconds();
+    audio.muted = true;
+    player.play();
+    songAt(audio, 28.75);
+    player.pause();
+    expect(audio.volume).toBeCloseTo(0.5);
+    store.set({ dragging: true });
+    store.set({ playhead: 9.5 });
+    expect(audio.volume).toBeCloseTo(0.2);
+    store.set({ playhead: 4 });
+    store.set({ dragging: false });
+    expect(audio.volume).toBe(1);
+    player.play();
+    expect(audio.volume).toBe(1);
+    expect(audio.muted).toBe(true);
+    close();
+  });
+
+  it("goes quieter at once on a jump, and louder only once the song is there", () => {
+    const { player, audio, store, close } = tenSeconds();
+    player.play();
+    songAt(audio, 29.5);
+    const seeking = vi.spyOn(audio, "seeking", "get").mockReturnValue(true);
+    store.set({ playhead: 5 });
+    audio.dispatchEvent(new Event("timeupdate"));
+    expect(audio.volume).toBeCloseTo(0.2);
+    seeking.mockReturnValue(false);
+    audio.dispatchEvent(new Event("seeked"));
+    expect(audio.volume).toBe(1);
+    seeking.mockReturnValue(true);
+    store.set({ playhead: 0 });
+    expect(audio.volume).toBe(0);
+    close();
+  });
+
+  it("follows the film's length when an edit changes it", () => {
+    const { player, audio, store, shots, close } = tenSeconds();
+    store.set({ playhead: 6 });
+    expect(audio.volume).toBe(1);
+    player.setFilm({ workId, shots, duration: 7.25, songFrom: 20 });
+    expect(audio.volume).toBeCloseTo(0.5);
+    close();
+  });
+});
+
 describe("transitions", () => {
   // Three shots of videos long enough to go on either side; the second dissolves in from 0.8 to 1.2.
   function dissolving(coming: Partial<Timeline["shots"][number]> = {}) {

@@ -29,6 +29,7 @@
 // elements and data (docs/specs/videocut-web-layers.md, step 5).
 import type { ProjectAsset, Shot } from "../api/client";
 import { rateOf, SAME, SLOWEST, shotAt, shotIndexAt, sourceAt } from "../lib/shots";
+import { songGain } from "../lib/songFade";
 import { blendStyles, dimmed, litAt, NO_BLEND, runAt } from "../lib/transitions";
 import { projectSongURL, proxyURL, releaseMedia } from "./media";
 
@@ -357,6 +358,7 @@ export class FilmPlayer {
     };
     on(audio, "timeupdate", () => this.tick());
     on(audio, "ended", () => this.finish());
+    on(audio, "seeked", () => this.level());
     // A song that cannot be loaded, or breaks off as it plays, is told now,
     // paused or not (PRD A.3: 配乐加载或播放失败); play pressed on it later
     // is refused and told again.
@@ -447,6 +449,7 @@ export class FilmPlayer {
     if (!before || before.workId !== film.workId || before.songFrom !== film.songFrom) {
       this.seek(this.store.get().playhead);
     } else {
+      this.level();
       this.show(this.written, true);
     }
   }
@@ -600,7 +603,23 @@ export class FilmPlayer {
   // written, and it would seek the song back to it.
   private write(t: number) {
     this.written = t;
+    this.level();
     this.store.set({ playhead: t, ...this.turnTo(t) });
+  }
+
+  // level sets how loud the song is where the playhead is. It is written with
+  // every playhead, so a hidden page, which draws no frames, still fades by
+  // the song's timeupdate, some four times a second. The element's own volume
+  // leaves the song's clock alone, which Web Audio's output would add a delay
+  // to. A seek may let a little of the place left be heard: quieter is set at
+  // once, louder only once the seek is done. Muting is the element's muted,
+  // not touched here.
+  private level() {
+    const { audio, film } = this;
+    if (!audio || !film) return;
+    const gain = songGain(this.written, film.duration);
+    if (audio.seeking && gain > audio.volume) return;
+    audio.volume = gain;
   }
 
   // turnTo is the change that shows the playhead's part on the shot track

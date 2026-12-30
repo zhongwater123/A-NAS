@@ -63,7 +63,7 @@ const (
 	// far inside 64 bits.
 	stillSlow   = 1e5
 	filmFadeIn  = 0.3
-	filmFadeOut = 2.5
+	filmFadeOut = 2.5 // seconds, as filmFadeIn; the film page's preview fades as long: web/src/videocut/lib/songFade.ts
 	editThreads = 4
 	// backgroundNice lowers FFmpeg below playback; raising one's own nice
 	// value needs no privilege.
