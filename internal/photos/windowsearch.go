@@ -108,27 +108,9 @@ func (s *Service) SearchWindows(ctx context.Context, owner Principal, grantID st
 		}
 		return matches, nil
 	}
-	info, err := s.queryEncoder(ctx)
+	identity, vectors, err := s.encodeWindowQueries(ctx, queries, identities)
 	if err != nil {
 		return nil, err
-	}
-	identity := windowsIdentity(info.Model, info.Dimensions)
-	for other := range identities {
-		if other != identity {
-			return nil, ErrWindowModelMismatch
-		}
-	}
-	vectors := make([][]float32, len(queries))
-	encoded := map[string][]float32{}
-	for i, query := range queries {
-		if vectors[i] = encoded[query]; vectors[i] != nil {
-			continue
-		}
-		vector, err := s.encodeQuery(ctx, info, query)
-		if err != nil {
-			return nil, err
-		}
-		vectors[i], encoded[query] = vector, vector
 	}
 	ranked, err := s.rankWindows(ctx, identity, videos, vectors, k)
 	if err != nil {
@@ -144,6 +126,60 @@ func (s *Service) SearchWindows(ctx context.Context, owner Principal, grantID st
 		matches[i] = matches[i][:min(len(matches[i]), k)]
 	}
 	return matches, nil
+}
+
+// encodeWindowQueries returns the vectors of queries and the identity of the
+// windows they compare with, which all of identities must be. A member waits
+// for it: a card's description the Worker is busy with makes way.
+func (s *Service) encodeWindowQueries(ctx context.Context, queries []string, identities map[string]bool) (string, [][]float32, error) {
+	defer s.ai.search()()
+	info, err := s.queryEncoder(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	identity := windowsIdentity(info.Model, info.Dimensions)
+	for other := range identities {
+		if other != identity {
+			return "", nil, ErrWindowModelMismatch
+		}
+	}
+	vectors := make([][]float32, len(queries))
+	encoded := map[string][]float32{}
+	for i, query := range queries {
+		if vectors[i] = encoded[query]; vectors[i] != nil {
+			continue
+		}
+		vector, err := s.encodeQuery(ctx, info, query)
+		if err != nil {
+			return "", nil, err
+		}
+		vectors[i], encoded[query] = vector, vector
+	}
+	return identity, vectors, nil
+}
+
+// PrepareWindowSearch starts what SearchWindows needs ahead of a search, the
+// AI Worker with the text encoder and the vector index, and answers once the
+// encoder runs. Asked again within a minute, it keeps both from stopping when
+// idle.
+func (s *Service) PrepareWindowSearch(ctx context.Context, owner Principal, grantID string) error {
+	if err := s.usableGrant(ctx, owner, grantID); err != nil {
+		return err
+	}
+	s.PrepareVectors()
+	_, err := s.queryEncoder(ctx)
+	return err
+}
+
+// ReleaseBackgroundModels unloads the models background AI work loaded, not
+// the text encoder a search needs, and reports whether there were any. That
+// work loads them again once its gate finds the memory.
+func (s *Service) ReleaseBackgroundModels(ctx context.Context) (bool, error) {
+	detector, ok := s.embedder.(Detector)
+	if !ok {
+		return false, nil
+	}
+	return s.ai.yieldModels(ctx, detector)
 }
 
 // searchedVideos reads the grant's videos as its owner sees them now: those

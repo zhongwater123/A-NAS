@@ -113,3 +113,6 @@ func SetAfterUploadImport(f func(uploadID string)) func() {
 	afterUploadImport = f
 	return func() { afterUploadImport = nil }
 }
+
+// UseEmbedder makes searches ask embedder.
+func UseEmbedder(s *Service, embedder Embedder) { s.embedder = embedder }

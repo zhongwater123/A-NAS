@@ -494,6 +494,85 @@ func TestSomeoneUsingTheLibraryHangsUpADescription(t *testing.T) {
 	}
 }
 
+// heldEncoder is the Worker as a search finds it: it answers once it may,
+// after the description it is busy with.
+type heldEncoder struct {
+	*describingEmbedder
+	asked, free chan struct{}
+}
+
+func (h heldEncoder) Info(ctx context.Context) (photos.EmbedderInfo, error) {
+	close(h.asked)
+	select {
+	case <-h.free:
+		return h.describingEmbedder.Info(ctx)
+	case <-ctx.Done():
+		return photos.EmbedderInfo{}, ctx.Err()
+	}
+}
+
+// A search of windows hangs up the description the Worker is busy with: its
+// job goes back without a spent attempt and the models stay loaded. None
+// starts while the search waits, and afterwards the card is described.
+func TestASearchOfWindowsHangsUpADescription(t *testing.T) {
+	f := newDescribeFixture(t)
+	f.embedder.blockDescribing, f.embedder.describing = true, make(chan struct{}, 1)
+	worker := heldEncoder{f.embedder, make(chan struct{}), make(chan struct{})}
+	photos.UseEmbedder(f.service, worker)
+	released := len(f.embedder.releases())
+	done := make(chan error, 1)
+	go func() {
+		processed, err := f.service.ProcessAIJob(context.Background(), f.embedder, f.gate)
+		if err == nil && processed {
+			err = errors.New("the description was finished")
+		}
+		done <- err
+	}()
+	<-f.embedder.describing
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	searched := make(chan error, 1)
+	go func() {
+		found, err := f.service.SearchWindows(ctx, granting(namedAlice), f.grant.ID, []string{"海边"}, 5)
+		if err == nil && (len(found) != 1 || len(found[0]) != 5) {
+			err = fmt.Errorf("found %v", found)
+		}
+		searched <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("the description went on in front of the search")
+	}
+	<-worker.asked
+	var state string
+	var attempts int
+	if err := catalog(t, f.root).QueryRow("SELECT state, attempts FROM jobs WHERE derivation = ?", describeJob).Scan(&state, &attempts); err != nil ||
+		state != "pending" || attempts != 0 {
+		t.Fatalf("the job after the hang-up: %s, %d attempts, %v", state, attempts, err)
+	}
+	if releases := f.embedder.releases(); len(releases) != released {
+		t.Fatalf("releases = %v; a search must not unload the reader", releases)
+	}
+	f.embedder.dmu.Lock()
+	f.embedder.blockDescribing = false
+	f.embedder.dmu.Unlock()
+	calls := f.embedder.calls()
+	if processed, err := f.service.ProcessAIJob(ctx, f.embedder, f.gate); processed || err != nil || f.embedder.calls() != calls {
+		t.Fatalf("while the search waits: processed %v, %v, %d descriptions started", processed, err, f.embedder.calls()-calls)
+	}
+	close(worker.free)
+	if err := <-searched; err != nil {
+		t.Fatal(err)
+	}
+	if rounds := processAI(t, f.service, f.embedder, f.gate); rounds != 2 || len(f.descriptions(t)) != 2 {
+		t.Fatalf("after the search: %d rounds, %d descriptions", rounds, len(f.descriptions(t)))
+	}
+}
+
 func TestRetryStartsOnlyTheFailedCardOver(t *testing.T) {
 	f := newDescribeFixture(t)
 	f.embedder.answer = func(call int, _ photos.CardLayout) (json.RawMessage, error) {
