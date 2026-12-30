@@ -73,7 +73,7 @@
    - 预期：输出 `<输出目录>/catalog.json: <首数> songs`。输出目录里是 `catalog.json` 和按 `id` 改了名的原曲。脚本用 `ffprobe` 量每首歌的时长，用 `ffmpeg` 量每 0.1 秒的音量（`energy`，成片页的波形，也用来[找副歌](../specs/venus-pick-by-pictures.md#1-三种长度)）。
    - 已装的曲库没有 `energy` 时，成片页的音乐轨显示“波形加载失败”，副歌只按 allin1 的标注，不影响播放和导出。不用重新生成：把目标机器的曲库目录拷出来，运行 `scripts/videocut-catalog.py --energy <曲库目录>` 补上，再按下面的步骤装回去。
    - **先更新剪辑服务，再装带 `energy` 的曲库。** 旧版剪辑服务不认识这一项，会拒绝整份清单（日志里 `the song catalog is not served`）。软件退回旧版时，曲库也要换回没有 `energy` 的备份。
-   - **只换顺序或固定显示的歌**，不用重新生成：把目标机器的曲库目录整个拷出来，改 `catalog.json` 里 `songs` 的顺序和 `pinned`、`tempo`，再按下面的步骤装回去。2026-12-30 之前的剪辑服务总把固定显示的三首按快、中、慢提前，所以**先更新剪辑服务，再换清单**：旧版读新清单不会报错，只是顺序不对（下方“当前歌单”会显示成 Fortnight、Symphony、Forever、All My Days）。改成“当前歌单”前四首的命令（从 2026-12-11 的清单改起，后面的歌不变）：
+   - **只换顺序或固定显示的歌**，不用重新生成：把目标机器的曲库目录连同原曲整个拷出来，就地改 `catalog.json` 里 `songs` 的顺序和 `pinned`、`tempo`，再把这个目录当作输出目录，按下面的步骤装回去（安装会换掉整个目录，缺了原曲就不提供曲库）。2026-12-30 之前的剪辑服务总把固定显示的三首按快、中、慢提前，所以**先更新剪辑服务，再换清单**：旧版读新清单不会报错，只是顺序不对（下方“当前歌单”会显示成 Fortnight、Symphony、Forever、All My Days）。改成“当前歌单”前四首的命令（`old/` 是拷出来的目录；从 2026-12-11 的清单改起，后面的歌不变）：
 
      ```bash
      jq --indent 1 '["fortnight", "forever", "symphony", "all-my-days"] as $first
@@ -81,7 +81,7 @@
        | .songs |= ([$first[] as $id | .[] | select(.id == $id)] + map(select(.id | IN($first[]) | not)))
        | .songs |= map(if .id == "symphony" then .pinned = true | .tempo = "fast"
                        elif .id == "all-my-days" then .pinned = false | del(.tempo) else . end)' \
-       old/catalog.json > <输出目录>/catalog.json
+       old/catalog.json > old/catalog.json.new && mv old/catalog.json.new old/catalog.json
      ```
 
 4. **装到开发机**：停掉 anas-api，删掉 `<数据卷>/videocut/catalog/` 里的演示曲库，把输出目录里的文件复制进去，再启动 anas-api。
