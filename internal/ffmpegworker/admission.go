@@ -35,8 +35,14 @@ const (
 	// It waits for a slot for as long as its context lives, so a busy worker
 	// never fails it.
 	Background
+	// Analysis is background work a member waits for: the montage center's
+	// analysis of a project's videos, two at once where the machine is large
+	// enough (photoservice.MontageLanes). It waits as Background does and
+	// takes at most one of Background's slots, so thumbnails and preview
+	// proxies keep the other, and one of the streams' while none plays.
+	Analysis
 
-	priorities = Background + 1
+	priorities = Analysis + 1
 )
 
 // Slots is how many requests use the worker at once across every process
@@ -48,7 +54,7 @@ const Slots = 8
 // someone waiting for a preview, and background work takes at most two, so a
 // person never queues behind a thumbnail. Each takes the highest free slot
 // within its reach, leaving the lower ones to the others.
-var reach = [priorities]int{Interactive: Slots, Streaming: Slots - 2, Background: 2}
+var reach = [priorities]int{Interactive: Slots, Streaming: Slots - 2, Background: 2, Analysis: 3}
 
 // waits says how long a request queues for a slot.
 type waits struct {
@@ -63,7 +69,7 @@ type waits struct {
 
 var defaultWaits = waits{
 	patience: [priorities]time.Duration{Interactive: 20 * time.Second, Streaming: 5 * time.Second},
-	poll:     [priorities]time.Duration{Interactive: 50 * time.Millisecond, Streaming: 100 * time.Millisecond, Background: time.Second},
+	poll:     [priorities]time.Duration{Interactive: 50 * time.Millisecond, Streaming: 100 * time.Millisecond, Background: time.Second, Analysis: time.Second},
 }
 
 type priorityKey struct{}
@@ -91,7 +97,7 @@ func working(ctx context.Context) (context.Context, context.CancelFunc) {
 }
 
 func priorityOf(ctx context.Context, op string) Priority {
-	if priority, ok := ctx.Value(priorityKey{}).(Priority); ok && priority >= Interactive && priority <= Background {
+	if priority, ok := ctx.Value(priorityKey{}).(Priority); ok && priority >= Interactive && priority < priorities {
 		return priority
 	}
 	if op == OpStream || op == OpAudio {
@@ -114,6 +120,9 @@ type admission struct {
 	checked bool
 	held    [Slots]bool
 	files   [Slots]*os.File
+	// analysing is whether Analysis holds one of Background's slots. Only
+	// the photo service analyses, so this process knows.
+	analysing bool
 	// freed is closed, and replaced, whenever this process frees a slot.
 	freed chan struct{}
 }
@@ -144,7 +153,7 @@ func (a *admission) acquire(ctx context.Context, priority Priority) (func(), err
 	ticker := time.NewTicker(a.waits.poll[priority])
 	defer ticker.Stop()
 	for {
-		release, freed, err := a.take(reach[priority])
+		release, freed, err := a.take(priority)
 		if release != nil || err != nil {
 			return release, err
 		}
@@ -159,9 +168,9 @@ func (a *admission) acquire(ctx context.Context, priority Priority) (func(), err
 	}
 }
 
-// take holds the highest free slot below reach, or returns a channel closed
-// once this process frees one.
-func (a *admission) take(reach int) (func(), <-chan struct{}, error) {
+// take holds the highest free slot within priority's reach, or returns a
+// channel closed once this process frees one.
+func (a *admission) take(priority Priority) (func(), <-chan struct{}, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if !a.checked && a.dir != "" {
@@ -170,8 +179,8 @@ func (a *admission) take(reach int) (func(), <-chan struct{}, error) {
 		}
 	}
 	a.checked = true
-	for slot := reach - 1; slot >= 0; slot-- {
-		if a.held[slot] {
+	for slot := reach[priority] - 1; slot >= 0; slot-- {
+		if a.held[slot] || priority == Analysis && !a.analyses(slot) {
 			continue
 		}
 		if a.dir != "" {
@@ -184,10 +193,44 @@ func (a *admission) take(reach int) (func(), <-chan struct{}, error) {
 			}
 		}
 		a.held[slot] = true
+		ofBackground := priority == Analysis && slot < reach[Background]
+		a.analysing = a.analysing || ofBackground
 		var once sync.Once
-		return func() { once.Do(func() { a.release(slot) }) }, nil, nil
+		return func() { once.Do(func() { a.release(slot, ofBackground) }) }, nil, nil
 	}
 	return nil, a.freed, nil
+}
+
+// analyses reports whether Analysis may take slot: the streams' one it
+// reaches while no stream plays, and otherwise one of Background's at a time.
+func (a *admission) analyses(slot int) bool {
+	if slot < reach[Background] {
+		return !a.analysing
+	}
+	return !a.streaming()
+}
+
+// streaming reports whether a stream plays in any process, or something else
+// holds a slot that streams take before the one Analysis reaches. A slot it
+// cannot look at counts as free; taking one says what is wrong.
+func (a *admission) streaming() bool {
+	for slot := reach[Analysis]; slot < reach[Streaming]; slot++ {
+		if a.held[slot] {
+			return true
+		}
+		if a.dir == "" {
+			continue
+		}
+		locked, err := a.lock(slot)
+		if err != nil {
+			continue
+		}
+		if !locked {
+			return true
+		}
+		_ = unix.Flock(int(a.files[slot].Fd()), unix.LOCK_UN)
+	}
+	return false
 }
 
 // lock takes slot's file lock unless another process holds it. A slot file
@@ -208,13 +251,17 @@ func (a *admission) lock(slot int) (bool, error) {
 	return err == nil, err
 }
 
-func (a *admission) release(slot int) {
+// release frees slot; analysed says that Analysis held one of Background's.
+func (a *admission) release(slot int, analysed bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.dir != "" {
 		_ = unix.Flock(int(a.files[slot].Fd()), unix.LOCK_UN)
 	}
 	a.held[slot] = false
+	if analysed {
+		a.analysing = false
+	}
 	close(a.freed)
 	a.freed = make(chan struct{})
 }

@@ -161,6 +161,28 @@ func (s *Service) dropUnreferencedCards(ctx context.Context) error {
 	return err
 }
 
+// montageCardsDue reports whether a card or quality job is due.
+func (s *Service) montageCardsDue(ctx context.Context) (bool, error) {
+	now := formatTime(s.now())
+	var due bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM jobs j
+        WHERE ((j.derivation = ? AND `+cardsAfter+`) OR (j.derivation = ? AND `+qualityAfter+`))
+        AND ((j.state = 'pending' AND j.not_before <= ?) OR (j.state = 'running' AND j.lease_until <= ?)))`,
+		cardsDerivation, qualityDerivation, now, now).Scan(&due)
+	return due, err
+}
+
+// montagePicturesDue reports whether windows, cards or their quality are
+// due: what the lanes do (montagelanes.go).
+func (s *Service) montagePicturesDue(ctx context.Context) (bool, error) {
+	if s.compute != nil {
+		if due, err := s.montageCardsDue(ctx); err != nil || due {
+			return due, err
+		}
+	}
+	return s.montageWorkWaiting(ctx)
+}
+
 // montageCards runs a due card or quality job, one card's quality a round.
 // It reports whether it did any work, and whether the round ends with it, as
 // a chunk of windows does (montageWindows): the gate hung the work up, or
@@ -168,7 +190,9 @@ func (s *Service) dropUnreferencedCards(ctx context.Context) error {
 // end the round: its job waits aiRetryDelay without spending an attempt, and
 // the runner looks again no later than that, so ending every round on it
 // would keep the photos' own work waiting for as long as the Worker is away.
-func (r *aiRunner) montageCards(ctx context.Context, gate Gate, detector Detector) (worked, ended bool, err error) {
+//
+// hungUp is told why the gate hung the work up, once its job is back.
+func (r *aiRunner) montageCards(ctx context.Context, gate Gate, hungUp func(reason string)) (worked, ended bool, err error) {
 	lib := r.lib
 	if lib.compute == nil {
 		return false, false, nil
@@ -178,12 +202,7 @@ func (r *aiRunner) montageCards(ctx context.Context, gate Gate, detector Detecto
 	}
 	// Most rounds have none: a read says so before any write. It also sees
 	// the jobs of videos no grant refers to any more, which go first.
-	now := formatTime(lib.now())
-	var due bool
-	err = lib.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM jobs j
-        WHERE ((j.derivation = ? AND `+cardsAfter+`) OR (j.derivation = ? AND `+qualityAfter+`))
-        AND ((j.state = 'pending' AND j.not_before <= ?) OR (j.state = 'running' AND j.lease_until <= ?)))`,
-		cardsDerivation, qualityDerivation, now, now).Scan(&due)
+	due, err := lib.montageCardsDue(ctx)
 	if err != nil || !due {
 		return false, false, err
 	}
@@ -205,8 +224,7 @@ func (r *aiRunner) montageCards(ctx context.Context, gate Gate, detector Detecto
 		return worked, true, err
 	case paused != "":
 		// Hung up: the round ends here, as a hung-up chunk of windows does.
-		r.progress.set(AIPaused, paused, "")
-		r.releaseModels(ctx, detector, paused)
+		hungUp(paused)
 		return worked, true, err
 	}
 	return worked, false, err
@@ -378,7 +396,7 @@ func (s *Service) measureCard(ctx context.Context, r *aiRunner) (bool, error) {
 	stopLease := s.keepLease(ctx, job)
 	defer stopLease()
 	r.progress.set(AIWorking, "", "")
-	quality, err := s.cardQuality(ffmpegworker.WithPriority(ctx, ffmpegworker.Background), taker, job, card)
+	quality, err := s.cardQuality(ffmpegworker.WithPriority(ctx, ffmpegworker.Background), r.frames(taker), job, card)
 	if err != nil || ctx.Err() != nil {
 		return s.finishMontageError(ctx, job, err)
 	}

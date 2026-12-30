@@ -28,7 +28,7 @@ func slotDir(t *testing.T) string {
 // impatient are short waits, so that a busy worker shows within a test.
 var impatient = waits{
 	patience: [priorities]time.Duration{Interactive: 200 * time.Millisecond, Streaming: 200 * time.Millisecond},
-	poll:     [priorities]time.Duration{Interactive: 10 * time.Millisecond, Streaming: 10 * time.Millisecond, Background: 10 * time.Millisecond},
+	poll:     [priorities]time.Duration{Interactive: 10 * time.Millisecond, Streaming: 10 * time.Millisecond, Background: 10 * time.Millisecond, Analysis: 10 * time.Millisecond},
 }
 
 // process is one process's view of a slot directory, with impatient waits.
@@ -114,6 +114,58 @@ func TestBackgroundWorkWaitsForAnotherProcess(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("background work did not notice the slot another process freed")
+	}
+}
+
+// The analysis of two videos leaves thumbnails and proxies one of
+// background work's slots, and its second video waits while a stream plays
+// in any process.
+func TestAnalysisLeavesSlotsToStreamsAndBackgroundWork(t *testing.T) {
+	for _, dir := range []string{slotDir(t), ""} {
+		ctx := context.Background()
+		photos := process(dir)
+		product := photos
+		if dir != "" {
+			product = process(dir)
+		}
+		take := func(slots *admission, priority Priority) (release func()) {
+			t.Helper()
+			release, err := slots.acquire(ctx, priority)
+			if err != nil {
+				t.Fatalf("priority %d: %v", priority, err)
+			}
+			return release
+		}
+		full := func(what string, slots *admission, priority Priority) {
+			t.Helper()
+			waiting, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+			defer cancel()
+			if _, err := slots.acquire(waiting, priority); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("%s = %v, want it to wait", what, err)
+			}
+		}
+		first, second := take(photos, Analysis), take(photos, Analysis)
+		full("a third video", photos, Analysis)
+		thumbnail := take(product, Background)
+		full("a second thumbnail beside two videos", product, Background)
+		// Three streams start beside them; a chunk that ends leaves its slot.
+		var streams []func()
+		for range 3 {
+			streams = append(streams, take(product, Streaming))
+		}
+		first()
+		full("a second video while a stream plays", photos, Analysis)
+		second()
+		only := take(photos, Analysis)
+		full("a second video while a stream plays", photos, Analysis)
+		for _, stream := range streams {
+			stream()
+		}
+		again := take(photos, Analysis)
+		full("a third video after the streams", photos, Analysis)
+		only()
+		again()
+		thumbnail()
 	}
 }
 

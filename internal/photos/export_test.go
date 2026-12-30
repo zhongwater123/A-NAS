@@ -21,6 +21,18 @@ func SetPressureRecheck(d time.Duration) (restore func()) {
 	return func() { pressureRecheck = previous }
 }
 
+// MarkReaderLoaded records that the AI Worker holds its text reader, as after
+// a description, so that work hung up for memory releases it.
+func (s *Service) MarkReaderLoaded() { s.ai.markReaderLoaded() }
+
+// ForgetWake drops the wake-up that imports and grants left for the AI runner.
+func (s *Service) ForgetWake() {
+	select {
+	case <-s.ai.wake:
+	default:
+	}
+}
+
 // CheckRunning reports whether RunVectorCheck is taking searches.
 func (s *Service) CheckRunning() bool { return s.checking.Load() }
 
