@@ -10,7 +10,7 @@ import { VenusFake } from "../../mocks/fake";
 import { NasPicker } from "./NasPicker";
 
 function open(extra: Partial<React.ComponentProps<typeof NasPicker>> = {}) {
-  const onPick = vi.fn<(videos: NasVideo[]) => Promise<void>>().mockResolvedValue(undefined);
+  const onPick = vi.fn<(videos: NasVideo[], folderName?: string) => Promise<void>>().mockResolvedValue(undefined);
   const onBack = vi.fn();
   const view = render(
     <QueryClientProvider client={new QueryClient()}>
@@ -389,4 +389,46 @@ it("reads in a browser without AbortSignal.any, as Safari before 17.4", async ()
   } finally {
     Object.defineProperty(AbortSignal, "any", any);
   }
+});
+
+it("gives the name of the one folder that holds every video, and none for several or a space's top", async () => {
+  const inside = (name: string, parentId: string) => entry(name, { parentId });
+  server.use(
+    http.post("/api/v1/photos/nas-videos", async ({ request, response }) =>
+      response(200).json(video("ref:" + (await request.json()).entryId)),
+    ),
+    ...filesHandlers({
+      spaces: [sharedSpace],
+      entries: [
+        folder("云南"),
+        folder("大理", { parentId: "folder:云南" }),
+        entry("top.mov"),
+        inside("a.mov", "folder:云南"),
+        inside("b.mov", "folder:云南"),
+        inside("c.mov", "folder:大理"),
+      ],
+    }),
+  );
+  const { onPick } = open();
+  const named = async (times: number) => {
+    await click("导入所选视频");
+    await waitFor(() => expect(onPick).toHaveBeenCalledTimes(times));
+    const [items, name] = onPick.mock.calls[times - 1];
+    return [items.map(({ file }) => file.name), name];
+  };
+  await click("共享空间");
+  await click("top.mov");
+  expect(await named(1)).toEqual([["top.mov"], undefined]);
+  await click("top.mov");
+  await click("云南");
+  await click("全选");
+  expect(await named(2)).toEqual([["a.mov", "b.mov"], "云南"]);
+  // One more from the folder inside it: they are of two folders.
+  await click("大理");
+  await click("c.mov");
+  expect(await named(3)).toEqual([["a.mov", "b.mov", "c.mov"], undefined]);
+  // Only those of the inner folder: its own name, not the outer one's.
+  await click("清空选择");
+  await click("c.mov");
+  expect(await named(4)).toEqual([["c.mov"], "大理"]);
 });

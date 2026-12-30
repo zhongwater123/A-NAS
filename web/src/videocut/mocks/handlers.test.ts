@@ -1092,6 +1092,25 @@ describe("VenusFake for the start and prepare pages", () => {
     expect(order()).toEqual([making.id, other.id, SAMPLE_ID]);
   });
 
+  it("names a project by its videos' days once they are read, unless it was renamed", () => {
+    const fake = stepped();
+    const at = (name: string, takenAt: string) => ({ ...file(name), takenAt });
+    const both = [at("a.mp4", "2026-11-02T10:00:00+08:00"), at("b.mp4", "2026-11-07T10:00:00+08:00")];
+    const waiting = both.map((local) => ({ ...local, read: false }));
+    expect(fake.create("read", both).project.name).toBe("11月2日至7日·2天");
+    expect(fake.create("again", both).project.name).toBe("11月2日至7日·2天 2");
+    const late = fake.create("late", waiting).project;
+    const renamed = fake.create("renamed", waiting).project;
+    expect([late.name, renamed.name]).toEqual(["新的旅行 1", "新的旅行 2"]);
+    fake.settings(renamed.id, { name: "新的旅行 2" });
+    for (const { id } of [late, renamed]) fake.addFiles(id, both);
+    expect([late.name, renamed.name]).toEqual(["11月2日至7日·2天 3", "新的旅行 2"]);
+    fake.addFiles(late.id, [at("c.mp4", "2026-11-09T10:00:00+08:00")]);
+    expect(late.name).toBe("11月2日至7日·2天 3");
+    const old = [at("d.mp4", "2025-12-30T10:00:00+08:00"), at("e.mp4", "2026-01-02T10:00:00+08:00")];
+    expect(fake.create("years", old).project.name).toBe("2025年12月30日至2026年1月2日·2天");
+  });
+
   it("allocates a name once and permits duplicate manual names", () => {
     const fake = stepped();
     const create = (id: string, folder?: string) => fake.create(id, [file("a.mp4")], undefined, folder).project;

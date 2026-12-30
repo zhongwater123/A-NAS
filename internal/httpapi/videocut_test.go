@@ -173,7 +173,7 @@ func TestVideoCutCenterKeepsToTheContract(t *testing.T) {
 			ID string `json:"id"`
 		} `json:"files"`
 	}
-	decode(t, owner.do(http.MethodPost, "/api/v1/videocut/projects", `{"requestKey":"k1","folderName":"周末","files":[`+file("a.mov", true)+`,`+file("b.mov", false)+`]}`, nil, http.StatusCreated).Body, &project)
+	decode(t, owner.do(http.MethodPost, "/api/v1/videocut/projects", `{"requestKey":"k1","folderName":"周末","timeZone":"Asia/Shanghai","files":[`+file("a.mov", true)+`,`+file("b.mov", false)+`]}`, nil, http.StatusCreated).Body, &project)
 	if project.State != "importing" || project.Name != "周末" || len(project.Files) != 2 {
 		t.Fatalf("created %+v", project)
 	}

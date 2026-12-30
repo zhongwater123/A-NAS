@@ -209,10 +209,10 @@ func (s *Store) SetVenusSettings(ctx context.Context, owner, id string, change V
 		// A rename changes only the project label, never the task snapshot.
 		if change.Name != nil {
 			name := strings.TrimSpace(*change.Name)
-			if project.row.Name == name {
+			if project.row.Name == name && project.naming == "" {
 				return errVenusUnchanged
 			}
-			project.row.Name = name
+			project.row.Name, project.naming = name, ""
 			return nil
 		}
 		if err := project.in(domain.VenusImporting, domain.VenusPending); err != nil {

@@ -10012,7 +10012,7 @@ export interface components {
         };
         VideoCutProject: {
             id: string;
-            /** @description Assigned from the folder name or 新的旅行 N on creation. Only a rename changes it. */
+            /** @description The folder's name, or the days the videos were shot (11月2日至7日·6天), or 新的旅行 N. A project without a folder's name is 新的旅行 N while importing and takes its days once, when all files are read; after that only a rename changes it. */
             name: string;
             sample: boolean;
             state: components["schemas"]["VideoCutProjectState"];
@@ -16844,8 +16844,10 @@ export interface operations {
             content: {
                 "application/json": {
                     requestKey: components["schemas"]["VideoCutRequestKey"];
-                    /** @description Only the top-level folder name when importing one folder alone. Otherwise omit it for 新的旅行 N. */
+                    /** @description The folder's name when every video comes from one: the outermost folder imported from the computer, or the NAS folder that holds them all. Otherwise omit it: the project is named by the days its videos were shot, once all are read, or 新的旅行 N without any. */
                     folderName?: string;
+                    /** @description The browser's IANA time zone, for the day of a video whose time has no offset of its own. One the device does not know counts as omitted: the device's own is used. */
+                    timeZone?: string;
                     /** @description Browser import events already submitted for this draft belong to the new project. */
                     importDraftId?: string;
                     /** @description 200 files at most in a project: more is too_many_files (422), not validation_failed, so the page can say why. */

@@ -143,10 +143,10 @@ export function Picker({
                 work={work}
                 recoverable={recoverable}
                 onBack={() => setNas(false)}
-                onPick={async (items) => {
+                onPick={async (items, folderName) => {
                   setBusy(true);
                   try {
-                    await importNas(items);
+                    await importNas(items, folderName);
                     setOpen(false);
                     setNas(false);
                     onNasAdded?.();

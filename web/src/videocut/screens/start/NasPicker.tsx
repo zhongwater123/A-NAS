@@ -21,14 +21,20 @@ export function NasPicker({
   recoverable,
 }: {
   onBack: () => void;
-  onPick: (items: NasVideo[]) => Promise<void>;
+  /** folderName is the folder every video is directly in; none for several, or a space's own top. */
+  onPick: (items: NasVideo[], folderName?: string) => Promise<void>;
   work?: Project;
   recoverable?: ReadonlySet<string>;
 }) {
   const [path, setPath] = useState<PathItem[]>([]);
   const [page, setPage] = useState(0);
   const [chosen, setChosen] = useState(new Map<string, FileEntry>());
-  const reading = useNasRead(onPick);
+  // The names of the folders visited, by id: a space's top has no id.
+  const [folders, setFolders] = useState(new Map<string, string>());
+  const reading = useNasRead((items) => {
+    const [parent, ...others] = new Set(items.map(({ entry }) => entry.parentId));
+    return onPick(items, others.length ? undefined : folders.get(parent ?? ""));
+  });
   const folder = path.at(-1);
   const listing = useNasListing(folder);
   const items = listing.data ?? [];
@@ -61,6 +67,8 @@ export function NasPicker({
   function visit(parts: PathItem[]) {
     setPage(0);
     setPath(parts);
+    const entered = parts.at(-1);
+    if (entered?.id) setFolders(new Map(folders).set(entered.id, entered.name));
   }
   function toggle(entry: FileEntry) {
     reading.clearError();
