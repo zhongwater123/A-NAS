@@ -108,27 +108,9 @@ func (s *Service) SearchWindows(ctx context.Context, owner Principal, grantID st
 		}
 		return matches, nil
 	}
-	info, err := s.queryEncoder(ctx)
+	identity, vectors, err := s.encodeWindowQueries(ctx, queries, identities)
 	if err != nil {
 		return nil, err
-	}
-	identity := windowsIdentity(info.Model, info.Dimensions)
-	for other := range identities {
-		if other != identity {
-			return nil, ErrWindowModelMismatch
-		}
-	}
-	vectors := make([][]float32, len(queries))
-	encoded := map[string][]float32{}
-	for i, query := range queries {
-		if vectors[i] = encoded[query]; vectors[i] != nil {
-			continue
-		}
-		vector, err := s.encodeQuery(ctx, info, query)
-		if err != nil {
-			return nil, err
-		}
-		vectors[i], encoded[query] = vector, vector
 	}
 	ranked, err := s.rankWindows(ctx, identity, videos, vectors, k)
 	if err != nil {
@@ -144,6 +126,36 @@ func (s *Service) SearchWindows(ctx context.Context, owner Principal, grantID st
 		matches[i] = matches[i][:min(len(matches[i]), k)]
 	}
 	return matches, nil
+}
+
+// encodeWindowQueries returns the vectors of queries and the identity of the
+// windows they compare with, which all of identities must be. A member waits
+// for it: a card's description the Worker is busy with makes way.
+func (s *Service) encodeWindowQueries(ctx context.Context, queries []string, identities map[string]bool) (string, [][]float32, error) {
+	defer s.ai.search()()
+	info, err := s.queryEncoder(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	identity := windowsIdentity(info.Model, info.Dimensions)
+	for other := range identities {
+		if other != identity {
+			return "", nil, ErrWindowModelMismatch
+		}
+	}
+	vectors := make([][]float32, len(queries))
+	encoded := map[string][]float32{}
+	for i, query := range queries {
+		if vectors[i] = encoded[query]; vectors[i] != nil {
+			continue
+		}
+		vector, err := s.encodeQuery(ctx, info, query)
+		if err != nil {
+			return "", nil, err
+		}
+		vectors[i], encoded[query] = vector, vector
+	}
+	return identity, vectors, nil
 }
 
 // PrepareWindowSearch starts what SearchWindows needs ahead of a search, the
