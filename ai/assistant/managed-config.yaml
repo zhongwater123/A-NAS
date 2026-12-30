@@ -61,7 +61,8 @@ agent:
   # photos to a local multimodal model is a decision of its own (ADR 0024 decision 7).
   # Under provider: deepseek Hermes counts deepseek-flash as vision-capable without
   # model.supports_vision, so this line alone keeps the pixels back
-  # (docs/research/hermes-agent-runtime.md).
+  # (docs/research/hermes-agent-runtime.md). The planning instance alone turns it on, for the
+  # pictures a Venus film is picked by (scripts/lib/assistant-units.sh, derive_plan_policy).
   image_input_mode: text
   # A question the assistant asks waits as long as a confirmation.
   clarify_timeout: 86400

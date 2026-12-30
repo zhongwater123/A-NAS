@@ -14,6 +14,7 @@ import struct
 import tempfile
 import threading
 import unittest
+from pathlib import Path
 
 RUNTIME = bool(importlib.util.find_spec("numpy") and importlib.util.find_spec("PIL"))
 
@@ -23,6 +24,8 @@ if RUNTIME:
     from anas_videocut import worker
     from anas_videocut.algo import music
     from anas_videocut.ops import music as music_ops
+
+CHORUS = Path(__file__).resolve().parents[2] / "internal/videocut/domain/testdata/venus-chorus.json"
 
 
 def song(bar=2.0, bars=100, layout=None):
@@ -64,6 +67,22 @@ class MusicTest(unittest.TestCase):
         dragged = ask(st, rms, start=default["excerpt"][0], target=default["seconds"])
         self.assertEqual(dragged["excerpt"], default["excerpt"])
         self.assertEqual(dragged["parts"], default["parts"])
+
+    def test_the_chorus_is_where_the_song_gets_loud(self):
+        # Venus has the rule in Go (internal/videocut/domain/venuschorus.go): both read these songs to the same answer.
+        for case in json.loads(CHORUS.read_text(encoding="utf-8")):
+            with self.subTest(case["name"]):
+                bar, end = case["bar"], case["sections"][-1]["end"]
+                times = np.arange(int(end * 22050 / 512) + 1) * 512 / 22050
+                rms = np.zeros(len(times), np.float32)
+                for change in case["loudness"]:
+                    rms[times >= change["from"]] = change["level"]
+                bars = [bar * k for k in range(int(end / bar) + 1)]
+                segs, _ = music.sections({"downbeats": bars, "segments": case["sections"]}, rms, times)
+                # What is renamed is the same; Venus moves the edges to the bar lines later, as it cuts the film.
+                renamed = [(g["label"], g["start"]) for g in segs if g["label"] in ("chorus", "build")]
+                want = [(w["label"], min(bars, key=lambda t: abs(t - w["start"]))) for w in case["want"] if w["label"] in ("chorus", "build")]
+                self.assertEqual(renamed, want)
 
     def test_no_chorus_takes_the_loudest_section_and_asks_to_listen(self):
         layout = [("intro", 0, 8), ("verse", 8, 24), ("bridge", 24, 40), ("verse", 40, 56), ("inst", 56, 72), ("outro", 72, 100)]

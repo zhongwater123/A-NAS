@@ -11,12 +11,12 @@ test), logs every request (which tools Hermes offered), and answers deterministi
   anything else              -> "ok"
 The log also counts the image parts a request carried (#113).
 
-A conversation whose prompt is VideoCut's planning template (ai/anas_videocut/prompts) is planned as
-VNAS would, with the least that passes: it reads the brief each of root's planner's messages brings, writes the
-smallest answer its schema allows and hands it in, then waits for the next message, through both steps of every 方案,
-until the tools say all are taken. With FAKE_MODEL_PLAN_SLEEP set,
-its first call waits that many seconds, a model call longer than any short timeout on the way. Hermes's background
-review of such a conversation writes a skill (PLAN_SKILL).
+A Venus film picked by its pictures (ai/anas_videocut/prompts/venus-*.md) is planned with the least that passes: root's
+planner asks it, with the key frames, to score the pictures and to group the repeated ones, and then a conversation of the
+member's VNAS to pick the film. It scores the first picture under what a film takes, finds the second and the third
+alike, and hands in the pictures left in their order; its first film is a picture short, so that the tool refuses it and
+it corrects it. With FAKE_MODEL_PLAN_SLEEP set, the film conversation's first call waits that many seconds, a model call
+longer than any short timeout on the way. Hermes's background review of such a conversation writes a skill (PLAN_SKILL).
 """
 import contextlib
 import json
@@ -29,9 +29,10 @@ import uuid
 from http.server import BaseHTTPRequestHandler
 
 SOCK, LOG = sys.argv[1], sys.argv[2]
-# Words of the first line of a planning round's first message (plan-common.md, its kind as plan-defaults.md says it);
-# the round has no id or token there (the MCP server adds them). ai/tests/test_videocut_plan_eval.py holds them to the planner's message.
-PLAN_PROMPT = "剪辑中心的一轮剪辑规划"
+# Words of the three requests of a round that picks by the pictures; ai/tests/test_videocut_pictures.py holds them to the
+# planner's messages.
+SCORE_PROMPT, DEDUP_PROMPT, PLAN_PROMPT = "这一步只给画面打分", "这一步只做去重", "交之前按播放顺序从头看一遍"
+SCORE_LOW, SCORE_GOOD = 4, 7
 PLAN_SLEEP = float(os.environ.get("FAKE_MODEL_PLAN_SLEEP", "0") or 0)
 PLAN_SKILL = "videocut-planning-notes"
 
@@ -74,90 +75,57 @@ def strings_of(content):
     return found
 
 
-def brief_in(content):
-    """The {data, schema} a VideoCut brief answered, from its tool result."""
-    for text in strings_of(content):
-        start = text.find('{"data"')
-        while start >= 0:
-            with contextlib.suppress(ValueError):
-                value, _ = json.JSONDecoder().raw_decode(text[start:])
-                if isinstance(value, dict) and isinstance(value.get("schema"), dict):
-                    return value
-            start = text.find('{"data"', start + 1)
-    return None
-
-
-def least(schema, counter, root=None):
-    """The smallest value the schema accepts. counter spreads enumerated values (cards, beats) over the answer.
-    root: the whole schema, whose $defs a local $ref names (the outline's card ids)."""
-    root = schema if root is None else root
-    schema = resolved(schema, root)
-    if "enum" in schema:
-        counter[0] += 1
-        return schema["enum"][(counter[0] - 1) % len(schema["enum"])]
-    kind = schema.get("type")
-    if kind == "object":
-        properties = schema.get("properties") or {}
-        return {name: least(properties.get(name) or {}, counter, root) for name in schema.get("required") or []}
-    if kind == "array":
-        if "prefixItems" in schema:
-            return [least(item, counter, root) for item in schema["prefixItems"]]
-        item = resolved(schema.get("items") if isinstance(schema.get("items"), dict) else {}, root)
-        values = []
-        for _ in range(schema.get("minItems", 0)):
-            value = least(item, counter, root)
-            # A list of enumerated values names each at most once, as the rules ask.
-            while "enum" in item and value in values and len(values) < len(item["enum"]):
-                value = least(item, counter, root)
-            values.append(value)
-        return values
-    if kind == "string":
-        # Told apart by the cards named so far: VideoCut takes no two pictures of an outline with one query.
-        return f"系统测试 {counter[0]}"
-    if kind in ("integer", "number"):
-        return schema.get("minimum", 0)
-    if kind == "boolean":
-        return False
-    return None
-
-
-def resolved(schema, root):
-    """schema, or what its local $ref ("#/$defs/name") names in root."""
-    ref = schema.get("$ref")
-    if not isinstance(ref, str) or not ref.startswith("#/"):
-        return schema
-    for key in ref[2:].split("/"):
-        root = root[key]
-    return root
-
-
 def planning(messages):
     """The planning prompt of a planning conversation, or ""."""
     return next((said for said in (text_of(m.get("content")) for m in messages if m.get("role") == "user")
                  if PLAN_PROMPT in said), "")
 
 
+def shown(text):
+    """The pictures a message lists, in its order: each its id and the two lengths."""
+    return re.findall(r"(\d+/\d+)（这一段", text)
+
+
+def asked(messages):
+    """Which of the round's requests this is, and the pictures it is about; ("", []) for any other."""
+    said = [text_of(m.get("content")) for m in messages if m.get("role") == "user"]
+    if planning(messages):
+        return "film", shown(planning(messages))
+    if any(DEDUP_PROMPT in text for text in said):
+        return "dedup", re.findall(r"(\d+/\d+)（\d", next(text for text in said if DEDUP_PROMPT in text))
+    if any(SCORE_PROMPT in text for text in said):
+        return "score", shown(said[0])
+    return "", []
+
+
+def judge(step, ids):
+    """The scores, or the groups of the repeated ones."""
+    if step == "score":
+        return {"text": json.dumps({"scores": {key: SCORE_GOOD if n else SCORE_LOW for n, key in enumerate(ids)}}, ensure_ascii=False)}
+    return {"text": json.dumps({"groups": [ids[:2]]}, ensure_ascii=False)}
+
+
 def plan(messages, tools):
-    """VNAS's next step in a planning round: a call of a videocut tool, or the last answer of a message."""
-    named = {short: next((t for t in tools if t.endswith(short)), short)
-             for short in ("videocut_submit_outline", "videocut_submit_shots")}
-    last = messages[-1] if messages else {}
-    if last.get("role") == "user":
-        # A message of the planner's: the step its brief is for, named on the block that holds it.
-        said = text_of(last.get("content"))
-        brief = brief_in(last.get("content"))
-        if brief is None:
-            return {"text": "简报读不到：" + said[:200]}
-        submit = "videocut_submit_shots" if 'source="videocut_shots_brief"' in said else "videocut_submit_outline"
-        first = sum(1 for m in messages if m.get("role") == "user") == 1
-        return {"tool": named[submit], "args": json.dumps({"answer": least(brief["schema"], [0])}, ensure_ascii=False),
-                **({"sleep": PLAN_SLEEP} if first else {})}
-    if last.get("role") != "tool":
-        return {"text": "[SILENT]"}
-    said = "\n".join(strings_of(last.get("content")))
-    if any(word in said for word in ("大纲已收下", "还有下一版", "全部方案都已收下")):
-        return {"text": "[SILENT]"}
-    return {"text": "规划停下：" + said[:300]}
+    """VNAS's next step in the film's conversation: a call of the film's tool, or the last answer."""
+    submit = next((t for t in tools if t.endswith("videocut_submit_film")), "videocut_submit_film")
+    calls = sum(1 for m in messages if m.get("role") == "tool")
+    if calls:
+        said = "\n".join(strings_of(messages[-1].get("content")))
+        if "不合格" not in said:
+            return {"text": "[SILENT]"}
+        if calls > 1:
+            return {"text": "规划停下：" + said[:300]}
+    prompt = planning(messages)
+    left, parts = shown(prompt), []
+    for n, shots in enumerate(re.findall(r"^第 \d+ 段（.*?）：(\d+) 个镜头", prompt, re.MULTILINE), 1):
+        parts.append({"summary": f"系统测试的第 {n} 段", "pictures": left[:int(shots)]})
+        left = left[int(shots):]
+    if not parts:
+        return {"text": "排片的要求读不到：" + prompt[:200]}
+    if not calls:
+        parts[-1]["pictures"] = parts[-1]["pictures"][:-1]
+    answer = {"design": "系统测试：按拍摄的先后放。", "parts": parts}
+    return {"tool": submit, "args": json.dumps({"answer": answer}, ensure_ascii=False), **({} if calls else {"sleep": PLAN_SLEEP})}
 
 
 # The start of the film page assistant's prompt (ai/anas_videocut/prompts/cut-assistant-v*.md).
@@ -201,6 +169,9 @@ def decide(messages, tools=()):
     if prompt and tools:
         # A request without tools is Hermes asking for a title.
         return plan(messages, tools)
+    step, ids = asked(messages)
+    if step in ("score", "dedup"):
+        return judge(step, ids)
     sentence = cut_page(messages)
     if sentence and tools and not said.startswith("Review the conversation above"):
         return cut(messages, tools, sentence)
@@ -267,6 +238,7 @@ class Handler(BaseHTTPRequestHandler):
         messages = body.get("messages", [])
         tools = [t.get("function", {}).get("name") for t in body.get("tools", []) or []]
         choice = decide(messages, tools)
+        step, ids = asked(messages)
         # Hermes's background review asks with this prompt as the last user message.
         user = next((m for m in reversed(messages) if m.get("role") == "user"), {})
         review = text_of(user.get("content")).strip().startswith("Review the conversation above")
@@ -281,7 +253,7 @@ class Handler(BaseHTTPRequestHandler):
         with open(LOG, "a", encoding="utf-8") as log:
             log.write(json.dumps({"t": time.time(), "path": self.path, "stream": bool(body.get("stream")),
                                   "tools": tools, "messages": len(messages), "decision": choice, "review": review,
-                                  "plan": bool(planning(messages)), "cut": bool(cut_page(messages)),
+                                  "plan": bool(planning(messages)), "step": step, "pictures": ids, "cut": bool(cut_page(messages)),
                                   # What a planning step answered to: the last messages, cut short.
                                   "tail": [{"role": m.get("role"), "text": text_of(m.get("content"))[:300],
                                             "calls": [c.get("function", {}).get("name") for c in m.get("tool_calls") or []]}

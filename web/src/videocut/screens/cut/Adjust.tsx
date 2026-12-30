@@ -1,10 +1,11 @@
-import { Check, LoaderCircle, MoveHorizontal, Search, SlidersHorizontal, X } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Check, MoveHorizontal, Search, SlidersHorizontal, X } from "lucide-react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { HintButton } from "../../../ui/HintButton";
 import type { Candidates, Shot, Timeline } from "../../api/client";
 import {
   ASSISTANT_TIMEOUT,
+  type Selection,
   type Trial,
   useCandidates,
   useCut,
@@ -22,30 +23,43 @@ import s from "./refine.module.css";
 import type { TrackDrag } from "./useTrackDrag";
 
 type Candidate = Candidates["items"][number];
+const PLACES = 6; // the candidates shown at most
+// One panel for every shot: another one chosen changes its pictures and
+// their places, and nothing else is drawn anew (the user, 2026-12-29).
 export function Adjust({
   workId,
   shot,
   timeline,
   drag,
+  stay,
 }: {
   workId: string;
   shot: Shot;
   timeline: Timeline;
   drag: TrackDrag;
+  stay: Selection["stay"];
 }) {
   const toast = useToast();
-  const { store, player, editor } = useCutScreen();
+  const { store, editor } = useCutScreen();
   const trial = useCut((state) => (state.trial?.slot === shot.slot ? state.trial : undefined));
   const loaded = useCut((state) => state.loadedTrial);
   const canApply = trial && (!trial.candidate || loaded === trial);
   const files = useWork(workId, false).data?.files;
-  const [open, setOpen] = useState(false);
   const [typed, setTyped] = useState("");
   const [query, setQuery] = useState("");
   const [composing, setComposing] = useState(false);
   const [applied, setApplied] = useState("");
-  const trigger = useRef<HTMLButtonElement>(null);
   const field = useRef<HTMLInputElement>(null);
+  // The candidates' pictures that came: a shot turned back to shows them at once.
+  const [pictures] = useState(() => new Set<string>());
+  const [slot, setSlot] = useState(shot.slot);
+  if (slot !== shot.slot) {
+    setSlot(shot.slot);
+    setTyped("");
+    setQuery("");
+    setComposing(false);
+    setApplied("");
+  }
   const memory = useRef(new Map<string, number>());
   const recommendation = useCandidates(workId, typed.trim() ? null : shot.slot, true);
   const search = useSearch(workId, shot.slot, query, shot.assetId);
@@ -57,7 +71,7 @@ export function Adjust({
     ?.filter(
       (item, index, all) => item.assetId !== shot.assetId && index === all.findIndex((c) => c.assetId === item.assetId),
     )
-    .slice(0, 6);
+    .slice(0, PLACES);
   const duration = shot.end - shot.start;
   const current = trial ?? {
     assetId: shot.assetId,
@@ -72,21 +86,21 @@ export function Adjust({
     memory.current.clear();
     store.set({ trial: undefined, trialPosition: undefined });
   };
-  const close = () => {
+  const clear = () => {
     setTyped("");
     setQuery("");
-    setOpen(false);
     setComposing(false);
-    trigger.current?.focus();
+    field.current?.focus();
   };
   useEffect(() => {
-    if (!open || composing) return;
+    if (composing) return;
     const id = setTimeout(() => setQuery(typed.trim()), 260);
     return () => clearTimeout(id);
-  }, [open, composing, typed]);
+  }, [composing, typed]);
   useLayoutEffect(() => {
-    if (open) field.current?.focus();
-  }, [open]);
+    memory.current.clear();
+    keep.current = false;
+  }, [shot.slot]);
   const revision = useRef(timeline.revision);
   useLayoutEffect(() => {
     if (timeline.revision === revision.current) return;
@@ -95,13 +109,12 @@ export function Adjust({
     if (!keep.current) {
       setTyped("");
       setQuery("");
-      setOpen(false);
       setApplied("");
     }
     keep.current = false;
   }, [timeline.revision]);
   const preview = (clip: Trial) => {
-    player.pause();
+    stay();
     memory.current.set(clip.assetId, clip.from);
     store.set({ trial: clip, trialPosition: clip.from });
   };
@@ -138,6 +151,7 @@ export function Adjust({
     }
     keep.current = shot.slot === target.slot;
     const done = await editor.applyCandidate(target.slot, candidate.beat, from, candidate.at);
+    if (store.get().selectedSlot !== shot.slot) return; // another shot's panel by now
     if (!done) {
       keep.current = false;
       if (query) void search.refetch();
@@ -158,89 +172,94 @@ export function Adjust({
           {m.shots} {num(shot.slot)}
         </span>
       </h2>
-      <Axis workId={workId} clip={current} onMove={(from) => preview({ ...current, from, autoplay: false })}>
-        {trial && (
-          <span className={s.trimActions}>
-            {trial.sourceDuration >= trial.duration && <small>{filmPosition(trial.from)}</small>}
-            <ActionButton onClick={reset}>{t.reset}</ActionButton>
-            <ActionButton className={s.primary} disabled={!canApply} onClick={() => void apply()}>
-              {t.apply}
-            </ActionButton>
+      <div className={s.adjustBody}>
+        <Axis workId={workId} clip={current} onMove={(from) => preview({ ...current, from, autoplay: false })}>
+          {trial && (
+            <span className={s.trimActions}>
+              {trial.sourceDuration >= trial.duration && <small>{filmPosition(trial.from)}</small>}
+              <ActionButton onClick={reset}>{t.reset}</ActionButton>
+              <ActionButton className={s.primary} disabled={!canApply} onClick={() => void apply()}>
+                {t.apply}
+              </ActionButton>
+            </span>
+          )}
+        </Axis>
+        <h3>
+          {t.choices}
+          <span className={s.search}>
+            <Search aria-hidden="true" />
+            <input
+              ref={field}
+              aria-label={t.search}
+              placeholder={t.search}
+              value={typed}
+              maxLength={100}
+              onChange={(event) => {
+                setTyped(event.target.value);
+                setApplied("");
+                if (!event.target.value) setQuery("");
+              }}
+              onCompositionStart={() => setComposing(true)}
+              onCompositionEnd={() => setComposing(false)}
+              onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing || composing) return;
+                if (event.key === "Escape") {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  clear();
+                }
+                if (event.key === "Enter") setQuery(typed.trim());
+              }}
+            />
+            {typed && (
+              <button type="button" aria-label={t.clear} onClick={clear}>
+                <X />
+              </button>
+            )}
           </span>
-        )}
-      </Axis>
-      <h3>
-        {t.choices}
-        {open && (
-          <input
-            ref={field}
-            aria-label={t.search}
-            placeholder={t.search}
-            value={typed}
-            maxLength={100}
-            onChange={(event) => {
-              setTyped(event.target.value);
-              setApplied("");
-              if (!event.target.value) setQuery("");
-            }}
-            onCompositionStart={() => setComposing(true)}
-            onCompositionEnd={() => setComposing(false)}
-            onKeyDown={(event) => {
-              if (event.nativeEvent.isComposing || composing) return;
-              if (event.key === "Escape") {
-                event.preventDefault();
-                event.stopPropagation();
-                close();
-              }
-              if (event.key === "Enter") setQuery(typed.trim());
-            }}
-          />
-        )}
-        <button
-          ref={trigger}
-          type="button"
-          aria-label={open ? t.clear : t.search}
-          onClick={() => (open ? close() : setOpen(true))}
-        >
-          {open ? <X /> : <Search />}
-        </button>
-      </h3>
-      <div className={s.results}>
-        {pending ? (
-          <span>
-            <LoaderCircle className={s.spin} />
-            {t.loading}
-          </span>
-        ) : result.isError ? (
-          <span>
-            {t.failedChoices}
-            <button type="button" disabled={result.isFetching} onClick={() => void result.refetch()}>
-              {m.retry}
-            </button>
-          </span>
-        ) : choices?.length ? (
-          <Choices
-            key={JSON.stringify([query, shot.assetId, choices.map((c) => [c.assetId, c.from])])}
-            workId={workId}
-            choices={choices}
-            selected={trial?.candidate?.assetId}
-            available={(item) => (lengthOf(item.assetId) ?? 0) > 0}
-            fetching={assets.isFetching}
-            retryAssets={() => void assets.refetch()}
-            choose={choose}
-            drag={drag}
-            replace={replace}
-          />
-        ) : query ? (
-          <span>
-            {query === applied ? t.noMore : t.noHits}
-            <button type="button" onClick={close}>
-              {t.recommended}
-            </button>
-          </span>
-        ) : (
-          <span>{t.none}</span>
-        )}
+        </h3>
+        <div className={s.results} aria-busy={pending}>
+          {pending ? (
+            <>
+              <div className={s.choices} data-count={PLACES}>
+                {Array.from({ length: PLACES }, (_, i) => (
+                  <div key={i} className={s.blank} />
+                ))}
+              </div>
+              <span className="sr-only">{t.loading}</span>
+            </>
+          ) : result.isError && (query || !items) ? (
+            <span>
+              {t.failedChoices}
+              <button type="button" disabled={result.isFetching} onClick={() => void result.refetch()}>
+                {m.retry}
+              </button>
+            </span>
+          ) : choices?.length ? (
+            <Choices
+              key={JSON.stringify([query, shot.assetId, choices.map((c) => [c.assetId, c.from])])}
+              workId={workId}
+              choices={choices}
+              selected={trial?.candidate?.assetId}
+              available={(item) => (lengthOf(item.assetId) ?? 0) > 0}
+              fetching={assets.isFetching}
+              retryAssets={() => void assets.refetch()}
+              choose={choose}
+              drag={drag}
+              pictures={pictures}
+              replace={replace}
+            />
+          ) : query ? (
+            <span>
+              {query === applied ? t.noMore : t.noHits}
+              <button type="button" onClick={clear}>
+                {t.recommended}
+              </button>
+            </span>
+          ) : (
+            <span>{t.none}</span>
+          )}
+        </div>
       </div>
     </aside>
   );
@@ -275,8 +294,9 @@ function Axis({
         {children}
       </h3>
       <div className={s.axis}>
-        {Array.from({ length: 6 }, (_, i) => (sourceDuration * i) / 6).map((at) => (
-          <img key={at} alt="" src={frameURL(workId, assetId, at)} />
+        {/* By place: each keeps its picture until the next one's has come. */}
+        {Array.from({ length: 6 }, (_, i) => (
+          <img key={i} alt="" src={frameURL(workId, assetId, (sourceDuration * i) / 6)} />
         ))}
         <div className={s.range} style={{ width: `${width * 100}%`, left: `${(from / sourceDuration) * 100}%` }}>
           {max > 0 && <MoveHorizontal size={16} />}
@@ -312,9 +332,11 @@ function Choices({
   retryAssets,
   choose,
   drag,
+  pictures,
   replace,
 }: {
   drag: TrackDrag;
+  pictures: Set<string>;
   replace: (candidate: Candidate, target: Shot) => Promise<void>;
   workId: string;
   choices: Candidate[];
@@ -324,7 +346,10 @@ function Choices({
   available: (c: Candidate) => boolean;
   choose: (c: Candidate) => void;
 }) {
-  const [status, setStatus] = useState<Record<string, "ok" | "failed">>({});
+  const pictureOf = (c: Candidate) => frameURL(workId, c.assetId, c.from);
+  const [status, setStatus] = useState<Record<string, "ok" | "failed">>(() =>
+    Object.fromEntries(choices.filter((c) => pictures.has(pictureOf(c))).map((c) => [c.assetId, "ok"])),
+  );
   const [attempt, setAttempt] = useState<Record<string, number>>({});
   const missing = choices.some((c) => !available(c));
   // The parent keys this batch by query and ordered source frames.
@@ -354,45 +379,46 @@ function Choices({
     setStatus(rest);
   };
   const pending = choices.some((c) => !status[c.assetId]) || (missing && fetching);
-  const count = choices.filter((c) => status[c.assetId] === "ok" && available(c)).length;
+  const shown = (c: Candidate) => status[c.assetId] === "ok" && available(c);
+  const waits = (c: Candidate) => !status[c.assetId] || (!available(c) && fetching && status[c.assetId] === "ok");
+  const count = choices.filter(shown).length;
   return (
     <>
-      <div className={s.choices} data-count={count}>
+      <div className={s.choices} data-count={choices.filter((c) => shown(c) || waits(c)).length}>
         {choices.map((c, i) => (
-          <ActionButton
-            key={c.assetId}
-            hidden={status[c.assetId] !== "ok" || !available(c)}
-            disabled={!available(c)}
-            aria-label={t.option(i + 1)}
-            aria-pressed={c.assetId === selected}
-            onPointerDown={(event) => drag.begin(event, { replace: (target) => void replace(c, target) })}
-            onClick={(event) => {
-              if (!drag.ignoreClick(event)) choose(c);
-            }}
-          >
-            <img
-              draggable={false}
-              key={attempt[c.assetId] ?? 0}
-              alt=""
-              src={frameURL(workId, c.assetId, c.from)}
-              onLoad={() => setStatus((prev) => ({ ...prev, [c.assetId]: "ok" }))}
-              onError={() => setStatus((prev) => ({ ...prev, [c.assetId]: "failed" }))}
-            />
-            {selected === c.assetId && <Check />}
-          </ActionButton>
+          <Fragment key={c.assetId}>
+            {waits(c) && <div className={s.blank} />}
+            <ActionButton
+              hidden={!shown(c)}
+              disabled={!available(c)}
+              aria-label={t.option(i + 1)}
+              aria-pressed={c.assetId === selected}
+              onPointerDown={(event) => drag.begin(event, { replace: (target) => void replace(c, target) })}
+              onClick={(event) => {
+                if (!drag.ignoreClick(event)) choose(c);
+              }}
+            >
+              <img
+                draggable={false}
+                key={attempt[c.assetId] ?? 0}
+                alt=""
+                src={pictureOf(c)}
+                onLoad={() => {
+                  pictures.add(pictureOf(c));
+                  setStatus((prev) => ({ ...prev, [c.assetId]: "ok" }));
+                }}
+                onError={() => {
+                  pictures.delete(pictureOf(c));
+                  setStatus((prev) => ({ ...prev, [c.assetId]: "failed" }));
+                }}
+              />
+              {selected === c.assetId && <Check />}
+            </ActionButton>
+          </Fragment>
         ))}
       </div>
       {pending ? (
-        <span>
-          {count ? (
-            t.waiting
-          ) : (
-            <>
-              <LoaderCircle className={s.spin} />
-              {t.loading}
-            </>
-          )}
-        </span>
+        <span className="sr-only">{count ? t.waiting : t.loading}</span>
       ) : failed.length || missing ? (
         <span>
           {count ? t.partial : t.failedChoices}

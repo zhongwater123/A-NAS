@@ -21,16 +21,19 @@ const (
 )
 
 // VenusDefaultStepSeconds are a Venus job's steps after the analysis, which
-// the generating stage adds up.
+// the generating stage adds up. The pick is a round of VNAS: the model scores
+// the pictures (77 to 192 s measured), compares them (122 to 211 s), then
+// picks the film (65 to 142 s), some 4.5 to 7 minutes in all (docs/research/
+// venus-pick-by-pictures.md).
 var VenusDefaultStepSeconds = map[string]float64{
-	"venus-song": 5,
-	"pick":       240,
-	"shots":      360,
-	"arrange":    30,
+	"venus-song":     5,
+	"venus-pictures": 30,
+	"pick":           400,
+	"arrange":        30,
 }
 
 // VenusGeneratingSteps are the steps the generating stage counts, in order.
-var VenusGeneratingSteps = []string{"venus-song", "pick", "shots", "arrange"}
+var VenusGeneratingSteps = []string{"venus-song", "venus-pictures", "pick", "arrange"}
 
 // VenusEstimateEvery is how often an estimate is worked out again; between
 // times the one given counts down.

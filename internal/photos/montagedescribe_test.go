@@ -289,6 +289,14 @@ func TestCardsThatPassedTheQualityCheckAreDescribedWithoutTheirNumbers(t *testin
 	if first := f.embedder.layouts[0]; !slices.Equal(first.Groups, []int{1, 2, 3}) {
 		t.Fatalf("layout without beats = %+v", first)
 	}
+	// A grant's analysis gives the cards the same beats, described or not.
+	cards, err := f.analysis(t)
+	if err != nil || len(cards.CardList) != 3 {
+		t.Fatalf("analysis of %d cards, %v", len(cards.CardList), err)
+	}
+	if first, last := cards.CardList[0].BeatFrames(), cards.CardList[2].BeatFrames(); !slices.Equal(first, []int{0, 1, 2}) || !slices.Equal(last, []int{0, 2}) {
+		t.Fatalf("beats start at key frames %v and %v", first, last)
+	}
 	stored := f.descriptions(t)
 	if len(stored) != 2 || stored[0].card != 0 || stored[1].card != 2 {
 		t.Fatalf("stored descriptions = %+v", stored)

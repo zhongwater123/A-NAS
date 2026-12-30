@@ -1,7 +1,9 @@
 package domain_test
 
 import (
+	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -72,19 +74,6 @@ func TestTheHighlightStartsOnTheBeatNearestTheFirstChorus(t *testing.T) {
 	}
 }
 
-func TestCatalogMusicIncludesFirstAndLastFrames(t *testing.T) {
-	structure, duration := bars(120, "intro", 2, "verse", 112, "outro", 6)
-	if at := domain.VenusHighlight(structure, duration); at != 116 {
-		t.Fatalf("middle preview %v", at)
-	}
-	structure.Downbeats = structure.Downbeats[1:]
-	duration += 0.45
-	music, ok := domain.VenusProjectMusic(domain.VenusSong{Source: domain.VenusSongBuiltin, Duration: &duration}, structure)
-	if !ok || music.Span.Start != 0 || music.Span.End != duration || music.Parts[0].Start != 0 || music.Parts[len(music.Parts)-1].End != duration {
-		t.Fatalf("whole music span %+v", music.Span)
-	}
-}
-
 func entry(id, tempo string, pinned bool) domain.VenusCatalogEntry {
 	structure, duration := bars(120, "intro", 2, "verse", 8, "chorus", 8, "outro", 2)
 	mood := map[string]string{domain.VenusFast: "欢快", domain.VenusMedium: "轻松", domain.VenusSlow: "静谧"}[tempo]
@@ -122,12 +111,51 @@ func TestTheCatalogShowsOneFastMediumAndSlowSongFirst(t *testing.T) {
 	}
 }
 
+func TestCatalogEnergyTracksSavedSongSpan(t *testing.T) {
+	fast := entry("fast", domain.VenusFast, true)
+	fast.Energy = []float64{0, .25, .75, 1}
+	songs, err := domain.NewVenusSongs(domain.VenusCatalogFile{Songs: []domain.VenusCatalogEntry{
+		fast, entry("medium", domain.VenusMedium, true), entry("slow", domain.VenusSlow, true),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	track, _ := songs.Song("fast")
+	song := *track.ProjectSong()
+	music := domain.VenusMusic{Span: track.Span}
+	full := songs.SongStructure(song, music)
+	if !slices.Equal(full.Energy, fast.Energy) || full.EnergyStep != 10 {
+		t.Fatalf("full song: %v every %gs", full.Energy, full.EnergyStep)
+	}
+	music.Span = domain.VenusSpan{Start: 10, End: 30}
+	clip, err := json.Marshal(songs.SongStructure(song, music))
+	if err != nil || !strings.Contains(string(clip), `"energy":[0.25,0.75]`) || !strings.Contains(string(clip), `"energyStep":10`) {
+		t.Fatalf("excerpt: %s, %v", clip, err)
+	}
+	for _, other := range []domain.VenusSong{
+		{Source: domain.VenusSongImported, ID: "fast"},
+		{Source: domain.VenusSongBuiltin, ID: "medium"},
+		{Source: domain.VenusSongBuiltin, ID: "gone"},
+	} {
+		wire, err := json.Marshal(songs.SongStructure(other, music))
+		if err != nil || strings.Contains(string(wire), `"energy`) {
+			t.Fatalf("unexpected energy for %v: %s, %v", other, wire, err)
+		}
+	}
+}
+
 func TestACatalogVideoCutCannotServeIsRefused(t *testing.T) {
 	pinned := func() []domain.VenusCatalogEntry {
 		return []domain.VenusCatalogEntry{entry("fast", domain.VenusFast, true), entry("medium", domain.VenusMedium, true), entry("slow", domain.VenusSlow, true)}
 	}
 	off := 3.3
 	for name, change := range map[string]func([]domain.VenusCatalogEntry) []domain.VenusCatalogEntry{
+		"negative energy": func(s []domain.VenusCatalogEntry) []domain.VenusCatalogEntry { s[0].Energy = []float64{-.1}; return s },
+		"excess energy":   func(s []domain.VenusCatalogEntry) []domain.VenusCatalogEntry { s[0].Energy = []float64{1.1}; return s },
+		"long energy": func(s []domain.VenusCatalogEntry) []domain.VenusCatalogEntry {
+			s[0].Energy = make([]float64, 10001)
+			return s
+		},
 		"two fast":   func(s []domain.VenusCatalogEntry) []domain.VenusCatalogEntry { s[1].Tempo = domain.VenusFast; return s },
 		"two pinned": func(s []domain.VenusCatalogEntry) []domain.VenusCatalogEntry { s[2].Pinned = false; return s },
 		"a path":     func(s []domain.VenusCatalogEntry) []domain.VenusCatalogEntry { s[0].File = "../fast.mp3"; return s },

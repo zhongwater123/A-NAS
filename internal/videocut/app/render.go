@@ -473,7 +473,7 @@ func (s *Store) renderClip(ctx context.Context, run *jobRun, segments *os.File, 
 	if last {
 		request.FadeFrames = min(endingFade, frames/2)
 	}
-	piece, err := s.editing.Segment(ctx, file, request)
+	piece, err := s.editing.Segment(ctx, file, nil, request)
 	if err != nil {
 		return err
 	}

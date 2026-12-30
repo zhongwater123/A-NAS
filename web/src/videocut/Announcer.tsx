@@ -61,6 +61,10 @@ function say(toast: Toast, announcement: Announcement) {
       return toast(messages.generated);
     case "fewAssets":
       return toast(messages.fewAssets);
+    case "shortened":
+      return toast(messages.shortened);
+    case "fewGoodPictures":
+      return toast(messages.fewGoodPictures);
     case "skipped":
       return toast(messages.skipped(announcement.count));
     case "exported": {

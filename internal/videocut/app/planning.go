@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -44,10 +43,10 @@ const (
 	// RecutTemplate is a recut's (#596): one 方案, starting from the
 	// version's plan and changing only what the member's sentence asks.
 	RecutTemplate = "recut-v4"
-	// VenusTemplate is a Venus job's (#852, docs/architecture/venus-generate.md
-	// 决策 3): one 方案, a slot a shot taken from the beat's middle, two
-	// spare beats, no merged chorus shots.
-	VenusTemplate = "venus-v4"
+	// VenusTemplate is a Venus job's (docs/specs/venus-pick-by-pictures.md):
+	// the model scores and compares the videos' pictures, then VNAS picks
+	// the film from those kept.
+	VenusTemplate = "venus-pictures-v1"
 )
 
 // templateOf is the template a job with these settings is planned with.
@@ -185,6 +184,14 @@ func (s *Store) VNASPlanner() Planner { return vnasPlanner{s} }
 type vnasPlanner struct{ s *Store }
 
 func (p vnasPlanner) Pick(ctx context.Context, input domain.PlanInput) (json.RawMessage, error) {
+	if input.Settings.Venus != nil {
+		// A film picked by its pictures has no brief of the compute Worker's.
+		answer, taken, err := p.s.planAnswer(ctx, input.JobID, StepOutline, input.PickKey)
+		if err == nil && !taken {
+			err = p.s.awaitPlan(ctx, input.JobID, input.PickKey)
+		}
+		return answer, err
+	}
 	return p.s.planned(ctx, input, StepOutline)
 }
 
@@ -499,14 +506,8 @@ func (s *Store) ClaimRound(ctx context.Context, owner string) (domain.Claim, err
 		if json.Unmarshal([]byte(settings), &kept) == nil {
 			claim.Project = kept.ProjectName
 		}
-		if kept.Venus != nil {
-			// A Venus film lasts its song's span (#852).
-			song, err := venusSongDone(ctx, tx, claim.JobID)
-			if err != nil {
-				return err
-			}
-			claim.TargetSeconds = int(math.Round(song.Music.Span.Seconds()))
-		} else {
+		// A Venus film's round is told its length by its music (filmRequest).
+		if kept.Venus == nil {
 			excerpt, err := tx.DoneExcerpt(ctx, claim.JobID)
 			if err != nil && !errors.Is(err, db.ErrNotFound) {
 				return err
@@ -549,9 +550,12 @@ func (s *Store) newPlanEpoch(ctx context.Context, tx *db.Tx, jobID, why string) 
 	return tx.EndRounds(ctx, jobID, s.now(), why)
 }
 
-// StartRound records that the round was handed to the member's planning
-// instance as the conversation runRef, before its prompt goes in; a round
-// abandoned or over is refused, and the planner hands nothing to the model.
+// StartRound records that the round was handed to the model, before the
+// first prompt goes in; a round abandoned or over is refused, and the planner
+// hands nothing to the model. runRef is its conversation in the member's
+// planning instance. A round that asks the model about pictures first starts
+// without one, "", and is named once, when its conversation opens
+// (docs/specs/venus-pick-by-pictures.md); a round named keeps its name.
 func (s *Store) StartRound(ctx context.Context, owner, roundID, runRef string) error {
 	if len(runRef) > 128 {
 		return domain.ErrInvalid
@@ -565,7 +569,17 @@ func (s *Store) StartRound(ctx context.Context, owner, roundID, runRef string) e
 		if err != nil {
 			return err
 		}
-		if r.State != RoundClaimed || cancelled {
+		if cancelled {
+			return domain.ErrRoundOver
+		}
+		if r.State == RoundStarted && runRef != "" {
+			named, err := tx.NameStartedRound(ctx, roundID, runRef)
+			if err == nil && !named {
+				return domain.ErrRoundOver
+			}
+			return err
+		}
+		if r.State != RoundClaimed {
 			return domain.ErrRoundOver
 		}
 		return tx.StartRound(ctx, roundID, runRef, s.now())

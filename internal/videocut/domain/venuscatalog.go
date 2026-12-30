@@ -3,6 +3,7 @@ package domain
 import (
 	"errors"
 	"fmt"
+	"math"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -65,6 +66,10 @@ type VenusCatalogEntry struct {
 	// (高潮起点人工核对); it must be on a beat. Without it VenusHighlight.
 	HighlightStart *float64                  `json:"highlightStart,omitempty"`
 	Structure      videocutcompute.Structure `json:"structure"`
+	// Energy samples the whole recording at equal intervals: the film page's
+	// waveform, and what VenusByLoudness finds the choruses by. Keep the
+	// curve out of Structure, which is part of the generation key.
+	Energy []float64 `json:"energy,omitempty"`
 }
 
 // VenusCatalogSong is a song as the catalog shows it (VideoCutCatalogSong).
@@ -110,6 +115,7 @@ type VenusBuiltinSong struct {
 	File      string
 	Span      VenusSpan
 	Structure videocutcompute.Structure
+	energy    []float64
 }
 
 // ProjectSong is the song as a project's settings name it.
@@ -216,14 +222,23 @@ func builtinSong(entry VenusCatalogEntry) (VenusBuiltinSong, error) {
 	if len(downbeats) < 2 || downbeats[1] > entry.Duration {
 		return invalid("needs at least two downbeats within the recording")
 	}
-	highlight := VenusHighlight(entry.Structure, entry.Duration)
+	if len(entry.Energy) > 10000 {
+		return invalid("has more than 10000 energy samples")
+	}
+	for _, sample := range entry.Energy {
+		if !(sample >= 0 && sample <= 1) {
+			return invalid("has energy outside 0 to 1")
+		}
+	}
+	structure := VenusByLoudness(entry.Structure, entry.Energy, entry.Duration/float64(max(len(entry.Energy), 1)))
+	highlight := VenusHighlight(structure, entry.Duration)
 	if entry.HighlightStart != nil {
 		highlight = *entry.HighlightStart
 		if !OnBeat(entry.Structure.Beats, highlight) || highlight < 0 || highlight >= entry.Duration {
 			return invalid("has a highlight that is not on a beat within the song")
 		}
 	}
-	song := VenusBuiltinSong{File: entry.File, Span: VenusSpan{End: entry.Duration}, Structure: entry.Structure}
+	song := VenusBuiltinSong{File: entry.File, Span: VenusSpan{End: entry.Duration}, Structure: structure, energy: entry.Energy}
 	song.ID, song.Title, song.Duration = entry.ID, strings.TrimSpace(entry.Title), entry.Duration
 	song.Mood, song.HighlightStart, song.Pinned = strings.TrimSpace(entry.Mood), highlight, entry.Pinned
 	return song, nil
@@ -256,6 +271,24 @@ func (c *VenusSongs) Song(id string) (VenusBuiltinSong, bool) {
 		return VenusBuiltinSong{}, false
 	}
 	return c.songs[i], true
+}
+
+// SongStructure is VenusStructureOf with the waveform of the part of the
+// recording the film plays: Energy covers From to To. An imported song and a
+// catalog built without energy have none.
+func (c *VenusSongs) SongStructure(song VenusSong, music VenusMusic) VenusSongStructure {
+	answer := VenusStructureOf(song, music)
+	track, ok := c.Song(song.ID)
+	if !ok || song.Source != VenusSongBuiltin || len(track.energy) == 0 ||
+		!(answer.From >= 0 && answer.From < answer.To && answer.To <= track.Duration) {
+		return answer
+	}
+	count := len(track.energy)
+	first := int(math.Floor(answer.From / track.Duration * float64(count)))
+	end := int(math.Ceil(answer.To / track.Duration * float64(count)))
+	answer.Energy = slices.Clone(track.energy[first:end])
+	answer.EnergyStep = track.Duration / float64(count)
+	return answer
 }
 
 // Initial is the song a new project starts with.

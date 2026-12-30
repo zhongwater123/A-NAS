@@ -140,7 +140,8 @@ func TestAnImportedSongIsReadyOnceAllin1FoundItsVerseAndChorus(t *testing.T) {
 	// allin1 found a verse to 40 s and a chorus to 80 s; no compute Worker
 	// is needed for Venus.
 	project = e.project("user:alice", project.ID)
-	if project.Settings.Song.Status != "ready" || project.Settings.FilmDuration == nil || *project.Settings.FilmDuration != 80 {
+	if project.Settings.Song.Status != "ready" || project.Settings.FilmDuration == nil || *project.Settings.FilmDuration != 30 ||
+		len(project.Settings.Lengths) != 3 || project.Settings.Lengths[2].Seconds != 80 {
 		t.Fatalf("analysed = %+v, length %v", project.Settings.Song, project.Settings.FilmDuration)
 	}
 	// 试听 plays its highlight as a song of the catalog's: the beat at its
@@ -155,6 +156,44 @@ func TestAnImportedSongIsReadyOnceAllin1FoundItsVerseAndChorus(t *testing.T) {
 	defer func() { _ = audio.File.Close() }()
 	if data, _ := io.ReadAll(audio.File); string(data) != "song 200 mine" || audio.ContentType != "audio/mpeg" {
 		t.Fatalf("audio = %q %s", data, audio.ContentType)
+	}
+}
+
+// What allin1 calls a chorus only leads into the louder section after it:
+// that one is the imported song's chorus, to listen to and to cut to.
+func TestAnImportedSongsChorusIsTheLoudOne(t *testing.T) {
+	e := newImportEnv(t)
+	e.music.loudness = make([]float32, 200*domain.MonoRate/512)
+	for i := range e.music.loudness {
+		e.music.loudness[i] = 0.1
+		if float64(i)*domain.LoudnessStep >= 80 {
+			e.music.loudness[i] = 0.3
+		}
+	}
+	project := e.create("user:alice", "k", localFile("a.mov", 2))
+	if _, err := e.put(project.ID, "我的歌.mp3", songBytes(200, "mine")); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.store.AnalyzeWaiting(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	full := domain.VenusFull
+	project, err := e.store.SetVenusSettings(t.Context(), "user:alice", project.ID, app.VenusSettingsChange{Length: &full})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if highlight := project.Settings.Song.HighlightStart; highlight == nil || *highlight != 80 {
+		t.Fatalf("highlight = %v, want 80", highlight)
+	}
+	song, err := e.store.VenusSongStructure(t.Context(), "user:alice", project.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Not to the end of allin1's chorus, 80 s: to the last bar line within
+	// the longest a film lasts.
+	if last := song.Parts[len(song.Parts)-1]; song.From != 0 || song.To != 148 || last.Section != domain.VenusChorus || last.Start != 80 ||
+		*project.Settings.FilmDuration != 148 {
+		t.Fatalf("the film is %g to %g, %+v; its settings say %g", song.From, song.To, song.Parts, *project.Settings.FilmDuration)
 	}
 }
 

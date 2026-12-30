@@ -1,12 +1,14 @@
 # 剪辑中心文字找片段
 
-成片助手的 `find_shots` 和草稿候选的非空 `q` 共用 JD 检索。浏览、自动生成和重洗保持原逻辑。查询和描述只交给本机服务，单次查询共用 8 秒预算。计算进程缺模型、版本不支持或超时，返回检索不可用。
+成片助手的 `find_shots` 和草稿候选的非空 `q` 共用 JD 检索。浏览、自动生成和重洗保持原逻辑。查询和描述只交给本机服务，单次查询共用 8 秒预算，精修面板的搜索框是 25 秒。成片页开着时[提前启动](venus-assistant.md#9-多轮初版单句对话按一次打开管理)所需的模型。计算进程缺模型、版本不支持或超时，返回检索不可用。
 
 ## 检索和定位
 
 相册按项目授权用 EmbeddingGemma 2 检索，截取前 200 窗仍保留最高分。Go 复核当前授权、可用状态和对象身份，按目录顺序（拍摄顺序）组织描述。窗口分析未完成或失败的视频仍参与文字检索，其窗口不参与画面评分和峰值计算。判空用映射成功的全部返回窗口峰值，包括目录片段之外的窗口。没有可映射的返回窗口时，没有画面峰值，查询不放行，按没找到处理。片段画面分取归属窗口最高分，按[助手定位规则](venus-assistant.md)处理边界和短片段。未进前 200 窗的片段仍能靠文字召回，定位在片段中点。长片的画面候选可能少于实验逐窗扫描。
 
 计算进程用 BGE-small-zh-v1.5 编码 `scene。summary。what`，查询前加“为这个句子生成表示以用于检索相关文章：”，最多 256 token，取归一化 CLS 内积。Jieba 0.42.1 默认词典搜索模式只分 `scene what`，查询去重并去掉“的了在有里上”。BM25 用 k1=1.2、b=0.75、IDF=ln((N+1)/(df+0.5))。缺字段或卡片描述读不出时按空字符串处理，后者记日志。既有素材直接用已存卡片，无需改库或重新分析视频。
+
+**还没有描述的卡片**（按画面选片的作品，[描述在成片后补](../specs/venus-pick-by-pictures.md#8-描述在成片后补)）：成片目录不带描述，搜索时由 `app/footagewords.go` 向相册现读，一次最多 3 秒，读到的留在内存里，读不到的留给下一次。卡片重切过的不用新描述。仍没有描述的片段标 `undescribed` 传给计算进程，和有描述的分开判断：查询的画面峰值至少 0.71 时，按画面分取前 20，不带文字分；有描述的那些照旧判空、排名，不受它们影响。Go 对没有文字分的片段把两项文字分按缺少观测处理，画面分约 0.704 以上才保留。没有一张卡片有描述时不加载文字模型。只看画面这一路没有单独标注验证。
 
 三路各取前 20，BM25 只取正分。每路从第 1 名开始加 1/(60+名次)，同分先比最好名次，再按目录顺序（拍摄顺序）排列。Go 在并集上应用卡位、黑名单或草稿筛选等规则，逐条去掉相关概率不足的片段，再把方向不符的排后、截取前六。计算进程把每个候选的原始稠密分和 BM25 分随融合分一并返回，即使该路未投票也传原分。旧计算进程缺这组分数时检索不可用。
 
@@ -63,4 +65,5 @@ Go 对业务过滤后的每个候选计算相关概率。按文字稠密、画�
 - [Go 检索入口](../../internal/videocut/app/retrieval.go)、[帧定位与逐片段筛选](../../internal/videocut/domain/venussearch.go)
 - [计算进程](../../ai/anas_videocut/retrieval.py)、[模型清单](../../deploy/models/videocut-jd.json)
 - [参数拟合](../../ai/eval/videocut_fit_segments.py)、[业务筛选测试](../../internal/videocut/domain/venussearch_test.go)
-- [检索测试](../../ai/tests/test_videocut_retrieval.py)、[跨进程测试](../../internal/videocutcompute/videocut_test.go)
+- [检索测试](../../ai/tests/test_videocut_retrieval.py)、[跨进程测试](../../internal/videocutcompute/videocut_test.go)，两边共读 [`jd.json`](../../ai/tests/jd.json) 与没有描述时的 [`jd-undescribed.json`](../../ai/tests/jd-undescribed.json)
+- [现读描述](../../internal/videocut/app/footagewords.go)及其[测试](../../internal/videocut/app/footagewords_test.go)

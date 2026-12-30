@@ -225,12 +225,18 @@ func (tx *Tx) SetVenusTag(ctx context.Context, id, tag string) error {
 	return err
 }
 
+// VenusMade is what a film just made tells its member.
+type VenusMade struct {
+	Shortened, FewGoodPictures bool
+}
+
 // FinishVenus makes generating Venus project id ready, with its timeline's
-// first revision, at at; false when it was not generating.
-func (tx *Tx) FinishVenus(ctx context.Context, id, timeline string, fewAssets bool, starredLeftOut int, at time.Time) (bool, error) {
+// first revision and what the film tells, at at; false when it was not
+// generating.
+func (tx *Tx) FinishVenus(ctx context.Context, id, timeline string, made VenusMade, at time.Time) (bool, error) {
 	now := sqlitedb.FormatTime(at)
-	result, err := tx.tx.ExecContext(ctx, `UPDATE venus_projects SET state = 'ready', few_assets = ?, starred_left_out = ?, failure_step = '', failure_reason = ''
-		WHERE id = ? AND state = 'generating'`, fewAssets, starredLeftOut, id)
+	result, err := tx.tx.ExecContext(ctx, `UPDATE venus_projects SET state = 'ready', few_assets = 0, starred_left_out = 0, shortened = ?, few_good_pictures = ?,
+		failure_step = '', failure_reason = '' WHERE id = ? AND state = 'generating'`, made.Shortened, made.FewGoodPictures, id)
 	if err != nil {
 		return false, err
 	}

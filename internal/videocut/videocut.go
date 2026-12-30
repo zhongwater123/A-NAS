@@ -18,6 +18,7 @@ import (
 
 	"github.com/zhongwater123/A-NAS/internal/accountid"
 	"github.com/zhongwater123/A-NAS/internal/accountremoval"
+	"github.com/zhongwater123/A-NAS/internal/meminfo"
 	"github.com/zhongwater123/A-NAS/internal/modules"
 	"github.com/zhongwater123/A-NAS/internal/serviceproxy"
 	"github.com/zhongwater123/A-NAS/internal/storeservice"
@@ -62,7 +63,7 @@ type Workers struct {
 func (w Workers) options(grants Grants, markers app.Markers, logger *slog.Logger) app.Options {
 	editing, _ := w.Media.(app.Editing)
 	options := app.Options{Grants: grants, Media: w.Media, Editing: editing, WindowSearch: WindowSearchOf(grants),
-		Markers: markers, Logger: logger, Release: w.Release}
+		Markers: markers, Logger: logger, Release: w.Release, FreeMemory: meminfo.Available}
 	if w.MusicSocket != "" {
 		options.Music = external.MusicWorker{Socket: w.MusicSocket}
 	}

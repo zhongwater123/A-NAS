@@ -97,13 +97,14 @@
   - 离线用 allin1 分析出段落、拍点与强拍，写进 `catalog.json`；主歌加副歌的区间和 15 秒高潮起点由剪辑服务读入时算，与导入的歌用同一套规则（[`venussongs.go`](../../internal/videocut/domain/venussongs.go)）：
     - 区间从第一个副歌之前的第一个主歌开始，到紧接着的几个副歌结束，两端各取最近的强拍，所以切点都在小节线上；没有主歌就从第一个强拍开始；没有副歌取前 60 秒到最近的强拍；没有强拍就不可用。
     - 高潮起点是离第一个副歌最近的拍，往前挪到能留出 15 秒的拍；清单可以写人工核对过的起点，但必须在拍上。
+  - 每首带整曲的音量 `energy`（每 0.1 秒一个 0–1 的值，最响为 1），成片页用它画波形，剪辑服务用它找副歌（[副歌按响度修正](venus-generate.md#2-venus-的歌这一步在-go-里写)）。它放在 `structure` 外面，本身不进生成任务的键；补上音量后副歌变了的歌，改名后的结构会让键跟着变，还没做完的任务重算歌这一步和后面的步骤，做完的作品不变。
   - 每首标情绪，以及是否固定显示：固定显示的正好三首，速度快、中、慢各一，排在最前。
   - 清单不合格（少于 1 首或多于 20 首、文件不在旁边、固定显示不是三首等）时不提供曲库，`GET /catalog` 回答 `catalog_unavailable`（503），新作品不带默认配乐；剪辑服务照常启动。
   - 开发模式下没有清单时，剪辑服务自己写一套“演示曲库”（程序生成的节拍声，[`democatalog.go`](../../internal/videocut/app/democatalog.go)），Fake 预览和测试都用它。
   - 试听沿用 `GET /songs/{id}/audio`，它已支持 Range，网页按 `highlightStart` 从高潮起点播。浏览器每次都重新验证（`no-cache` 加 ETag，没变时回答 304）：换曲库时可以保留 `id` 换文件，不能让浏览器播缓存里的旧文件。
   - 作品读出时按当前曲库核对内置歌：还在的，歌、高潮起点和成片长度都按当前曲库刷新（同一个 `id` 可能换了文件）；曲库里没有了（曲库换过）就标 `unusable`，成片长度清空，开始生成之前网页换成曲库的默认歌并提示，之后编排按生成失败 `service_down` 处理（建树 12-04 定，见[生成与编排技术设计 J4](venus-generate.md#j4-内置歌在开始生成后被移出曲库)）。曲库没装或不合格时不核对，免得一次装错就把所有作品的歌都标成不可用。
 - **导入的歌**（[`app/venusimport.go`](../../internal/videocut/app/venusimport.go)）：`POST /song/import` 沿用首版的收存（按内容去重存进 `songs/`，FFmpeg 核对是音频、时长 30 秒到 8 分钟、不超过 100 MiB），再交给首版的 allin1 后台分析。
-  - Venus 只用 allin1 的结构：找到能剪的主歌加副歌区间（同上面的规则）就是 `ready`，成片长度随之算出；没有强拍、解不出或分析多次失败是 `unusable`；之前是 `analysing`。首版成片要的计算 Worker 选段与 Venus 无关，不等它。
+  - Venus 用 allin1 的结构，副歌再按分析时存下的响度曲线修正（规则同曲库）：找到能剪的主歌加副歌区间（同上面的规则）就是 `ready`，成片长度随之算出；没有强拍、解不出或分析多次失败是 `unusable`；之前是 `analysing`。首版成片要的计算 Worker 选段与 Venus 无关，不等它。
   - 作品读出时按歌的分析结果刷新状态，所以分析完成不用另外通知作品。`ready` 时按与曲库相同的规则算出 `highlightStart`，网页用 `GET /projects/{id}/song/audio` 试听。
   - 换歌或删作品后，没人用的歌照首版的规则清掉；首版判断“有没有人用”时也算上 Venus 作品设置里导入的歌。
   - `GET /projects/{id}/song/audio` 播作品当前的歌（内置的或导入的），带 Range，不缓存（同一个地址的歌会换）。ETag 带上歌的身份（曲库的 `id` 或导入歌的内容哈希）、大小和修改时间，换回一首更早存下的歌也不会被当成没变而回答 304。
@@ -114,7 +115,7 @@
   - 选“自定义”时风格 id 为 `custom`。
   - 2026-12-11 起网页不再给“自定义”和文字框（[决定](../decisions/2026-12-11-venus-acceptance-feedback.md)），契约不变；服务端照存文字，但 `VenusStylePrompt` 暂不把它写进提示词，“自定义”按智能推荐。
   - 风格怎么写进提示词见规格的[剪辑风格](../specs/venus-start-prepare.md#规则)，那句话由 [`domain.VenusStylePrompt`](../../internal/videocut/domain/venusstyle.go) 生成。
-  - 规划沿用剪辑中心的任务：[`domain.VenusPlanning`](../../internal/videocut/domain/venusstyle.go) 把风格换成任务设置的 `ask`（自定义停用期间，默认指令后只接所选风格那句话，成员写的字照存且不交给规划模型）与 `chronological`（只有时间顺序为真，见[决定](../decisions/2026-12-03-venus-style-shot-order.md)）。Venus 建规划任务时取这两项，歌和其余设置由任务自己定；建任务的代码还没有写。两项经 `plan_brief` 请求到 Python 一侧，Go 与 Python 的测试读同一份[样例](../../internal/videocut/domain/testdata/venus-style-planning.json)。
+  - 规划沿用剪辑中心的任务：[`domain.VenusPlanning`](../../internal/videocut/domain/venusstyle.go) 把风格换成任务设置的 `ask`（自定义停用期间，默认指令后只接所选风格那句话，成员写的字照存且不交给规划模型）与 `chronological`（只有时间顺序为真，见[决定](../decisions/2026-12-03-venus-style-shot-order.md)）。Venus 建规划任务时取这两项，歌和其余设置由任务自己定。两项随排片的请求给规划发起方（[按画面选片](../specs/venus-pick-by-pictures.md#规划发起方与剪辑中心)）；风格换成哪句话，测试读[样例](../../internal/videocut/domain/testdata/venus-style-planning.json)。
 - **比例**：新建作品固定以手动横屏开始，保留旧项目的自动模式。自动时由服务端按勾选的段的横竖多数算，横竖各半取横屏；成员选过之后变手动，不再重算。
 
 ### 4. 开始生成后用 tus 把原片传进相册

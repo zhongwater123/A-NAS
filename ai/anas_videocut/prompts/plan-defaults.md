@@ -4,7 +4,7 @@
 - 第一条（第一步）：plan-common.md、出两版的 versions、这一轮的时长 length、数据（$materials）、重剪的 recut、plan-step-1.md、plan-sample-outline.md、now_outline；
 - 第二条（第二步）：plan-shots.md、数据、重剪的 recut_shots、plan-step-2.md、plan-sample-shots.md、now_shots；
 - 出两版的下一版：plan-next.md、数据、now_outline；再是 plan-shots-again.md、数据、now_shots。规则和样例前两条说过了，不再说。
-这几个文件里的 $名字 由这里和模式自己的文件（plan-two-versions.md、plan-recut.md、plan-venus.md）的同名一段填上，
+这几个文件里的 $名字 由这里和模式自己的文件（plan-two-versions.md、plan-recut.md）的同名一段填上，
 模式的文件说了的以它为准；$cutting、$cutting_shots（怎样剪）由 plan-cutting.md 填；$target、$materials 留给发起方按这一轮填。
 每轮都变的内容从 length 才开始：它前面的文字各轮一字不差，模型服务才能从缓存里读。任务编号和 token 不进消息，由 MCP 服务器代传。
 每段从 <!-- 名字 --> 那一行的下一行开始，到下一个记号为止，首尾的空行不算。

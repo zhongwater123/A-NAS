@@ -1,14 +1,10 @@
 package app_test
 
 import (
-	"context"
 	"encoding/json"
-	"slices"
-	"sync"
 	"testing"
 	"time"
 
-	"github.com/zhongwater123/A-NAS/internal/photos"
 	"github.com/zhongwater123/A-NAS/internal/videocut/app"
 	"github.com/zhongwater123/A-NAS/internal/videocut/domain"
 )
@@ -106,105 +102,15 @@ func TestTheTimelineKeepsEachSlotsCandidates(t *testing.T) {
 	if some == 0 {
 		t.Fatalf("no candidates though %d of 20 beats are in the film", len(inFilm))
 	}
-	// Each part named by a noun of its shots' descriptions (海, 船, 人 or
-	// 手), {标签} the one most often, the first among those as often (G6).
+	// Each part named by the noun of the plan's sentence on it, {标签} by the
+	// whole plan's most often, not by the descriptions (G6).
 	for _, part := range timeline.Parts {
-		if !slices.Contains([]string{"海", "船", "人", "手"}, part.Label) {
+		if part.Label != "海边" {
 			t.Fatalf("part %d named %q", part.Index, part.Label)
 		}
 	}
-	if got := e.project("user:alice", project.ID); got.Tag != "海" {
+	if got := e.project("user:alice", project.ID); got.Tag != "海边" {
 		t.Fatalf("tag %q", got.Tag)
-	}
-}
-
-// pickingQueries plans as planner does, its outline asking for 海.
-type pickingQueries struct{ *planner }
-
-func (p pickingQueries) Pick(ctx context.Context, input domain.PlanInput) (json.RawMessage, error) {
-	if _, err := p.planner.Pick(ctx, input); err != nil {
-		return nil, err
-	}
-	return json.RawMessage(`{"parts":[{"scenes":[{"query":"海","cards":[]}]}]}`), nil
-}
-
-// blockingSearch holds a search until released.
-type blockingSearch struct {
-	asked, release chan struct{}
-	once           sync.Once
-}
-
-func (s *blockingSearch) SearchWindows(ctx context.Context, _ string, texts []string, _ int) ([][]photos.WindowMatch, error) {
-	s.once.Do(func() { close(s.asked) })
-	select {
-	case <-s.release:
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-	return make([][]photos.WindowMatch, len(texts)), nil
-}
-
-// runAll runs a store's jobs in the background until none is due after
-// done is closed.
-func (e *uploadEnv) runAll(done <-chan struct{}) <-chan struct{} {
-	finished := make(chan struct{})
-	go func() {
-		defer close(finished)
-		for range 60 {
-			if !e.store.RunOnce(context.Background()) {
-				select {
-				case <-done:
-					return
-				default:
-				}
-				e.clock.advance(3 * time.Minute)
-			}
-		}
-	}()
-	return finished
-}
-
-// While the candidates ask the photo library, nothing holds the database:
-// another write goes through (决策 4, arrange 的事务).
-func TestSearchingForCandidatesHoldsNoWrite(t *testing.T) {
-	search := &blockingSearch{asked: make(chan struct{}), release: make(chan struct{})}
-	e := newVenusJobEnvSearching(t, pickingQueries{&planner{}}, &compute{}, search)
-	project := e.generating("k", "a.mov", "b.mov")
-	e.sweepAfter(time.Second)
-	finished := e.runAll(search.release)
-	select {
-	case <-search.asked:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the candidates never searched")
-	}
-	e.store.Exec(t, "UPDATE venus_projects SET filled_slots = 0 WHERE id = ?", project.ID)
-	close(search.release)
-	<-finished
-	if made := e.project("user:alice", project.ID); made.State != domain.VenusReady {
-		t.Fatalf("made: %s %+v", made.State, made.Failure)
-	}
-}
-
-// A project deleted while its candidates are searched for keeps nothing:
-// the last transaction writes no timeline.
-func TestAProjectDeletedWhileSearchingKeepsNothing(t *testing.T) {
-	search := &blockingSearch{asked: make(chan struct{}), release: make(chan struct{})}
-	e := newVenusJobEnvSearching(t, pickingQueries{&planner{}}, &compute{}, search)
-	project := e.generating("k", "a.mov", "b.mov")
-	e.sweepAfter(time.Second)
-	finished := e.runAll(search.release)
-	select {
-	case <-search.asked:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the candidates never searched")
-	}
-	if err := e.store.DeleteVenusProject(t.Context(), "user:alice", project.ID); err != nil {
-		t.Fatal(err)
-	}
-	close(search.release)
-	<-finished
-	if n := e.store.Count(t, "SELECT COUNT(*) FROM venus_timelines WHERE project_id = ?", project.ID); n != 0 {
-		t.Fatal("a timeline was written")
 	}
 }
 
@@ -263,7 +169,7 @@ func TestARetryHoursLaterNeitherShortensTheEstimateNorSkewsTheAverages(t *testin
 		t.Fatal(err)
 	}
 	e.sweepAfter(time.Second)
-	least := int(domain.VenusDefaultStepSeconds["pick"] + domain.VenusDefaultStepSeconds["shots"] + domain.VenusDefaultStepSeconds["arrange"])
+	least := int(domain.VenusDefaultStepSeconds["pick"] + domain.VenusDefaultStepSeconds["arrange"])
 	got := e.project("user:alice", project.ID)
 	// The planning step has run for the second the sweep came after, not
 	// five hours.
@@ -287,6 +193,7 @@ func TestTooFewClipsFailAsTooFewAssets(t *testing.T) {
 	plans := &planner{}
 	e := newVenusJobEnvWith(t, plans, &compute{})
 	project := e.generating("k", "a.mov")
+	e.wantsLongFilm(project.ID)
 	e.sweepAfter(time.Second)
 	if failed := e.runVenus(project.ID); failed.Failure == nil || *failed.Failure != (domain.VenusFailure{Step: "generate", Reason: "too_few_assets"}) {
 		t.Fatalf("failed: %s %+v", failed.State, failed.Failure)

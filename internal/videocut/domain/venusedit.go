@@ -76,12 +76,15 @@ type VenusEdit struct {
 
 // VenusSource is a beat a slot may take that is not one of its candidates:
 // a search's hit (replace with at) or a video put in (place). Center is the
-// second of its video the shot is taken around.
+// second of its video the shot is taken around, Seen the beat's key frame,
+// which takes its place in a film centred on what the model saw
+// (VenusTimeline.Centre).
 type VenusSource struct {
 	Beat           string
 	AssetID        string
 	SourceDuration float64
 	Center         float64
+	Seen           float64
 	Fitted         bool
 	TakenAt        *time.Time
 }
@@ -160,12 +163,14 @@ func sortCandidates(shots []VenusShot) {
 func (t *VenusTimeline) offered(i int) []VenusShot {
 	out := []VenusShot{}
 	for _, c := range t.Candidates[i] {
-		c = into(t.Shots[i], c)
-		if !slices.Contains(t.Blocked[i], c.Beat) && !overlapsFootage(c, t.Shots) {
+		c, free := clearInto(t.Shots[i], c, t.Shots)
+		if !slices.Contains(t.Blocked[i], c.Beat) && free {
 			out = append(out, c)
 		}
 	}
-	sortCandidates(out)
+	if t.Centre != VenusCentreSeen {
+		sortCandidates(out)
+	}
 	return out
 }
 
@@ -210,7 +215,11 @@ func (t *VenusTimeline) rankedPool(slot int, list []VenusShot) []VenusShot {
 		}
 		return r
 	}
+	good := t.goodFirst()
 	slices.SortStableFunc(list, func(a, b VenusShot) int {
+		if d := good(a.Beat) - good(b.Beat); d != 0 {
+			return d
+		}
 		if d := rank(a) - rank(b); d != 0 || len(order) > 0 {
 			return d
 		}
@@ -264,8 +273,8 @@ func candidatesAnswer(slot int, list []VenusShot) VenusCandidatesAnswer {
 
 // SourcesOf finds beats and videos in what generating read (in's aspect,
 // cards, catalog and videos): a beat of a card of the catalog, taken around
-// its middle; a video, from its middle, as the beat of its cards there or
-// nearest it (M7-4, PRD 3.1). A video of no known length gives none.
+// its middle, with its key frame; a video, from its middle, as the beat of
+// its cards there or nearest it (M7-4, PRD 3.1). A video of no known length gives none.
 func SourcesOf(in VenusFillInput) VenusSources {
 	source := func(card string, n int) (VenusSource, bool) {
 		c, ok := in.Cards[card]
@@ -274,7 +283,7 @@ func SourcesOf(in VenusFillInput) VenusSources {
 			return VenusSource{}, false
 		}
 		start, end := venusBeatSpan(c, n)
-		return VenusSource{Beat: BeatID(card, n), AssetID: c.Video, SourceDuration: video.Duration, Center: (start + end) / 2,
+		return VenusSource{Beat: BeatID(card, n), AssetID: c.Video, SourceDuration: video.Duration, Center: (start + end) / 2, Seen: c.Times[n-1],
 			Fitted: in.fitted(c.Video), TakenAt: video.TakenAt}, true
 	}
 	return VenusSources{
@@ -334,22 +343,10 @@ func venusBeatSpan(c videocutcompute.CatalogCard, n int) (start, end float64) {
 	return start, end
 }
 
-// venusTake is the window of a video of duration seconds for a slot of
-// length seconds around center: moved inside the video where it meets its
-// start or end; the whole video, slowed, when it is shorter than the slot
-// (PRD 3.1, as VenusFill takes it).
-func venusTake(duration, center, length float64) (from, to, speed float64) {
-	if duration <= length {
-		to = venusRound3(duration)
-		return 0, to, min(to/length, 1)
-	}
-	from = min(max(center-length/2, 0), duration-length)
-	return venusRound3(from), venusRound3(from + length), 1
-}
-
 // into is content put in the slot of at: its slot, part, times and bars;
 // its window kept when it lasts the slot at its speed (a beat replaced and
-// put back keeps its in-point), else taken again around its middle.
+// put back keeps its in-point), else taken again around the moment it is
+// taken around, or its middle for a film without one.
 func into(at, content VenusShot) VenusShot {
 	shot := content
 	shot.Slot, shot.Part, shot.Start, shot.End, shot.Bars = at.Slot, at.Part, at.Start, at.End, at.Bars
@@ -357,16 +354,51 @@ func into(at, content VenusShot) VenusShot {
 	if content.Speed > 0 && content.To > content.From && math.Abs((content.To-content.From)/content.Speed-length) <= 0.01 {
 		return shot
 	}
-	shot.From, shot.To, shot.Speed = venusTake(content.SourceDuration, (content.From+content.To)/2, length)
+	center := (content.From + content.To) / 2
+	if content.Around != nil {
+		center = *content.Around
+	}
+	shot.From, shot.To, shot.Speed = venusTake(content.SourceDuration, center, length)
 	return shot
 }
 
+// centred is source taken around the moment its film's shots are.
+func (t *VenusTimeline) centred(source VenusSource) VenusSource {
+	if t.Centre == VenusCentreSeen {
+		source.Center = source.Seen
+	}
+	return source
+}
+
+// chose notes the window the member put shot at, moved from second was: it
+// is then the one to take again, rather than the moment the model saw.
+func (t *VenusTimeline) chose(shot *VenusShot, was float64) {
+	if t.Centre == VenusCentreSeen && math.Abs(shot.From-was) > 0.0015 {
+		shot.Around = new(venusRound3((shot.From + shot.To) / 2))
+	}
+}
+
 // fromSource is a shot of source in the slot of at, taken around its center.
-func fromSource(at VenusShot, source VenusSource) VenusShot {
+func (t *VenusTimeline) fromSource(at VenusShot, source VenusSource) VenusShot {
 	shot := at
+	shot.Around = nil
+	if t.Centre == VenusCentreSeen {
+		source.Center = venusRound3(source.Center)
+		shot.Around = &source.Center
+	}
 	shot.Beat, shot.AssetID, shot.SourceDuration, shot.Fitted, shot.TakenAt = source.Beat, source.AssetID, source.SourceDuration, source.Fitted, source.TakenAt
 	shot.From, shot.To, shot.Speed = venusTake(source.SourceDuration, source.Center, at.End-at.Start)
 	return shot
+}
+
+// clearOfOthers is content for slot i moved clear of the footage the film's
+// other shots play, where it can be and still play the moment it is taken
+// around; as it is in a film of before.
+func (t *VenusTimeline) clearOfOthers(i int, content VenusShot) VenusShot {
+	if content.Around != nil {
+		content, _ = seenWindow(content, slices.Delete(slices.Clone(t.Shots), i, i+1))
+	}
+	return content
 }
 
 // asCandidate is a shot taken out of its slot, as the slot's candidate.
@@ -458,8 +490,9 @@ func (t *VenusTimeline) replace(edit VenusEdit, sources VenusSources) ([]int, er
 	var content VenusShot
 	switch {
 	case k >= 0 && edit.At == nil:
-		content = into(t.Shots[i], choices[k])
-		if edit.From == nil && overlapsFootage(content, t.Shots) {
+		var free bool
+		content, free = clearInto(t.Shots[i], choices[k], t.Shots)
+		if edit.From == nil && !free {
 			return nil, refuse(VenusBeatInFilm)
 		}
 	default:
@@ -469,6 +502,7 @@ func (t *VenusTimeline) replace(edit VenusEdit, sources VenusSources) ([]int, er
 			source, ok = VenusSource{Beat: c.Beat, AssetID: c.AssetID, SourceDuration: c.SourceDuration, Center: (c.From + c.To) / 2, Fitted: c.Fitted, TakenAt: c.TakenAt}, true
 		} else if sources.Beat != nil {
 			source, ok = sources.Beat(edit.Beat)
+			source = t.centred(source)
 		}
 		if !ok {
 			return nil, refuse(VenusBeatUnknown)
@@ -476,7 +510,10 @@ func (t *VenusTimeline) replace(edit VenusEdit, sources VenusSources) ([]int, er
 		if edit.At != nil {
 			source.Center = min(max(*edit.At, 0), source.SourceDuration)
 		}
-		content = fromSource(t.Shots[i], source)
+		content = t.fromSource(t.Shots[i], source)
+		if edit.At == nil {
+			content = t.clearOfOthers(i, content)
+		}
 	}
 	// An explicit in-point is part of the replacement. Validate the final
 	// window before touching the timeline or recording any undo history.
@@ -486,9 +523,11 @@ func (t *VenusTimeline) replace(edit VenusEdit, sources VenusSources) ([]int, er
 		if math.IsNaN(from) || math.IsInf(from, 0) || from < 0 {
 			return nil, fmt.Errorf("%w: replacement outside source", ErrInvalid)
 		}
+		was := content.From
 		content.From = min(from, max(0, content.SourceDuration-length))
 		content.To = min(content.SourceDuration, content.From+length)
 		content.Speed = min(1, content.SourceDuration/length)
+		t.chose(&content, was)
 	}
 	t.put(i, content)
 	return []int{edit.Slot}, nil
@@ -506,7 +545,7 @@ func (t *VenusTimeline) remove(edit VenusEdit) ([]int, error) {
 		return nil, refuse(VenusNoCandidate)
 	}
 	old := t.Shots[i]
-	content := into(old, next[0])
+	content := next[0]
 	content.Anchor = true
 	t.Candidates[i] = withoutBeat(t.Candidates[i], content.Beat)
 	if !slices.Contains(t.Blocked[i], old.Beat) {
@@ -531,14 +570,17 @@ func (t *VenusTimeline) setInPoint(edit VenusEdit) ([]int, error) {
 	if shot.SourceDuration <= length {
 		return nil, refuse(VenusSourceShort)
 	}
-	from := venusRound3(min(*edit.From, shot.SourceDuration-length))
+	was, from := shot.From, venusRound3(min(*edit.From, shot.SourceDuration-length))
 	shot.From, shot.To, shot.Speed, shot.Anchor = from, venusRound3(from+length), 1, true
+	t.chose(&shot, was)
 	t.Shots[i] = shot
 	return []int{edit.Slot}, nil
 }
 
 // place puts one of the project's analysed videos in the slot, from its
-// middle (M7-4, PRD 3.1).
+// middle (M7-4, PRD 3.1); in a film centred on what the model saw, around
+// the key frame of the beat there, clear of the film's other shots of it
+// where it can be.
 func (t *VenusTimeline) place(edit VenusEdit, sources VenusSources) ([]int, error) {
 	i, err := t.slotIndex(edit.Slot)
 	if err != nil {
@@ -555,17 +597,17 @@ func (t *VenusTimeline) place(edit VenusEdit, sources VenusSources) ([]int, erro
 	if !ok {
 		return nil, refuse(VenusAssetUnusable)
 	}
+	content := t.clearOfOthers(i, t.fromSource(t.Shots[i], t.centred(source)))
 	if t.Shots[i].Beat == source.Beat {
 		// The same beat again: it moves to the video's middle.
-		shot := fromSource(t.Shots[i], source)
-		shot.Anchor = true
-		t.Shots[i] = shot
+		content.Anchor = true
+		t.Shots[i] = content
 		return []int{edit.Slot}, nil
 	}
 	if inFilm(t.Shots)[source.Beat] {
 		return nil, refuse(VenusBeatInFilm)
 	}
-	t.put(i, fromSource(t.Shots[i], source))
+	t.put(i, content)
 	return []int{edit.Slot}, nil
 }
 
@@ -699,13 +741,13 @@ func (t *VenusTimeline) carry(slots []int) []venusCarried {
 
 // pour puts set in slots, in order, each cut to its slot (into); one that
 // then shows a piece of a video occupied shows is moved to the nearest free
-// piece of it (apart). It answers occupied with what it put.
+// piece of it (clearOf). It answers occupied with what it put.
 func (t *VenusTimeline) pour(set []venusCarried, slots []int, occupied []VenusShot) []VenusShot {
 	for k, c := range set {
 		i := slots[k]
 		shot := into(t.Shots[i], c.shot)
 		if overlapsFootage(shot, occupied) {
-			shot = apart(shot, occupied)
+			shot = clearOf(shot, occupied)
 		}
 		t.Shots[i], t.Candidates[i], t.Blocked[i] = shot, c.candidates, c.blocked
 		occupied = append(occupied, shot)
@@ -740,7 +782,9 @@ func (t *VenusTimeline) fillReordered(set []venusCarried, slots []int, occupied 
 	pools := make([][]VenusShot, len(set))
 	for k, c := range set {
 		pools[k] = slices.Clone(c.candidates)
-		sortCandidates(pools[k])
+		if t.Centre != VenusCentreSeen {
+			sortCandidates(pools[k])
+		}
 	}
 	var fallback []int
 	turn := 0
@@ -753,8 +797,8 @@ func (t *VenusTimeline) fillReordered(set []venusCarried, slots []int, occupied 
 				if slices.Contains(set[k].blocked, candidate.Beat) {
 					continue
 				}
-				shot := into(t.Shots[i], asCandidate(candidate))
-				if overlapsFootage(shot, occupied) {
+				shot, free := clearInto(t.Shots[i], asCandidate(candidate), occupied)
+				if !free {
 					continue
 				}
 				t.Shots[i], t.Candidates[i], t.Blocked[i] = shot, withoutBeat(pools[k], candidate.Beat), slices.Clone(set[k].blocked)
@@ -774,7 +818,7 @@ func (t *VenusTimeline) fillReordered(set []venusCarried, slots []int, occupied 
 	// take the only window that fits a later slot.
 	for k, i := range fallback {
 		again := asCandidate(set[k%len(set)].shot)
-		t.Shots[i] = apart(into(t.Shots[i], again), occupied)
+		t.Shots[i] = clearOf(into(t.Shots[i], again), occupied)
 		t.Candidates[i], t.Blocked[i] = []VenusShot{}, []string{}
 		occupied = append(occupied, t.Shots[i])
 		fallback[k] = i + 1

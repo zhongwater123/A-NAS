@@ -922,5 +922,37 @@ INSERT INTO own_projects(owner_user_id, id)
 `, Down: `
 DROP TABLE own_projects;
 `},
+		// What the model answered of a project's pictures
+		// (docs/specs/venus-pick-by-pictures.md): their scores and which of
+		// them repeat, each once for the pictures, the prompt and the model
+		// its key is of, so that another song, length or style asks neither
+		// again. They go with the project. Going back forgets them.
+		{Up: `
+CREATE TABLE venus_picture_answers (
+    project_id TEXT NOT NULL REFERENCES venus_projects(id) ON DELETE CASCADE,
+    key TEXT NOT NULL,
+    step TEXT NOT NULL CHECK (step IN ('score', 'dedup')),
+    model TEXT NOT NULL,
+    answer TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (project_id, key)
+);
+`, Down: `
+DROP TABLE venus_picture_answers;
+`},
+		// What a film picked by its pictures tells once made: it is shorter
+		// than the length asked for, or has pictures scored below the line.
+		// A Venus job has no shots step any more: one on its way, queued or
+		// half planned when VideoCut was upgraded, plans again under its new
+		// pick key, and the row nothing would take away goes here. Going back
+		// makes the job plan both steps again.
+		{Up: `
+ALTER TABLE venus_projects ADD COLUMN shortened INTEGER NOT NULL DEFAULT 0 CHECK (shortened IN (0, 1));
+ALTER TABLE venus_projects ADD COLUMN few_good_pictures INTEGER NOT NULL DEFAULT 0 CHECK (few_good_pictures IN (0, 1));
+DELETE FROM steps WHERE name = 'shots' AND job_id IN (SELECT id FROM jobs WHERE kind = 'venus' AND state <> 'done');
+`, Down: `
+ALTER TABLE venus_projects DROP COLUMN few_good_pictures;
+ALTER TABLE venus_projects DROP COLUMN shortened;
+`},
 	},
 }

@@ -70,11 +70,13 @@ func toolAnswer(status string, reasons ...string) domain.ToolAnswer {
 }
 
 // roundCall is the round a tool call works on: the member's, for the job,
-// planning the first step's input key the job still has, and how many 方案
-// the job makes.
+// planning the first step's input key the job still has, how many 方案 the
+// job makes, and whether it is a Venus job, whose film is picked by its
+// pictures (SubmitFilm) and never by the two steps here.
 type roundCall struct {
 	roundID, jobID, pickKey string
 	plans                   int
+	venus                   bool
 }
 
 // standing finds the member's round for jobID with token, as it stands now.
@@ -94,7 +96,7 @@ func (s *Store) standing(ctx context.Context, q queryer, owner, jobID, token str
 	if err != nil {
 		return roundCall{}, nil, err
 	}
-	call := roundCall{jobID: jobID, roundID: r.ID, pickKey: r.InputKey, plans: r.Plans}
+	call := roundCall{jobID: jobID, roundID: r.ID, pickKey: r.InputKey, plans: r.Plans, venus: r.Kind == KindVenus}
 	status := ""
 	switch {
 	case r.Cancelled:
@@ -140,15 +142,6 @@ func (s *Store) storedInput(ctx context.Context, jobID string) (domain.PlanInput
 	input.Cards = make([]videocutcompute.CatalogCard, 0, len(catalog.Catalog))
 	for _, id := range catalog.Catalog {
 		input.Cards = append(input.Cards, catalog.Cards[id])
-	}
-	if input.Settings.Venus != nil {
-		// A Venus job's music is its venus-song step's (#852).
-		song, err := venusSongDone(ctx, s.db, jobID)
-		if err != nil {
-			return domain.PlanInput{}, err
-		}
-		input.Music = venusPlanMusic(song)
-		return input, nil
 	}
 	songJSON, err := s.db.DoneExcerpt(ctx, jobID)
 	if err != nil {
@@ -199,12 +192,12 @@ func (s *Store) briefOf(ctx context.Context, jobID, step, key string, input func
 }
 
 // briefRequest is what the compute Worker briefs a step from: the input,
-// and what the job's mode asks of the data (templateOf): venus a slot a shot,
-// a recut its sentence and the plan it starts from. Which mode asks which is
+// and what the job's mode asks of the data (templateOf): a recut its
+// sentence and the plan it starts from. Which mode asks which is
 // in domain/testdata/plan-templates.json, which the Worker's tests read too.
 func briefRequest(step string, in domain.PlanInput) (videocutcompute.PlanBriefRequest, error) {
-	request := venusBriefRequest(videocutcompute.PlanBriefRequest{Step: step, Cards: in.Cards, Music: in.Music, Ask: in.Settings.Ask,
-		Chronological: in.Settings.Chronological, Picked: in.Picked}, in.Settings)
+	request := videocutcompute.PlanBriefRequest{Step: step, Cards: in.Cards, Music: in.Music, Ask: in.Settings.Ask,
+		Chronological: in.Settings.Chronological, Picked: in.Picked}
 	if recut := in.Settings.Recut; recut != nil {
 		// Without it the Worker briefs a first plan, though the recut's
 		// words tell the model to read change and base (ops/brief.py).
@@ -315,6 +308,9 @@ func (s *Store) Brief(ctx context.Context, owner, jobID, token, step string) (an
 	if over != nil {
 		return over, nil
 	}
+	if call.venus {
+		return nil, domain.ErrInvalid
+	}
 	plan, err := s.currentPlan(ctx, call)
 	if err != nil {
 		return nil, err
@@ -351,6 +347,9 @@ func (s *Store) Submit(ctx context.Context, owner, jobID, token, step string, an
 	if over != nil {
 		return *over, nil
 	}
+	if call.venus {
+		return s.refuse(ctx, owner, jobID, token, []string{"这一轮的答案用 videocut_submit_film 交"})
+	}
 	plan, err := s.currentPlan(ctx, call)
 	if err != nil {
 		return domain.ToolAnswer{}, err
@@ -383,27 +382,7 @@ func (s *Store) Submit(ctx context.Context, owner, jobID, token, step string, an
 	if err != nil {
 		return domain.ToolAnswer{}, err
 	}
-	var late *domain.ToolAnswer
-	first := false
-	err = s.db.Update(ctx, func(tx *db.Tx) error {
-		if _, late, err = s.standing(ctx, tx, owner, jobID, token); err != nil || late != nil {
-			return err
-		}
-		// The first answer for the key stays: one that came meanwhile, as
-		// from a tool call tried again, is not replaced.
-		inserted, err := tx.KeepPlanAnswer(ctx, jobID, step, key, call.roundID, string(kept), s.now())
-		if err != nil {
-			return err
-		}
-		if !inserted {
-			return nil
-		}
-		first = true
-		if err := tx.ResetPlanRejections(ctx, jobID); err != nil {
-			return err
-		}
-		return s.dueNow(ctx, tx, jobID)
-	})
+	late, first, err := s.keepPlanAnswer(ctx, owner, jobID, token, step, key, string(kept))
 	if err != nil {
 		return domain.ToolAnswer{}, err
 	}
@@ -415,6 +394,28 @@ func (s *Store) Submit(ctx context.Context, owner, jobID, token, step string, an
 		s.wakeJobs()
 	}
 	return toolAnswer(taken), nil
+}
+
+// keepPlanAnswer keeps answer for jobID's step under key, while the round of
+// token stands, and has the job go on. first says it was the first for the
+// key, which stays: one that came meanwhile, as from a tool call tried
+// again, is not replaced. late is what to say in a round that is over.
+func (s *Store) keepPlanAnswer(ctx context.Context, owner, jobID, token, step, key, answer string) (late *domain.ToolAnswer, first bool, err error) {
+	err = s.db.Update(ctx, func(tx *db.Tx) error {
+		call, over, err := s.standing(ctx, tx, owner, jobID, token)
+		if err != nil || over != nil {
+			late = over
+			return err
+		}
+		if first, err = tx.KeepPlanAnswer(ctx, jobID, step, key, call.roundID, answer, s.now()); err != nil || !first {
+			return err
+		}
+		if err := tx.ResetPlanRejections(ctx, jobID); err != nil {
+			return err
+		}
+		return s.dueNow(ctx, tx, jobID)
+	})
+	return late, first, err
 }
 
 // refuse counts a refused answer; the third in a row ends the round, which

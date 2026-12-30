@@ -33,14 +33,33 @@ type VenusSegment struct {
 	Offset  int
 	Slow    float64
 	Cropped bool
+	// Hold is how many of the Frames keep the first picture: a transition
+	// starts before the shot, and its video may have nothing that early.
+	Hold int
+	// Transition is what the segment comes in from, nil for a straight cut.
+	Transition *VenusSegmentTransition
+}
+
+// VenusSegmentTransition blends a segment's first Frames frames with the
+// shot before going on: its video AssetID from Start seconds, slowed and
+// cropped as that shot is.
+type VenusSegmentTransition struct {
+	Kind    string
+	AssetID string
+	Start   float64
+	Frames  int
+	Slow    float64
+	Cropped bool
 }
 
 // VenusSegments are timeline's shots as segments, one after another from
 // the film's first frame, and the film's frames. A shot takes the frames
 // from its start's to its end's, each rounded to the nearest frame, so that
-// the shots meet without a gap. A timeline the FFmpeg Worker cannot render
-// (shots that do not meet, a shot over 12 seconds, a film over 480, a shot
-// sped up) is an error: nothing is rendered of it.
+// the shots meet without a gap. One with a transition starts half of it
+// earlier, and the one before ends there (venusTransitions). A timeline the
+// FFmpeg Worker cannot render (shots that do not meet, a shot over 12
+// seconds, a film over 480, a shot sped up) is an error: nothing is rendered
+// of it.
 func VenusSegments(timeline VenusTimeline) ([]VenusSegment, int, error) {
 	if len(timeline.Shots) == 0 {
 		return nil, 0, errors.New("the timeline has no shots")
@@ -75,6 +94,11 @@ func VenusSegments(timeline VenusTimeline) ([]VenusSegment, int, error) {
 		segments = append(segments, segment)
 		at = end
 	}
+	for i, transition := range venusTransitions(timeline) {
+		if transition != nil {
+			segments[i-1].handOver(&segments[i], transition.Kind)
+		}
+	}
 	if at > MaxVenusFilmFrames {
 		return nil, 0, fmt.Errorf("the film lasts %d frames, more than %d", at, MaxVenusFilmFrames)
 	}
@@ -83,6 +107,23 @@ func VenusSegments(timeline VenusTimeline) ([]VenusSegment, int, error) {
 	}
 	return segments, at, nil
 }
+
+// handOver starts next, the segment after s, kind's lead earlier, and has it
+// come in from what s would have shown from there on.
+func (s *VenusSegment) handOver(next *VenusSegment, kind string) {
+	lead := venusLead[kind]
+	s.Frames -= lead
+	next.Transition = &VenusSegmentTransition{Kind: kind, AssetID: s.AssetID, Start: s.Start + float64(s.Frames-s.Hold)*s.step(),
+		Frames: 2 * lead, Slow: s.Slow, Cropped: s.Cropped}
+	early := min(lead, int(next.Start/next.step()))
+	next.Offset -= lead
+	next.Frames += lead
+	next.Hold = lead - early
+	next.Start = max(0, next.Start-float64(early)*next.step())
+}
+
+// step is how many seconds of its video a frame of the segment takes.
+func (s *VenusSegment) step() float64 { return 1 / (FilmRate * max(s.Slow, 1)) }
 
 func finiteAll(values ...float64) bool {
 	for _, v := range values {

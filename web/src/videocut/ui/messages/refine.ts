@@ -60,7 +60,7 @@ export const filmText = {
   apply: "应用",
   reset: "还原",
   search: "搜索素材",
-  clear: "关闭搜索",
+  clear: "清除搜索",
   recommended: "返回推荐",
   noHits: "没有匹配素材，试试「湖景」",
   noMore: "已应用，暂无其他匹配片段",

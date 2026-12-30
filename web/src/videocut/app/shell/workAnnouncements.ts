@@ -34,6 +34,13 @@ export function useWorkAnnouncements(work: Project | undefined, ownsExport = tru
 
     if (ownsExport && last && making.has(last.state) && work.state === "ready") announce({ kind: "generated" });
     if (hasFilm(work.state) && work.progress.fewAssets && tell(`fewAssets:${work.id}`)) announce({ kind: "fewAssets" });
+    // Both hold of a film too short for its shortest length: the pictures are
+    // the reason then, and one announcement says it.
+    const { shortened, fewGoodPictures } = work.progress;
+    if (hasFilm(work.state) && (shortened || fewGoodPictures)) {
+      const kind = fewGoodPictures ? "fewGoodPictures" : "shortened";
+      if (tell(`${kind}:${work.id}`)) announce({ kind });
+    }
     if (work.progress.skipped > 0 && hasFilm(work.state)) {
       if (tell(`skipped:${work.id}:${work.progress.skipped}`)) {
         announce({ kind: "skipped", count: work.progress.skipped });

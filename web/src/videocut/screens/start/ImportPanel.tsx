@@ -11,6 +11,7 @@ import { messages as m } from "../../ui/messages";
 import { nasText } from "../../ui/messages/nas";
 import { useWindowRoot } from "../../ui/windowRoot";
 import { NasPicker } from "./NasPicker";
+import { Ribbon } from "./Ribbon";
 import styles from "./start.module.css";
 
 export function Failures({ items }: { items: Rejection[] }) {
@@ -235,8 +236,8 @@ export function ImportPanel() {
   const { creating } = useLocalFiles();
   return (
     <section className={styles.hero} aria-label="Venus">
-      <div aria-hidden="true" className={styles.leftRibbon} />
-      <div aria-hidden="true" className={styles.rightRibbon} />
+      <Ribbon side="left" />
+      <Ribbon side="right" />
       <div className={styles.intro}>
         <h1>
           Venus

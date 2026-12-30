@@ -19,8 +19,6 @@ from unittest.mock import patch
 RUNTIME = bool(importlib.util.find_spec("numpy") and importlib.util.find_spec("PIL"))
 # The planning templates, their modes and what each mode's brief request asks (docs/development/testing.md#跨进程契约).
 TEMPLATES = Path(__file__).resolve().parents[2] / "internal/videocut/domain/testdata/plan-templates.json"
-# A Venus film's cards, music and outline, which VideoCut's tests read too (#852).
-VENUS_BRIEF = TEMPLATES.with_name("venus-plan-brief.json")
 
 if not RUNTIME and os.environ.get("ANAS_VIDEOCUT_PYTHON"):
     raise RuntimeError("VideoCut Worker tests require NumPy and Pillow")
@@ -302,6 +300,12 @@ def brief_music():
                       {"start": 4.0, "end": 8.0, "level": "副歌", "slots": [[4.0, 6.0], [6.0, 8.0]]}]}
 
 
+# An outline of brief_music's two parts, a picture each.
+PICKED = {"design": "从海边开始", "opening": "v1-0", "ending": "v2-0", "unmet": [],
+          "parts": [{"name": "海", "summary": "海边", "link": "开场", "scenes": [{"query": "海边远景", "cards": ["v1-0"]}]},
+                    {"name": "人", "summary": "人", "link": "走近", "scenes": [{"query": "人望海", "cards": ["v2-0"]}]}]}
+
+
 @unittest.skipUnless(RUNTIME, "NumPy and Pillow are in the AI runtime")
 class BriefTest(unittest.TestCase):
     def test_a_brief_that_fits_in_utf8_reaches_the_caller_whole(self):
@@ -353,9 +357,7 @@ class BriefTest(unittest.TestCase):
                          [{"$ref": "#/$defs/cardId"}] * 2)
         self.assertEqual(json.dumps(uneven_schema).count('"v1-0"'), 1)
 
-        picked = {"design": "从海边开始", "opening": "v1-0", "ending": "v2-0", "unmet": [],
-                  "parts": [{"name": "海", "summary": "海边", "link": "开场", "scenes": [{"query": "海边远景", "cards": ["v1-0"]}]},
-                            {"name": "人", "summary": "人", "link": "走近", "scenes": [{"query": "人望海", "cards": ["v2-0"]}]}]}
+        picked = PICKED
         shots = worker.op_plan_brief({**request, "step": "shots", "picked": picked}, {})
         self.assertEqual(shots["pictures"], [1, 1])
         beats = shots["data"]["parts"][0]["pictures"][0]["cards"][0]["beats"]
@@ -368,62 +370,17 @@ class BriefTest(unittest.TestCase):
         turned = worker.op_shots_answer({"answer": answer, "pictures": shots["pictures"], "picked": picked}, {})
         self.assertEqual(turned["answer"]["parts"][1]["pictures"][0]["beats"], ["v2-0/1"])
 
-    def test_a_venus_style_reaches_the_planning_model(self):
-        # The sample VideoCut's domain test checks VenusPlanning against (#778): the style's sentence is the ask, after
-        # the default instruction and a ；, and only 时间顺序 keeps the shooting order. The member's words are not said
-        # while the page offers no 自定义 (2026-12-11).
-        sample = Path(__file__).resolve().parents[2] / "internal/videocut/domain/testdata/venus-style-planning.json"
-        cards = [described("v1-0", "photo:a", 0.0, 10.0), described("v2-0", "photo:b", 0.0, 12.0)]
-        for entry in json.loads(sample.read_text(encoding="utf-8")):
-            planning = entry["planning"]
-            with self.subTest(settings=entry["settings"]):
-                data = worker.op_plan_brief({"step": "pick", "cards": cards, "music": brief_music(), **planning}, {})["data"]
-                if planning["ask"]:
-                    self.assertTrue(data["instruction"].endswith("的短片；" + planning["ask"]), data["instruction"])
-                else:
-                    self.assertTrue(data["instruction"].endswith("的短片"), data["instruction"])
-                self.assertEqual(data["order"], "shooting" if planning["chronological"] else "free")
-                self.assertEqual("按拍摄时间顺序" in data["instruction"], planning["chronological"])
-                self.assertTrue(data["instruction"].startswith(("按拍摄时间顺序，把", "把")), data["instruction"])
-
-    def test_a_venus_brief_keeps_a_slot_a_shot(self):
-        # The sample VideoCut's domain test builds and its app test reads (#852, 决策 3): a Venus request says venus;
-        # a first-release request does not and is briefed as before. Neither marks a card as to be used.
-        sample = json.loads(VENUS_BRIEF.read_text(encoding="utf-8"))
-        plain = {"cards": sample["cards"], "music": sample["music"], "ask": "", "chronological": True}
-        venus = {**plain, **sample["venus"]}
-        chorus = sample["music"]["parts"][1]["slots"]
-
-        pick = worker.op_plan_brief({**venus, "step": "pick"}, {})
-        self.assertNotIn("必须用", json.dumps(pick["data"], ensure_ascii=False))
-        shots = worker.op_plan_brief({**venus, "step": "shots", "picked": sample["picked"]}, {})
-        # The chorus is not merged: its picture takes every slot as a shot of its own.
-        self.assertEqual(shots["slots"][1][0], chorus)
-        picture = shots["data"]["parts"][1]["pictures"][0]
-        self.assertEqual(picture["shots"], len(chorus))
-        self.assertNotIn("必须用", json.dumps(shots["data"], ensure_ascii=False))
-        # Beats listed: the shots and two spare, as many as the card has.
-        beats = shots["schema"]["properties"]["parts"]["properties"]["段落1"]["properties"]["画面1"]["properties"]["beats"]
-        self.assertEqual(beats["minItems"], 2)
-
-        first = worker.op_plan_brief({**plain, "step": "pick"}, {})
-        self.assertNotIn("必须用", json.dumps(first["data"], ensure_ascii=False))
-        first_shots = worker.op_plan_brief({**plain, "step": "shots", "picked": sample["picked"]}, {})
-        self.assertLess(len(first_shots["slots"][1][0]), len(chorus))
-        self.assertNotIn("mark", first_shots["data"]["parts"][1]["pictures"][0]["cards"][0])
-        self.assertEqual(first["schema"], pick["schema"])
-
     def test_each_mode_of_the_template_list_asks_for_and_gets_its_own_data(self):
         # The template list VideoCut's and the planner's tests read too (docs/development/testing.md#跨进程契约): a
         # mode's brief request says what the list's request names, and only that mode's briefs carry its data, the
         # fields its words in prompts/ name.
         modes = {mode["mode"]: mode for mode in json.loads(TEMPLATES.read_text(encoding="utf-8"))}
-        sample = json.loads(VENUS_BRIEF.read_text(encoding="utf-8"))
-        picked = sample["picked"]
-        asked = {"venus": True, "change": "结尾留长一点", "base": {"outline": picked, "shots": []}}
+        cards = [described("v1-0", "photo:a", 0.0, 10.0), described("v2-0", "photo:b", 0.0, 12.0)]
+        picked = PICKED
+        asked = {"change": "结尾留长一点", "base": {"outline": picked, "shots": []}}
         for step in ("pick", "shots"):
             given = {name: set(worker.op_plan_brief(
-                {"step": step, "cards": sample["cards"], "music": sample["music"], "ask": "", "chronological": True, "picked": picked,
+                {"step": step, "cards": cards, "music": brief_music(), "ask": "", "chronological": True, "picked": picked,
                  **{field: asked[field] for field in mode["request"]}}, {})["data"]) for name, mode in modes.items()}
             # What every mode's data carries; the rest is the mode's own, and the list names all of it.
             shared = set.intersection(*given.values())
@@ -433,9 +390,7 @@ class BriefTest(unittest.TestCase):
 
     def test_a_recuts_briefs_carry_its_sentence_and_the_plan_it_starts_from(self):
         cards = [described("v1-0", "photo:a", 0.0, 10.0), described("v2-0", "photo:b", 0.0, 12.0)]
-        picked = {"design": "从海边开始", "opening": "v1-0", "ending": "v2-0", "unmet": [],
-                  "parts": [{"name": "海", "summary": "海边", "link": "开场", "scenes": [{"query": "海边远景", "cards": ["v1-0"]}]},
-                            {"name": "人", "summary": "人", "link": "走近", "scenes": [{"query": "人望海", "cards": ["v2-0"]}]}]}
+        picked = PICKED
         shots = [{"name": "海", "pictures": [{"beats": ["v1-0/2", "v1-0/1"], "shows": "海", "link": "开场"}]},
                  {"name": "人", "pictures": [{"beats": ["v2-0/1"], "shows": "人", "link": "走近"}]}]
         request = {"step": "pick", "cards": cards, "music": brief_music(), "ask": "", "chronological": True,

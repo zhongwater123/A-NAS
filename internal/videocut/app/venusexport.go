@@ -400,14 +400,14 @@ func (s *Store) renderVenus(ctx context.Context, id string) (int64, float64, err
 }
 
 // venusFilmSongStart is where in its song project id's film starts: the
-// span its job's venus-song step cut the timeline to, which must still be
-// as long as the timeline.
+// span its job cut the timeline to (venusCut), which must still be as long
+// as the timeline.
 func (s *Store) venusFilmSongStart(ctx context.Context, id string, timeline domain.VenusTimeline) (float64, error) {
 	jobID, _, err := s.db.LatestVenusJob(ctx, id)
 	if err != nil {
 		return 0, fmt.Errorf("project %s job: %w", id, err)
 	}
-	song, err := venusSongDone(ctx, s.db, jobID)
+	song, err := venusCut(ctx, s.db, jobID)
 	if err != nil {
 		return 0, err
 	}
@@ -419,8 +419,12 @@ func (s *Store) venusFilmSongStart(ctx context.Context, id string, timeline doma
 }
 
 func venusSegmentRequest(segment domain.VenusSegment, portrait bool, frames int) ffmpegworker.SegmentRequest {
-	return ffmpegworker.SegmentRequest{Start: segment.Start, Frames: segment.Frames, Offset: segment.Offset, Slow: segment.Slow,
-		Portrait: portrait, Cropped: segment.Cropped, LongFilm: frames > 150*domain.FilmRate}
+	request := ffmpegworker.SegmentRequest{Start: segment.Start, Frames: segment.Frames, Offset: segment.Offset, Slow: segment.Slow,
+		Portrait: portrait, Cropped: segment.Cropped, LongFilm: frames > 150*domain.FilmRate, Hold: segment.Hold}
+	if from := segment.Transition; from != nil {
+		request.Transition = &ffmpegworker.Transition{Kind: from.Kind, Start: from.Start, Frames: from.Frames, Slow: from.Slow, Cropped: from.Cropped}
+	}
+	return request
 }
 
 // renderVenusSegments renders segments one after another into the export's
@@ -446,7 +450,7 @@ func (s *Store) renderVenusSegments(ctx context.Context, project *venusProject, 
 		if i == len(segments)-1 {
 			request.FadeFrames = min(endingFade, segment.Frames/2)
 		}
-		if err := s.renderVenusSegment(ctx, project.row.GrantID, objects[segment.AssetID], segment.AssetID, out, request); err != nil {
+		if err := s.renderVenusSegment(ctx, project.row.GrantID, objects, segment, out, request); err != nil {
 			return nil, fmt.Errorf("shot %d: %w", i+1, err)
 		}
 		// Each shot rendered is one more on the 2 px line; a project deleted
@@ -463,30 +467,47 @@ func (s *Store) renderVenusSegments(ctx context.Context, project *venusProject, 
 	return os.Open(path)
 }
 
-// renderVenusSegment appends one shot of assetID to out, from the video the
-// project's grant opens, which must still be the content generating took
-// (object).
-func (s *Store) renderVenusSegment(ctx context.Context, grantID, object, assetID string, out io.Writer, request ffmpegworker.SegmentRequest) error {
-	file, opened, err := s.grants.Open(ctx, grantID, assetID)
+// renderVenusSegment appends one shot to out, from its video and the one its
+// transition comes in from.
+func (s *Store) renderVenusSegment(ctx context.Context, grantID string, objects map[string]string, segment domain.VenusSegment, out io.Writer, request ffmpegworker.SegmentRequest) error {
+	file, err := s.openVenusVideo(ctx, grantID, objects[segment.AssetID], segment.AssetID)
 	if err != nil {
-		switch code := photosapi.GrantErrorCode(err); code {
-		case "", photosapi.GrantUnavailable, photosapi.GrantOriginalUnavailable, photosapi.GrantOwnerInactive:
-			return &venusExportFailure{reason: domain.VenusExportBusy, err: err}
-		default:
-			return &venusExportFailure{reason: domain.VenusExportRenderFailed, err: err}
-		}
+		return err
 	}
 	defer func() { _ = file.Close() }()
-	if object == "" || opened != object {
-		return &venusExportFailure{reason: domain.VenusExportRenderFailed, err: fmt.Errorf("%s is no longer the video the film was made of", assetID)}
+	var before *os.File
+	if from := segment.Transition; from != nil {
+		if before, err = s.openVenusVideo(ctx, grantID, objects[from.AssetID], from.AssetID); err != nil {
+			return err
+		}
+		defer func() { _ = before.Close() }()
 	}
-	piece, err := s.editing.Segment(ctx, file, request)
+	piece, err := s.editing.Segment(ctx, file, before, request)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = piece.Close() }()
 	_, err = io.Copy(out, piece)
 	return err
+}
+
+// openVenusVideo opens the video assetID by the project's grant; it must
+// still be the content generating took (object).
+func (s *Store) openVenusVideo(ctx context.Context, grantID, object, assetID string) (*os.File, error) {
+	file, opened, err := s.grants.Open(ctx, grantID, assetID)
+	if err != nil {
+		switch code := photosapi.GrantErrorCode(err); code {
+		case "", photosapi.GrantUnavailable, photosapi.GrantOriginalUnavailable, photosapi.GrantOwnerInactive:
+			return nil, &venusExportFailure{reason: domain.VenusExportBusy, err: err}
+		default:
+			return nil, &venusExportFailure{reason: domain.VenusExportRenderFailed, err: err}
+		}
+	}
+	if object == "" || opened != object {
+		_ = file.Close()
+		return nil, &venusExportFailure{reason: domain.VenusExportRenderFailed, err: fmt.Errorf("%s is no longer the video the film was made of", assetID)}
+	}
+	return file, nil
 }
 
 func (s *Store) venusFilmPath(id string) string { return filepath.Join(s.root, filmsDir, id+".mp4") }

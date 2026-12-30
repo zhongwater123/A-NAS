@@ -1,7 +1,7 @@
 # 安装剪辑的内置曲库
 
 状态：draft（2026-12-11 演示机已按本手册装上 20 首的曲库；实验 NAS 上的安装还没做）
-更新时间：2026-12-12
+更新时间：2026-12-29
 
 ## 目的
 
@@ -70,7 +70,9 @@
    scripts/videocut-catalog.py <歌曲目录> <歌单.json> <输出目录>
    ```
 
-   - 预期：输出 `<输出目录>/catalog.json: <首数> songs`。输出目录里是 `catalog.json` 和按 `id` 改了名的原曲。脚本用 `ffprobe` 量每首歌的时长。
+   - 预期：输出 `<输出目录>/catalog.json: <首数> songs`。输出目录里是 `catalog.json` 和按 `id` 改了名的原曲。脚本用 `ffprobe` 量每首歌的时长，用 `ffmpeg` 量每 0.1 秒的音量（`energy`，成片页的波形，也用来[找副歌](../specs/venus-pick-by-pictures.md#1-三种长度)）。
+   - 已装的曲库没有 `energy` 时，成片页的音乐轨显示“波形加载失败”，副歌只按 allin1 的标注，不影响播放和导出。不用重新生成：把目标机器的曲库目录拷出来，运行 `scripts/videocut-catalog.py --energy <曲库目录>` 补上，再按下面的步骤装回去。
+   - **先更新剪辑服务，再装带 `energy` 的曲库。** 旧版剪辑服务不认识这一项，会拒绝整份清单（日志里 `the song catalog is not served`）。软件退回旧版时，曲库也要换回没有 `energy` 的备份。
 4. **装到开发机**：停掉 anas-api，删掉 `<数据卷>/videocut/catalog/` 里的演示曲库，把输出目录里的文件复制进去，再启动 anas-api。
 5. **装到演示机**：把输出目录传到共享开发服务器。新曲库先装进旁边的 `catalog.new/`，装完整了才把旧的 `catalog/` 改名成带时间的备份、把新的改名就位；中间任何一步失败，旧曲库原样不动，也不会重启：
 
@@ -87,26 +89,33 @@
 
    - 备份名带到秒，已存在就停，同一天装两次也不会覆盖或套进上一份备份。
    - 完成标准：`docker exec "$c" journalctl -u anas-videocut.service` 里重启后有 `videocut service ready`，没有 `the song catalog is not served`。
-6. **装到实验 NAS**：把输出目录传到 `anas-dev` 的暂存目录，再用 root 装进去并重启剪辑服务：
+6. **装到实验 NAS**：把输出目录传到 `anas-dev` 的暂存目录，再用 root 装。同第 5 步，先装进 `catalog.new/`，装完整了才把旧曲库改名成备份、把新的改名就位；第一次装时没有旧曲库，也就没有备份：
 
    ```bash
-   install -d -o a-nas-videocut -g a-nas-videocut -m 0700 /srv/a-nas/data/videocut/catalog
-   install -o a-nas-videocut -g a-nas-videocut -m 0600 <暂存目录>/* /srv/a-nas/data/videocut/catalog/
-   systemctl restart anas-videocut.service
+   new=<暂存目录> bash -c 'set -e
+     d=/srv/a-nas/data/videocut bak=catalog.bak-$(date +%Y%m%d-%H%M%S)
+     rm -rf "$d/catalog.new"
+     install -d -o a-nas-videocut -g a-nas-videocut -m 0700 "$d/catalog.new"
+     install -o a-nas-videocut -g a-nas-videocut -m 0600 "$new"/* "$d/catalog.new/"
+     test -s "$d/catalog.new/catalog.json"; test ! -e "$d/$bak"
+     if [ -e "$d/catalog" ]; then mv "$d/catalog" "$d/$bak"; echo "backup: $d/$bak"; fi
+     mv "$d/catalog.new" "$d/catalog"' &&
+     systemctl restart anas-videocut.service
    ```
 
+   - 记下输出的备份目录，退回时要用。
    - 完成标准：`journalctl -u anas-videocut.service` 里没有 `the song catalog is not served`。
 
 ## 验证
 
 - 浏览器打开准备页，选择音乐列表可滚动，展示曲库前 9 首，曲目不足时按实际数量展示。点试听，有副歌的歌从副歌附近开始播。开发演示曲库使用 9 首 14 小节的节拍音，不包含授权曲库的录音。
-- 新建项目选用曲库音乐时，准备页估算、音乐槽和导出都用完整曲长。无副歌标注时试听中间 8 秒，临近结尾的副歌只播到曲终。部署前先确认 FFmpeg Worker 支持最长 480 秒的整曲导出。
+- 新建项目选用曲库音乐时，准备页列出三种成片长度（[规则](../specs/venus-pick-by-pictures.md#1-三种长度)），音乐槽和导出用实际剪的那一段。无副歌标注时试听中间 8 秒，临近结尾的副歌只播到曲终。2026-12-25 之前生成的作品仍剪整首，导出要 FFmpeg Worker 支持最长 480 秒。
 - 每首歌的 8 秒高潮起点要人工听一遍（高潮起点人工核对）。不对的，在歌单里给这首写 `"highlightStart": <秒>`，取 `structure-*.json` 里 `beats` 的某个值，重新执行第 3 步和安装。
 
 ## 回滚或恢复
 
 - 删掉曲库目录里的文件并重启：剪辑服务不再提供曲库，已有作品的设置不受影响。开发机下次启动会重新写演示曲库。
-- 演示机退回换之前的曲库：在容器里把现在的 `catalog/` 改名挪开，把第 5 步的备份 `catalog.bak-<时间>/` 改名回 `catalog/`（属主仍为 `a-nas-videocut`），再重启 `anas-videocut.service`。第 5 步中途失败时旧曲库没动，删掉剩下的 `catalog.new/` 即可。2026-12-11 的备份是容器里的 `/srv/a-nas/data/videocut/catalog.bak-20261211-before-v0`（原来的 10 首）。
+- 演示机和实验 NAS 退回换之前的曲库：把现在的 `catalog/` 改名挪开，把第 5 步（演示机，在容器里操作）或第 6 步（实验 NAS，用 root）的备份 `catalog.bak-<时间>/` 改名回 `catalog/`（属主仍为 `a-nas-videocut`），再重启 `anas-videocut.service`。安装中途失败时，`catalog/` 还在就是旧曲库没动，删掉剩下的 `catalog.new/` 即可；`catalog/` 不在时，先把备份改名回去。演示机 2026-12-11 的备份是容器里的 `/srv/a-nas/data/videocut/catalog.bak-20261211-before-v0`（原来的 10 首）。
 - 换了曲库以后，作品原来选的歌新曲库里没有的，标成不可用：还没开始生成的，打开准备页会自动换成新曲库的默认歌；已经开始生成的不迁移、也不换歌：上传中、排队中或生成中的生成失败·服务中断，已经出片的配乐播放失败、不能重新导出。换曲库时旧曲库整体删除，不保留旧歌（[换曲库的决定](../decisions/2026-12-11-venus-catalog-replacement.md)）。
 
 ## 当前歌单

@@ -48,23 +48,23 @@ func TestAnEstimateAddsUploadingAnalysingAndGenerating(t *testing.T) {
 func TestGeneratingCountsTheStepsLeft(t *testing.T) {
 	in := domain.VenusEstimateInput{State: domain.VenusGenerating, Now: at(100),
 		Files:      []domain.VenusEstimateFile{{Size: 1, Added: at(0), Analysis: "done", Analysed: at(10)}},
-		LocalSteps: map[string]float64{"pick": 200, "shots": 300, "arrange": 20},
-		Done:       map[string]bool{"venus-song": true}, Running: "pick", RunningSince: at(50)}
-	if got, ok := domain.VenusEstimate(in); !ok || got != 150+300+20 {
+		LocalSteps: map[string]float64{"venus-pictures": 30, "pick": 500, "arrange": 20},
+		Done:       map[string]bool{"venus-song": true, "venus-pictures": true}, Running: "pick", RunningSince: at(50)}
+	if got, ok := domain.VenusEstimate(in); !ok || got != 450+20 {
 		t.Fatalf("estimate %d %v", got, ok)
 	}
 	in.RunningSince = at(-1000)
-	if got, _ := domain.VenusEstimate(in); got != 300+20 {
+	if got, _ := domain.VenusEstimate(in); got != 20 {
 		t.Fatalf("a step past its time counts 0: %d", got)
 	}
 	// No analysis measured here: this NAS's, then the default.
 	in.Files = []domain.VenusEstimateFile{{Size: 1, Added: at(0), Analysis: "running"}}
 	in.LocalAnalysis = 40
-	if got, _ := domain.VenusEstimate(in); got != 40+300+20 {
+	if got, _ := domain.VenusEstimate(in); got != 40+20 {
 		t.Fatalf("with the NAS's analysis: %d", got)
 	}
 	in.LocalAnalysis = 0
-	if got, _ := domain.VenusEstimate(in); got != domain.VenusDefaultAnalysisSeconds+300+20 {
+	if got, _ := domain.VenusEstimate(in); got != domain.VenusDefaultAnalysisSeconds+20 {
 		t.Fatalf("with the default analysis: %d", got)
 	}
 }

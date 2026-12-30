@@ -251,6 +251,46 @@ func TestVideosGivenBeforeTheProxiesWaitForThem(t *testing.T) {
 	}
 }
 
+// A Venus job on its way when its films became picked by their pictures
+// loses its second planning step, which nothing would run again; a film made
+// and a first-release job keep theirs.
+func TestAVenusJobOnItsWayLosesItsSecondPlanningStep(t *testing.T) {
+	ctx := t.Context()
+	d, err := Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	goBackBefore(t, d, "ADD COLUMN few_good_pictures")
+	db := d.SQLForTests()
+	const at = "2026-12-24T08:00:00Z"
+	for _, statement := range []string{
+		`INSERT INTO projects(id, owner_user_id, name, grant_id, state, created_at, updated_at) VALUES('p', 'user:alice', '海边', 'grant:1', 'ready', '` + at + `', '` + at + `')`,
+		`INSERT INTO venus_projects(id, owner_user_id, name, state, settings_json, reported_at, created_at, updated_at)
+			VALUES('v1', 'user:alice', '一', 'generating', '{}', '` + at + `', '` + at + `', '` + at + `'), ('v2', 'user:alice', '二', 'ready', '{}', '` + at + `', '` + at + `', '` + at + `')`,
+		`INSERT INTO jobs(id, owner_user_id, project_id, venus_project_id, request_key, settings_json, state, not_before, created_at, updated_at, kind)
+			VALUES('first', 'user:alice', 'p', NULL, 'k1', '{}', 'waiting', '` + at + `', '` + at + `', '` + at + `', 'generate'),
+			('going', 'user:alice', NULL, 'v1', 'k2', '{}', 'waiting', '` + at + `', '` + at + `', '` + at + `', 'venus'),
+			('made', 'user:alice', NULL, 'v2', 'k3', '{}', 'done', '` + at + `', '` + at + `', '` + at + `', 'venus')`,
+		`INSERT INTO steps(job_id, name, input_key, state, started_at) SELECT id, name, 'k', 'done', '` + at + `' FROM jobs, (SELECT 'pick' AS name UNION SELECT 'shots')`,
+	} {
+		if _, err := db.ExecContext(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	if err := sqlitedb.Migrate(ctx, db, schema); err != nil {
+		t.Fatal(err)
+	}
+	var left string
+	if err := db.QueryRowContext(ctx, "SELECT group_concat(step, ' ') FROM (SELECT job_id || ':' || name AS step FROM steps ORDER BY step)").Scan(&left); err != nil {
+		t.Fatal(err)
+	}
+	if left != "first:pick first:shots going:pick made:pick made:shots" {
+		t.Fatalf("steps left: %s", left)
+	}
+	goBackBefore(t, d, "ADD COLUMN few_good_pictures")
+}
+
 // The step that records the projects VideoCut made counts every project it
 // keeps already, Venus's too: reconciling revokes their stray grants as
 // before, and none of a project the montage center made.

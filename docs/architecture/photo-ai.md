@@ -98,7 +98,7 @@ AI 输入使用已有的缩略图派生 `thumbnail/v1`：长边 512 px、已按 
   - 现在包括：
     - 相册 API 上登录成员的请求，如浏览、搜索、以图搜图、上传、下载与播放视频，从开始到结束都算（`Gate.Use`，[`photoservice.Authenticate`](../../internal/photoservice/photoservice.go)）；读取 AI 状态（`GET /api/v1/photos/ai`）不算，窗口可以一直轮询。
     - 助手套接字上的请求，收到时算一次（`Gate.Touch`，[`assistant.go`](../../internal/photoservice/assistant.go)）。
-    - 剪辑中心二次编辑的文字搜镜头 `searchWindows`：经授权套接字，从开始到结束都算（[ADR 0039](../adr/0039-edit-montage-films-as-server-side-drafts-saved-as-new-versions.md) 第 8 项，由 [PR #631](https://github.com/zhongwater123/A-NAS/pull/631) 加入）。授权套接字上的其他请求不算。
+    - 剪辑中心二次编辑的文字搜镜头 `searchWindows`：经授权套接字，从开始到结束都算（[ADR 0039](../adr/0039-edit-montage-films-as-server-side-drafts-saved-as-new-versions.md) 第 8 项，由 [PR #631](https://github.com/zhongwater123/A-NAS/pull/631) 加入）。授权套接字上的其他请求不算；其中 `prepareSearch` 替还没发生的搜索提前启动 Worker，只看内存（`Gate.HasRoom`）：加载后留不出 1 GiB 时，先卸载后台工作的模型、保留文字编码，仍留不出 512 MiB（`photosapi.SearchMemoryFloor`）才不启动；Worker 已在运行时文字编码已经加载，只看余量，不再算加载要用的内存（[决定](../decisions/2026-12-29-videocut-search-kept-warm.md)）。
   - 不经过门控，照常加载所需的模型，不做加载前判断。
   - 前台请求进行中，以及最后一个结束后的 5 分钟（`QuietPeriod`）里，算“有人在用相册”。门控按全机计，不分是谁在用。
 - **成员在等的后台工作**：成员的某个任务在等它做完，成员不必开着页面。

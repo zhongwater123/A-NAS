@@ -9,7 +9,7 @@ import unittest
 from contextlib import ExitStack
 from datetime import UTC, datetime
 from pathlib import Path
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import ANY, AsyncMock, Mock, patch
 
 SOURCE = Path(__file__).resolve().parents[1] / "assistant" / "videocut-planner.py"
 SPEC = importlib.util.spec_from_file_location("videocut_planner_selection", SOURCE)
@@ -19,7 +19,7 @@ SPEC.loader.exec_module(planner)
 CLAIM = json.loads((Path(__file__).parent / "fixtures" / "videocut-no-work.json").read_text(encoding="utf-8"))
 NO_WORK = CLAIM["status"], CLAIM["body"]
 ROUND = "round:" + "C" * 26
-CLAIMED = {"roundId": ROUND}
+CLAIMED = {"roundId": ROUND, "template": "plan-recut"}
 TEXTS = {"user": "synthetic prompt"}
 
 
@@ -46,6 +46,12 @@ class PlannerSelectionTest(unittest.TestCase):
             videocut=self.claim, checked=lambda _: (TEXTS, "synthetic title"), converse=self.converse,
         ))
 
+    def assert_conversed(self, account):
+        """One conversation, the member's, with the claim's texts."""
+        self.converse.assert_awaited_once_with(account, f"{account}|{self.issued}", CLAIMED, ANY, "synthetic title")
+        messages = self.converse.await_args.args[3]
+        self.assertEqual((messages.claim, messages.texts), (CLAIMED, TEXTS))
+
     def accounts_claimed(self):
         for call in self.claim.call_args_list:
             self.assertEqual(call.args[1], "/v1/rounds/claim")
@@ -55,7 +61,7 @@ class PlannerSelectionTest(unittest.TestCase):
         self.claim.side_effect = [NO_WORK, (200, CLAIMED)]
         planner.Planner().cycle(self.now)
         self.assertEqual(self.accounts_claimed(), ["alice", "bob"])
-        self.converse.assert_awaited_once_with("bob", f"bob|{self.issued}", CLAIMED, TEXTS, "synthetic title")
+        self.assert_conversed("bob")
 
     def test_skip_a_grant_that_expired_while_another_member_was_checked(self):
         clock = Mock(monotonic=Mock(return_value=10))
@@ -64,7 +70,7 @@ class PlannerSelectionTest(unittest.TestCase):
             if account == "alice":
                 clock.monotonic.return_value = 13
                 return NO_WORK
-            return 200, {"roundId": ROUND}
+            return 200, CLAIMED
 
         def grant(account, now):
             if account == "bob" and now > self.now + 2:
@@ -103,7 +109,7 @@ class PlannerSelectionTest(unittest.TestCase):
         with patch.object(planner.os, "scandir", return_value=snapshot):
             planner.Planner().cycle(self.now)
         self.assertEqual(self.accounts_claimed(), ["bob"])
-        self.converse.assert_awaited_once_with("bob", f"bob|{self.issued}", CLAIMED, TEXTS, "synthetic title")
+        self.assert_conversed("bob")
 
     def test_missing_marker_folder_differs_from_a_scan_io_error(self):
         self.markers.rename(self.root / "unused")

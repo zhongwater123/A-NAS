@@ -1,5 +1,5 @@
 // Videos already on the NAS, picked for a project by reference (model/nas.ts):
-// the folders to pick from, the videos registered one after another, and the
+// the folders to pick from, the videos registered a few at a time, and the
 // project that takes them. A failure is the View's to say (ui/errors.ts).
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
@@ -10,6 +10,7 @@ import {
   createNasImport,
   type NasFolder,
   type NasProgress,
+  NasReadError,
   type NasVideo,
   nasListingQuery,
   nasPreviewQuery,
@@ -30,7 +31,7 @@ export function useNasPreview(asset?: string) {
 }
 
 /**
- * The videos picked, read one after another and then handed to onPick, all
+ * The videos picked, read a few at a time and then handed to onPick, all
  * or none: closing the picker or one failure gives none. error names the
  * video that failed, or none (name empty) when onPick did.
  */
@@ -46,16 +47,14 @@ export function useNasRead(onPick: (items: NasVideo[]) => Promise<void>) {
     const controller = new AbortController();
     current.current = controller;
     const { signal } = controller;
-    let name = "";
     setError(undefined);
     try {
-      const picked = await readNasVideos(entries, signal, (now) => {
-        name = now.name;
-        setProgress(now);
-      });
+      const picked = await readNasVideos(entries, signal, setProgress);
       if (picked) await onPick(picked);
     } catch (err) {
-      if (!signal.aborted) setError({ name, failure: failureOf(err) });
+      if (signal.aborted) return;
+      if (err instanceof NasReadError) setError({ name: err.name, failure: failureOf(err.cause) });
+      else setError({ name: "", failure: failureOf(err) });
     } finally {
       if (current.current === controller) {
         current.current = null;

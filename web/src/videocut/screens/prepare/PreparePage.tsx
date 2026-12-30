@@ -12,7 +12,7 @@ import { VenusStar } from "../../ui/VenusMark";
 import { DayOverview } from "./DayOverview";
 import { ImportBar } from "./ImportBar";
 import own from "./prepare.module.css";
-import { AspectPicker, MusicPicker, StylePicker } from "./Settings";
+import { AspectPicker, LengthPicker, MusicPicker, StylePicker } from "./Settings";
 
 export function PreparePage({ work }: { work: Project }) {
   return (
@@ -70,6 +70,7 @@ function Prepare({ work }: { work: Project }) {
             <MusicPicker work={work} locked={generate.starting} />
             <h2 className={own.settingsHead}>{messages.settingsTitle}</h2>
             <AspectPicker work={work} />
+            <LengthPicker work={work} />
             <StylePicker work={work} />
             <div className={own.generate}>
               {/* Generating waits for every file to be read, and wants one selected. */}

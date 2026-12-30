@@ -26,6 +26,53 @@ type rankedBeat struct {
 	score float64
 }
 
+// searchWords is what a search compares of a card's description. One
+// unreadable card is searched without its words rather than failing every
+// search of the project.
+func (s *Store) searchWords(ctx context.Context, card videocutcompute.CatalogCard) cardAbout {
+	var about cardAbout
+	if len(card.Answer) == 0 {
+		return about
+	}
+	if err := json.Unmarshal(card.Answer, &about); err != nil {
+		s.logger.WarnContext(ctx, "a card's description cannot be read for search", "card", card.ID, "error", err)
+		return cardAbout{}
+	}
+	return about
+}
+
+// document is the words of the card's nth beat, from 1.
+func (about cardAbout) document(n int) videocutcompute.SearchDocument {
+	doc := videocutcompute.SearchDocument{Scene: about.Scene, Summary: about.Summary}
+	if n > 0 && n <= len(about.Beats) {
+		doc.What = about.Beats[n-1].What
+	}
+	return doc
+}
+
+// searchableVideos are those of videos still there and still the same, by
+// asset. One recorded before object identities were kept (no ObjectID) is
+// checked for availability alone, as grantAvailable does.
+func (s *Store) searchableVideos(ctx context.Context, grantID string, videos []videoHead) (map[string]photoGrantedAsset, error) {
+	recorded := make(map[string]string, len(videos))
+	ids := make([]string, 0, len(videos))
+	for _, v := range videos {
+		recorded[v.AssetID] = v.ObjectID
+		ids = append(ids, v.AssetID)
+	}
+	assets, err := s.lookupAssets(ctx, grantID, ids)
+	if err != nil {
+		return nil, err
+	}
+	found := map[string]photoGrantedAsset{}
+	for _, a := range assets {
+		if object := recorded[a.AssetID]; searchableAsset(a) && (object == "" || object == a.ObjectID) {
+			found[a.AssetID] = a
+		}
+	}
+	return found, nil
+}
+
 // retrieve is shared by both interactive text searches. Generation and
 // shuffle have separate, batch picture queries and no query-level gate.
 func (s *Store) retrieve(ctx context.Context, grant, query string, input domain.VenusSearchInput, videos []videoHead) ([]rankedBeat, error) {
@@ -49,40 +96,28 @@ func (s *Store) retrieve(ctx context.Context, grant, query string, input domain.
 
 	// A text hit need not appear in the library's top 200 windows. Check
 	// current visibility and object identity before sending any descriptions.
-	ids := make([]string, 0, len(videos))
-	for _, v := range videos {
-		ids = append(ids, v.AssetID)
-	}
-	assets, err := s.lookupAssets(ctx, grant, ids)
+	shown, err := s.searchableVideos(ctx, grant, videos)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 		return nil, localRetrievalError(err)
 	}
-	visible := map[string]int{}
-	for i, a := range assets {
-		if searchableAsset(a) {
-			visible[a.AssetID] = i
-		}
-	}
-	// A video recorded before object identities were kept (no ObjectID) is
-	// checked for availability alone, as grantAvailable does. A visible video
-	// without windows still has its beats searched by their words.
-	shown := map[string]bool{}
+	// A video shown without windows still has its beats searched by their
+	// words.
 	spans := map[string]map[int][2]float64{}
 	input.Windows = map[string][][2]float64{}
 	for _, v := range videos {
-		i, ok := visible[v.AssetID]
-		if !ok || (v.ObjectID != "" && assets[i].ObjectID != v.ObjectID) {
+		asset, ok := shown[v.AssetID]
+		if !ok {
 			continue
 		}
-		if input.DistinctFrom != "" && !sameSourceDuration(assets[i].Duration, v.Duration) {
+		if input.DistinctFrom != "" && !sameSourceDuration(asset.Duration, v.Duration) {
+			delete(shown, v.AssetID)
 			continue
 		}
-		shown[v.AssetID] = true
 		// Windows still being made, or failed, give no visual score.
-		if !allDone(assets[i].Windows) {
+		if !allDone(asset.Windows) {
 			continue
 		}
 		spans[v.AssetID] = map[int][2]float64{}
@@ -104,8 +139,12 @@ func (s *Store) retrieve(ctx context.Context, grant, query string, input domain.
 		// No usable window remains to supply the required visual peak.
 		return nil, nil
 	}
+	input.In.Cards = s.describeFootage(ctx, grant, input.In, videos, func(v videoHead) bool {
+		a, ok := shown[v.AssetID]
+		return ok && allDone(a.Descriptions)
+	})
 	beats := domain.SearchFootage(input, windows)
-	beats = slices.DeleteFunc(beats, func(b domain.SearchBeat) bool { return !shown[b.Video] })
+	beats = slices.DeleteFunc(beats, func(b domain.SearchBeat) bool { _, ok := shown[b.Video]; return !ok })
 	if len(beats) == 0 {
 		return nil, nil
 	}
@@ -115,20 +154,10 @@ func (s *Store) retrieve(ctx context.Context, grant, query string, input domain.
 		id, n, _ := domain.SplitBeat(b.Beat)
 		if id != last {
 			last = id
-			about = cardAbout{}
-			if raw := input.In.Cards[id].Answer; len(raw) > 0 {
-				if err := json.Unmarshal(raw, &about); err != nil {
-					// One unreadable card is searched without its words
-					// rather than failing every search of the project.
-					s.logger.WarnContext(ctx, "a card's description cannot be read for search", "card", id, "error", err)
-					about = cardAbout{}
-				}
-			}
+			about = s.searchWords(ctx, input.In.Cards[id])
 		}
-		doc := videocutcompute.SearchDocument{Scene: about.Scene, Summary: about.Summary, Visual: b.Visual}
-		if n > 0 && n <= len(about.Beats) {
-			doc.What = about.Beats[n-1].What
-		}
+		doc := about.document(n)
+		doc.Visual, doc.Undescribed = b.Visual, len(input.In.Cards[id].Answer) == 0
 		request.Documents = append(request.Documents, doc)
 	}
 	matches, err := s.jobCompute.Retrieve(ctx, request)
@@ -141,7 +170,11 @@ func (s *Store) retrieve(ctx context.Context, grant, query string, input domain.
 	out := make([]rankedBeat, 0, len(matches))
 	for _, m := range matches {
 		beat := beats[m.Index]
-		beat.Dense, beat.BM25 = m.Text.Dense, m.Text.BM25
+		if m.Text == nil {
+			beat.Undescribed = true
+		} else {
+			beat.Dense, beat.BM25 = m.Text.Dense, m.Text.BM25
+		}
 		out = append(out, rankedBeat{beat, m.Score})
 	}
 	return out, nil

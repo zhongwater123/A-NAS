@@ -42,8 +42,9 @@ function generating(key: string, name = `${key}.mp4`) {
 }
 
 async function open(id: string) {
-  render(<VideoCutPanel poll={30} />);
+  const page = render(<VideoCutPanel poll={30} />);
   await userEvent.click(await screen.findByRole("button", { name: fake.project(id).name }));
+  return page;
 }
 
 const bar = (name: string) => screen.getByRole("progressbar", { name });
@@ -110,8 +111,11 @@ describe("生成中 (M5-1)", () => {
     await open(id);
     expect(await screen.findByText(/正在等待 VNAS/)).toBeInTheDocument();
     expect(bar(messages.makingBars.generate)).toHaveAttribute("aria-valuetext", messages.makingNotYet);
+    progress.stage = "picking";
+    expect(await screen.findByText(/正在挑选画面/)).toBeInTheDocument();
+    expect(bar(messages.makingBars.generate)).toHaveAttribute("aria-valuetext", messages.makingNotYet);
     progress.stage = "planning";
-    expect(await screen.findByText(/VNAS 正在规划/)).toBeInTheDocument();
+    expect(await screen.findByText(/正在排片/)).toBeInTheDocument();
     expect(bar(messages.makingBars.generate)).toHaveAttribute("aria-valuetext", messages.makingNotYet);
     progress.stage = "arranging";
     progress.percent = 50;
@@ -129,6 +133,24 @@ describe("生成中 (M5-1)", () => {
     expect(await screen.findByText(messages.fewAssets)).toBeInTheDocument();
     expect(screen.getAllByText(messages.fewAssets)).toHaveLength(1);
     expect(localStorage.getItem("videocut-told")).toContain(`fewAssets:${id}`);
+  });
+
+  it("tells once why a film is shorter than asked for", async () => {
+    for (const [name, progress, said, unsaid] of [
+      ["shorter", { shortened: true }, messages.shortened, messages.fewGoodPictures],
+      ["shortest", { shortened: true, fewGoodPictures: true }, messages.fewGoodPictures, messages.shortened],
+    ] as const) {
+      const id = generating(name);
+      const { unmount } = await open(id);
+      fake.step(id);
+      fake.step(id);
+      fake.step(id);
+      Object.assign(fake.project(id).progress, progress);
+      expect(await screen.findByText(said)).toBeInTheDocument();
+      expect(screen.getAllByText(said)).toHaveLength(1);
+      expect(screen.queryByText(unsaid)).toBeNull();
+      unmount();
+    }
   });
 
   it("rounds the estimate up, and says 比预计慢 once the server says it runs late", async () => {

@@ -50,8 +50,8 @@ func TestTheGrantSocketOutlastsAFailedAccept(t *testing.T) {
 
 // A search of windows is someone using the photo library, as a photo search
 // is: background AI work waits until the quiet period after it. The other
-// grant requests are the montage center's background work and hold nothing
-// back.
+// grant requests are the montage center's background work, or a search nobody
+// asked for yet, and hold nothing back.
 func TestAWindowSearchHoldsBackgroundAIWorkBack(t *testing.T) {
 	ctx := context.Background()
 	service, err := photos.Open(filepath.Join(t.TempDir(), "photos"), photos.Options{DisableCapacityReserve: true})
@@ -70,6 +70,7 @@ func TestAWindowSearchHoldsBackgroundAIWorkBack(t *testing.T) {
 		{Op: photosapi.GrantLookup, GrantID: "grant:missing", AssetIDs: []string{"photo:1"}},
 		{Op: photosapi.GrantAnalyze, GrantID: "grant:missing", AssetIDs: []string{"photo:1"}},
 		{Op: photosapi.GrantList},
+		{Op: photosapi.GrantPrepareSearch, GrantID: "grant:missing"},
 	} {
 		server.handleWith(ctx, request, nil)
 		if open, reason := gate.Open(ctx, 0); !open {
@@ -86,5 +87,48 @@ func TestAWindowSearchHoldsBackgroundAIWorkBack(t *testing.T) {
 	}
 	if using := gate.using.Load(); using != 0 {
 		t.Fatalf("%d uses still open after the search was answered", using)
+	}
+}
+
+// loadedModels are 1 GiB of models background work loaded, if any.
+type loadedModels struct {
+	free             *uint64
+	loaded, unloaded bool
+}
+
+func (m *loadedModels) ReleaseBackgroundModels(context.Context) (bool, error) {
+	if !m.loaded {
+		return false, nil
+	}
+	*m.free += 1 << 30
+	m.loaded, m.unloaded = false, true
+	return true, nil
+}
+
+// A search started ahead takes the memory of background work's models, and
+// is refused only when too little would be left even so.
+func TestASearchStartedAheadComesBeforeBackgroundModels(t *testing.T) {
+	const search, floor = photosapi.SearchMemory, photosapi.SearchMemoryFloor
+	for _, c := range []struct {
+		name            string
+		free            uint64
+		loaded          bool
+		want, unloading bool
+	}{
+		{"memory to spare", search + MemoryReserve, true, true, false},
+		{"into the reserve", search + MemoryReserve - 1, true, true, true},
+		{"only with the models gone", search + floor - 1<<30, true, true, true},
+		{"nothing to unload, above the floor", search + floor, false, true, false},
+		{"nothing to unload, below the floor", search + floor - 1, false, false, false},
+	} {
+		free := c.free
+		models := &loadedModels{free: &free, loaded: c.loaded}
+		gate := NewGate(time.Hour, nil)
+		gate.available = func() (uint64, error) { return free, nil }
+		gate.workerMemory = nil
+		server := newGrantServer(nil, nil, nil, nil, gate, 0, slog.New(slog.DiscardHandler))
+		if got := server.roomForSearch(t.Context(), models); got != c.want || models.unloaded != c.unloading {
+			t.Errorf("%s: room %v, unloaded %v; want %v, %v", c.name, got, models.unloaded, c.want, c.unloading)
+		}
 	}
 }

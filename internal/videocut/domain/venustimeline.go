@@ -1,5 +1,7 @@
 package domain
 
+import "slices"
+
 // VenusTimelineAnswer is a film's timeline as the film page reads it
 // (VideoCutTimeline, #883): the timeline as kept without what editing keeps
 // with it, the candidates and blacklists. changedSlots and unfilledSlots
@@ -17,8 +19,14 @@ type VenusTimelineAnswer struct {
 }
 
 // Answer is timeline as the film page reads it, with whether the server has
-// a step to undo and one to redo.
+// a step to undo and one to redo, and how each shot comes in.
 func (timeline VenusTimeline) Answer(canUndo, canRedo bool) VenusTimelineAnswer {
-	return VenusTimelineAnswer{Revision: timeline.Revision, Duration: timeline.Duration, Parts: timeline.Parts, Shots: timeline.Shots,
+	shots := slices.Clone(timeline.Shots)
+	for i, transition := range venusTransitions(timeline) {
+		// What editing keeps with a shot is not VideoCutShot's.
+		shots[i].Around = nil
+		shots[i].Transition = transition
+	}
+	return VenusTimelineAnswer{Revision: timeline.Revision, Duration: timeline.Duration, Parts: timeline.Parts, Shots: shots,
 		CanUndo: canUndo, CanRedo: canRedo}
 }

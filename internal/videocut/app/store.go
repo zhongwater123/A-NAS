@@ -5,6 +5,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -13,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	lru "github.com/hashicorp/golang-lru/v2"
 	"github.com/zhongwater123/A-NAS/internal/capacity"
 	"github.com/zhongwater123/A-NAS/internal/keylock"
 	"github.com/zhongwater123/A-NAS/internal/videocut/db"
@@ -60,6 +62,11 @@ type Store struct {
 	// searchDown: the assistant's last search found the photo library's
 	// search not available (决策 5, 能不能搜索).
 	searchDown atomic.Bool
+	// warmth keeps the search ready while a film page is shown
+	// (venussearchwarm.go).
+	warmth searchWarmth
+	// freeMemory is Options.FreeMemory.
+	freeMemory func() (uint64, error)
 	// thumbnails holds a place for each thumbnail being taken.
 	thumbnails chan struct{}
 	// proxies are the videos' preview proxies (venusmedia.go).
@@ -82,6 +89,9 @@ type Store struct {
 	// owed are the ends of runs still to be recorded; only the scheduler
 	// uses it.
 	owed []ending
+	// words are the descriptions of footage a search or a question read
+	// (footagewords.go).
+	words *lru.Cache[footageKey, map[int]json.RawMessage]
 	// beat is how often a running job's lease is renewed (heartbeat).
 	beat time.Duration
 	// admits is capacity.Admits, which tests replace.
@@ -160,6 +170,10 @@ type Options struct {
 	// anas-api asks the member's Hermes itself (#887, 12e); without it they
 	// answer assistant_unavailable.
 	AssistantModel AssistantModel
+	// FreeMemory is the memory the system could still give out, in bytes
+	// (meminfo.Available): the search's text model is loaded ahead only into
+	// some of it (venussearchwarm.go). Without it, always.
+	FreeMemory func() (uint64, error)
 	// Release names the product release the store and its Workers ship in.
 	// Each exported film keeps it: a film another release rendered is
 	// rendered again on the next export (venusFilmRenderOf, #1088).
@@ -189,13 +203,17 @@ func Open(ctx context.Context, root string, options Options) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	store := &Store{db: database, root: root, grants: options.Grants, media: options.Media, music: options.Music, compute: options.Compute,
+	words, err := lru.New[footageKey, map[int]json.RawMessage](footageWordsVideos)
+	if err != nil {
+		return nil, errors.Join(err, database.Close())
+	}
+	store := &Store{db: database, root: root, words: words, grants: options.Grants, media: options.Media, music: options.Music, compute: options.Compute,
 		assistant: assistant, assistantModel: options.AssistantModel,
 		now: options.Now, logger: options.Logger, wake: make(chan struct{}, 1), filmRender: venusFilmRenderOf(options.Release),
 		jobCompute: options.JobCompute, editing: options.Editing, planner: options.Planner, search: options.WindowSearch, thumbnails: make(chan struct{}, MaxThumbnails),
 		jobWake: make(chan struct{}, 1), exportWake: make(chan struct{}, 1), proxyWake: make(chan struct{}, 1), proxyMaker: options.ProxyMaker,
 		place: newBackgroundPlace(), wants: proxyWants{videos: map[string]time.Time{}, projects: map[string]time.Time{}}, running: map[string]context.CancelCauseFunc{}, beat: heartbeat,
-		admits: capacity.Admits, markers: options.Markers, plans: options.Plans, proxies: options.Proxies}
+		admits: capacity.Admits, markers: options.Markers, plans: options.Plans, proxies: options.Proxies, freeMemory: options.FreeMemory}
 	if store.plans == 0 {
 		store.plans = DefaultPlans
 	}

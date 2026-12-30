@@ -657,6 +657,11 @@ func TestVenusWorkflowCSVReportsCommittedTransitions(t *testing.T) {
 	if group["export.done"][0]["export_number"] != "1" {
 		t.Fatalf("export number: %v", group["export.done"])
 	}
+	start, done := group["generate.start"][0], group["generate.done"][0]
+	if start["data.length"] == "" || start["data.lengthMode"] != "auto" || start["data.recommendedLength"] == "" ||
+		done["data.length"] == "" || done["data.filmSeconds"] == "" || done["data.shortened"] == "" || done["data.goodPictures"] == "" {
+		t.Fatalf("the lengths wanted %v, made %v", start, done)
+	}
 	if group["generate.done"][0]["data.slots"] == "" || group["generate.done"][0]["data.meanCandidates"] == "" {
 		t.Fatalf("the completed film's counts: %v", group["generate.done"])
 	}
