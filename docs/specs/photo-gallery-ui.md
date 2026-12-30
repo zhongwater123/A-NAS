@@ -274,7 +274,7 @@
 
 ## 验收证据
 
-- 前端：[`PhotosPanel.test.tsx`](../../web/src/photos/PhotosPanel.test.tsx)（时间线、上传、查看器、选择与批量操作、相册、回收站、AI 聚合首页与分组、两段式搜索结果、检测结果与找相似、以图搜图的选择/拖入/粘贴/失败重试/过期后重发、只读查看、服务不可用）、[`PhotosPanel.viewer.test.tsx`](../../web/src/photos/PhotosPanel.viewer.test.tsx)（查看器里的操作结果与改名、打开在查看器与相册上的对话框）、[`useRowFit.test.tsx`](../../web/src/photos/useRowFit.test.tsx)（顶栏放不下时逐级收起）与 [`layout.test.ts`](../../web/src/photos/layout.test.ts)（等高行、时间线条目与分隔线）。
+- 前端：[`PhotosPanel.test.tsx`](../../web/src/photos/PhotosPanel.test.tsx)（时间线、查看器、选择与批量操作、相册、回收站、只读查看、服务不可用）、[`PhotosPanel.search.test.tsx`](../../web/src/photos/PhotosPanel.search.test.tsx)（两段式搜索结果、AI 聚合首页与分组、人物与宠物、照片里的文字、以图搜图）、[`PhotosPanel.uploads.test.tsx`](../../web/src/photos/PhotosPanel.uploads.test.tsx)（上传、实况照片的另一半、上传队列）、[`PhotosPanel.lists.test.tsx`](../../web/src/photos/PhotosPanel.lists.test.tsx)（分页、按月读取与缩略图）、[`useRowFit.test.tsx`](../../web/src/photos/useRowFit.test.tsx)（顶栏放不下时逐级收起）与 [`layout.test.ts`](../../web/src/photos/layout.test.ts)（等高行、时间线条目与分隔线）。
 - 后端：[按月时间线](../../internal/photos/timeline_test.go)、[月份计数与跨月回拨](../../internal/photos/timeline_months_test.go)、[搜索的两段与分页](../../internal/photos/search_test.go)、[AI 聚合与“分组不参与搜索”](../../internal/photos/ailabels_test.go)、[以图搜图](../../internal/photos/imagesearch_test.go)、[API](../../internal/photosapi/handler_test.go)（[以图搜图](../../internal/photosapi/imagesearch_test.go)）与 [OpenAPI 契约](../../internal/httpapi/openapi_test.go)。
 - 2026-10-10 在本地 systemd 环境（真实安装器、相册服务与 AI Worker，178 张测试照片）中用 Edge 无头浏览器以真实鼠标事件核对：Ctrl+滚轮缩放后指针下照片保持原位、框选与拖动勾选、拖到侧栏相册、拖入上传、查看器展开与收回动画、窄窗口布局。
 - 以图搜图，2026-10-13：

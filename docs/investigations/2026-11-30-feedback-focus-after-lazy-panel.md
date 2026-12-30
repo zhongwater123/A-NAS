@@ -5,7 +5,7 @@
 
 ## 症状与影响
 
-[`FeedbackChannel.loading.test.tsx`](../../web/src/feedback/FeedbackChannel.loading.test.tsx) 的用例“downloads the panel when it first opens, keeps the button busy meanwhile, then sends as before”在 main 的 CI 上失败一次：提交 `885a64f9` 的 Project checks（[CI 46345030577](https://github.com/zhongwater123/A-NAS/actions/runs/46345030577)）报 `expected <body><div>…(1)</div></body> to be <textarea id="_r_1_" …(3)></textarea>`，即面板出现后焦点还在 `body` 上。那次这个用例用了 1713 ms，开发机 B 上约 1000 ms。同一份代码在共享开发服务器的 `make check` 中通过，只差文档的 `43bfa3d7` 在 CI 上也通过。
+[`FeedbackChannel.loading.test.tsx`](../../web/src/feedback/FeedbackChannel.loading.test.tsx) 的用例“downloads the panel when it first opens, and keeps the button busy meanwhile”在 main 的 CI 上失败一次：提交 `885a64f9` 的 Project checks（[CI 46345030577](https://github.com/zhongwater123/A-NAS/actions/runs/46345030577)）报 `expected <body><div>…(1)</div></body> to be <textarea id="_r_1_" …(3)></textarea>`，即面板出现后焦点还在 `body` 上。那次这个用例用了 1713 ms，开发机 B 上约 1000 ms。同一份代码在共享开发服务器的 `make check` 中通过，只差文档的 `43bfa3d7` 在 CI 上也通过。
 
 只影响测试。用户这边，面板画出后焦点在 React 的下一个任务里移入输入框；effect 总会运行，产品没有缺陷。
 
