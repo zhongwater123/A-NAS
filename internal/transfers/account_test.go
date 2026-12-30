@@ -1,36 +1,39 @@
 package transfers
 
-import "testing"
+import (
+	"strings"
+	"testing"
+	"testing/synctest"
 
-// A deleted account's transfers go (docs/specs/account-enable-and-delete.md);
-// everyone else's stay.
+	"github.com/zhongwater123/A-NAS/internal/files"
+)
+
+// A deleted account's transfers go (docs/specs/account-enable-and-delete.md),
+// and what was still under way brings none back. Everyone else's stay.
 func TestRemovingADeletedAccountForgetsItsTransfers(t *testing.T) {
-	f := newFixture(t)
-	f.beginUpload(t, f.alice, "alice.bin", 4)
-	f.beginUpload(t, f.bob, "bob.bin", 4)
-	if err := f.service.RemoveAccount(f.ctx, f.alice.ID); err != nil {
-		t.Fatalf("RemoveAccount() error = %v", err)
-	}
-	owners := map[string]int{}
-	rows, err := f.service.store.db.QueryContext(f.ctx, "SELECT owner_id FROM transfers")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var owner string
-		if err := rows.Scan(&owner); err != nil {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		others, err := f.service.BeginUpload(t.Context(), f.bob, UploadRequest{
+			SpaceID: f.shared.ID, Name: "bob.bin", Size: 1, Conflict: files.ConflictAsk,
+		})
+		if err != nil {
 			t.Fatal(err)
 		}
-		owners[owner]++
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	if owners[f.alice.ID] != 0 || owners[f.bob.ID] != 1 {
-		t.Fatalf("transfers by owner = %v, want only bob's", owners)
-	}
-	if err := f.service.RemoveAccount(f.ctx, f.alice.ID); err != nil {
-		t.Fatalf("RemoveAccount() again error = %v", err)
-	}
+		open := f.service.live[f.begin(t, "open.bin", 1, files.ConflictAsk).ID]
+		ended := f.service.live[f.begin(t, "ended.bin", 1, files.ConflictAsk).ID]
+		accept := f.refuse(t, "NEW.state = 'canceled'")
+		wantError(t, "Cancel() that could not be stored", errorOf(f.service.Cancel(t.Context(), f.alice, ended.transfer.ID)), ErrUploadReceiptPending)
+		accept()
+		sending := f.fetching(connect(4), f.download(t, f.put(t, "", "film.mkv", "0123456789").ID).ID)
+
+		for range 2 {
+			must(t, f.service.RemoveAccount(t.Context(), f.alice.ID))
+		}
+		wantError(t, "the download being sent", <-sending, ErrCanceled)
+		f.service.progress(open, 1)
+		must(t, f.service.flushProgress(t.Context(), open))
+		wantError(t, "a receipt that comes late", errorOf(f.service.persistUploadReceipt(t.Context(), ended)), ErrNotFound)
+		f.wantRows(t, others.ID)
+		wantError(t, "Bob's upload", errorOf(f.service.WriteUpload(t.Context(), f.bob, others.ID, 0, strings.NewReader("x"))), nil)
+	})
 }

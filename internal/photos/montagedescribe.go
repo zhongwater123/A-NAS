@@ -284,6 +284,11 @@ func (r *aiRunner) montageDescribe(ctx context.Context, embedder Embedder, gate 
 	if due, err := lib.describeDue(ctx); err != nil || !due {
 		return false, false, err
 	}
+	if r.searching.Load() > 0 {
+		// None starts in front of a search either.
+		return true, false, nil
+	}
+	gate = descriptionGate{gate, r}
 	job, err := lib.claimJobWhere(ctx, describeDerivation, "", "j.not_before, j.object_id", describeReady)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, false, nil
@@ -371,8 +376,8 @@ func (r *aiRunner) montageDescribe(ctx context.Context, embedder Embedder, gate 
 		return true, true, lib.finishDescription(ctx, job, *card, info.OCR, nil, class, 0, !more)
 	}
 
-	// The description is hung up for the same reasons, within the watch's
-	// interval: it takes minutes on the NAS.
+	// The description is hung up for the same reasons, and for a member's
+	// search, within the watch's interval: it takes minutes on the NAS.
 	describing, stop := context.WithCancel(ctx)
 	defer stop()
 	stopWatching := watchGate(describing, continuing(gate), info.OCRMemoryBytes, stop)
@@ -466,13 +471,19 @@ func (s *Service) measureDescriptionWindows(ctx context.Context, object string, 
 }
 
 // pauseDescribe puts a stopped description job back in its place; a gate
-// that closed frees the models as it does for other work.
+// that closed frees the models as it does for other work. One that made way
+// for a search goes on in the runner's next round, at most a minute later:
+// searches close together stop one description, not one each.
 func (r *aiRunner) pauseDescribe(ctx context.Context, job claimedJob, detector Detector, reason string) error {
-	if reason != "" {
+	if reason == searchReason {
+		// To the member the library is in use, as while they search photos.
+		r.progress.set(AIPaused, "foreground", "")
+	} else if reason != "" {
 		r.progress.set(AIPaused, reason, "")
 	}
 	err := r.lib.returnJob(context.WithoutCancel(ctx), job)
 	if reason != "" && ctx.Err() == nil {
+		// Keeps the models for searchReason.
 		r.releaseModels(ctx, detector, reason)
 	}
 	return err

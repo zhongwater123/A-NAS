@@ -40,6 +40,8 @@ case ${0##*/} in
     mv -- "$FIXTURE/$RUN.after.tmp" "$FIXTURE/$RUN.after"
     exit "$RESULT" ;;
   go) cp -- "$0" "$3" ;;
+  # The recipe only asks which modules it can import.
+  python3) [[ -z $MISSING || $* != *"$MISSING"* ]] || { echo "No module named $MISSING" >&2; exit 1; } ;;
   anas-api) touch "$FIXTURE/$RUN.serving"; exec sleep 30 ;;
   *) exit 2 ;;
 esac
@@ -57,18 +59,25 @@ class WSLCheckoutTest(unittest.TestCase):
         self.root = Path(directory.name)
         self.bin = self.root / "bin"
         self.bin.mkdir()
-        for name in ("wslpath", "rsync", "timeout", "make", "go"):
+        for name in ("wslpath", "rsync", "timeout", "make", "go", "python3"):
             tool = self.bin / name
             tool.write_text(STAND_IN, encoding="utf-8")
             tool.chmod(0o755)
-        self.source = self.root / "checkout"
-        self.source.mkdir()
-        self.revision("before")
+        self.source = self.checkout("checkout", "before")
+
+    def checkout(self, name, revision):
+        source = self.root / name
+        (source / "scripts").mkdir(parents=True)
+        (source / "scripts" / "check-node-runtime.sh").write_text(
+            '[[ $MISSING != node ]] || { echo "  [missing] node"; exit 1; }\n', encoding="utf-8"
+        )
+        (source / "revision").write_text(revision, encoding="utf-8")
+        return source
 
     def revision(self, revision):
         (self.source / "revision").write_text(revision, encoding="utf-8")
 
-    def run_recipe(self, name, skill="check-in-wsl", source=None, result=0):
+    def run_recipe(self, name, skill="check-in-wsl", source=None, result=0, missing=""):
         contents = (SKILLS / skill / "SKILL.md").read_text(encoding="utf-8")
         block = re.search(r"<<'EOF'\n(.*?)^[ \t]*EOF$", contents, re.MULTILINE | re.DOTALL)
         self.assertIsNotNone(block, f"{skill} is missing its WSL recipe")
@@ -80,6 +89,7 @@ class WSLCheckoutTest(unittest.TestCase):
             "FIXTURE_TIMEOUT": TIMEOUT or "",
             "RUN": name,
             "RESULT": str(result),
+            "MISSING": missing,
         }
         subprocess.run(["bash", "-n"], text=True, input=recipe, check=True)
         with (self.root / f"{name}.stdout").open("wb") as log:
@@ -137,6 +147,27 @@ class WSLCheckoutTest(unittest.TestCase):
         self.finish_build("second", "edited")
         self.assertEqual(second.wait(timeout=5), 0)
 
+    def test_missing_tools_stop_the_gate_before_it_copies_or_waits(self):
+        first = self.run_recipe("first")
+        self.wait_for(lambda: self.marker("first", "before").exists())
+        for missing in ("node", "packaging"):
+            with self.subTest(missing=missing):
+                # The first gate holds the locks: a gate that queued would not end here.
+                gate = self.run_recipe(missing, missing=missing)
+                self.assertEqual(gate.wait(timeout=5), 1)
+                output = self.marker(missing, "stdout").read_text(encoding="utf-8")
+                self.assertIn(missing, output)
+                self.assertNotIn("waiting for", output)
+                self.assertFalse(self.marker(missing, "copied").exists())
+        self.finish_build("first", "before")
+        self.assertEqual(first.wait(timeout=5), 0)
+
+    def test_missing_numpy_is_reported_but_does_not_stop_the_gate(self):
+        gate = self.run_recipe("gate", missing="numpy")
+        self.finish_build("gate", "before")
+        self.assertEqual(gate.wait(timeout=5), 0)
+        self.assertIn("no NumPy or Pillow", self.marker("gate", "stdout").read_text(encoding="utf-8"))
+
     def test_preview_build_holds_copy_but_running_preview_does_not(self):
         preview = self.run_recipe("preview", "fake-preview")
         self.wait_for(lambda: self.marker("preview", "before").exists())
@@ -152,9 +183,7 @@ class WSLCheckoutTest(unittest.TestCase):
     def test_different_copy_syncs_but_waits_for_active_gate(self):
         first = self.run_recipe("first")
         self.wait_for(lambda: self.marker("first", "before").exists())
-        source = self.root / "other checkout"
-        source.mkdir()
-        (source / "revision").write_text("other", encoding="utf-8")
+        source = self.checkout("other checkout", "other")
         second = self.run_recipe("second", source=source)
         self.wait_for(lambda: self.marker("second", "copied").exists())
         self.assertFalse(self.marker("second", "before").exists())

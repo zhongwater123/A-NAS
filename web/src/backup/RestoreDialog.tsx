@@ -1,5 +1,5 @@
 import { ArchiveRestore, ChevronRight, CornerLeftUp, Folder, FolderOpen, MapPin, Trash2 } from "lucide-react";
-import { FormEvent, useEffect, useEffectEvent, useRef, useState } from "react";
+import { FormEvent, useEffect, useEffectEvent, useId, useRef, useState } from "react";
 
 import { APIError } from "../api/client";
 import type { FileEntry, Space } from "../api.generated";
@@ -62,14 +62,18 @@ export function RestoreDialog({
 }: {
   request: RestoreRequest;
   onClose: () => void;
-  onBackground: () => void;
   onRestored: (entry: FileEntry, location: string, folders: Crumb[]) => void;
-  onFailed: (message: string) => void;
+  // Given by a window that goes on reporting a restore once its dialog is
+  // hidden: onFailed or onReview then says how it ended.
+  onBackground?: () => void;
+  onFailed?: (message: string) => void;
   onReview?: (attempt: RestoreAttempt) => void;
   onCheckTarget?: (folders: Crumb[]) => void;
   onOpenTrash?: () => void;
 }) {
   const { space, snapshot, entry } = request;
+  // 备份中心 and 文件管理 can each have one of these dialogs open.
+  const formId = useId();
   const initialName = request.name ?? entry.name;
   const [target, setTarget] = useState<Crumb[]>();
   const [lookupAttempt, setLookupAttempt] = useState(0);
@@ -206,15 +210,14 @@ export function RestoreDialog({
           caught instanceof RestoreUnconfirmed
             ? attempted
             : { ...attempted, failure: code === "name_conflict" ? "遇到同名项目" : messageOf(caught) };
-        if (!hiddenRef.current) setReview(review);
-        else if (onReview) onReview(review);
-        else onFailed(restoreReviewText(review));
+        if (hiddenRef.current) onReview?.(review);
+        else setReview(review);
         return;
       }
       const nameConflict = code === "name_conflict";
       const message = nameConflict ? `“${location}”中已有名为“${finalName}”的项目。` : messageOf(caught);
       if (hiddenRef.current) {
-        onFailed(`恢复“${finalName}”失败：${message}`);
+        onFailed?.(`恢复“${finalName}”失败：${message}`);
         return;
       }
       setConflict(nameConflict);
@@ -230,7 +233,7 @@ export function RestoreDialog({
     if (phase.current !== "sending") return;
     hiddenRef.current = true;
     setHidden(true);
-    onBackground();
+    onBackground?.();
   };
 
   if (hidden) return null;
@@ -272,7 +275,7 @@ export function RestoreDialog({
       onClose={onClose}
       footer={
         <>
-          {busy && slow ? (
+          {busy && slow && onBackground ? (
             <button type="button" className={workspaceStyles.bkSecondary} onClick={toBackground}>
               在后台继续
             </button>
@@ -283,7 +286,7 @@ export function RestoreDialog({
           )}
           <button
             type="submit"
-            form="bk-restore-form"
+            form={formId}
             className={workspaceStyles.bkPrimary}
             disabled={picking || !target || !taken || busy || !name.trim() || clash}
           >
@@ -299,7 +302,7 @@ export function RestoreDialog({
         </>
       }
     >
-      <form id="bk-restore-form" className="bk-restore" onSubmit={(event) => void submit(event)}>
+      <form id={formId} className="bk-restore" onSubmit={(event) => void submit(event)}>
         {request.inTrash && (
           <div className={styles.bkTrashHint}>
             <Trash2 />

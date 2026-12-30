@@ -172,12 +172,66 @@ func TestARestoreWithoutItsCopyFails(t *testing.T) {
 	root := t.TempDir()
 	database := filepath.Join(root, "var/lib/a-nas/control.db")
 	writeFile(t, database, "after")
-	service, _ := newService(t, newFakeHost())
-	service.Commands = restoringHost{fakeHost: newFakeHost(), t: t, root: root}
+	host := newFakeHost()
+	service, _ := newService(t, host)
+	service.Commands = restoringHost{fakeHost: host, t: t, root: root}
 	if err := service.restoreDatabases(t.Context(), "20261216T000000Z-1"); err == nil {
 		t.Error("restoring a copy that does not exist succeeded")
 	}
+	if !host.ran("systemctl start") {
+		t.Errorf("the services were left stopped: %v", host.calls)
+	}
 	if content, err := os.ReadFile(database); err != nil || !bytes.Equal(content, []byte("after")) {
 		t.Errorf("control.db = %q, %v; want it as it was", content, err)
+	}
+}
+
+// Every service with a database stops before the copies go back and starts
+// after them. The VideoCut service stops before the photo service, which a
+// request of its would start again, and its socket for members' scheduled
+// tasks before it, for the same reason.
+func TestRestoringStopsTheServicesFirst(t *testing.T) {
+	const socket, videocut = "anas-videocut-assistant.socket", "anas-videocut"
+	host := newFakeHost()
+	service, _ := newService(t, host)
+	if err := service.restoreDatabases(t.Context(), "20261118T000000Z-1"); err != nil {
+		t.Fatal(err)
+	}
+	at := func(verb, unit string) int {
+		return slices.IndexFunc(host.calls, func(call string) bool {
+			return strings.HasPrefix(call, "systemctl "+verb+" ") && slices.Contains(strings.Fields(call), unit)
+		})
+	}
+	restored := slices.IndexFunc(host.calls, func(call string) bool { return strings.HasPrefix(call, "sh -c ") })
+	for _, unit := range []string{
+		socket, videocut, "anas-workspace", "anas-api", "anas-photos", "anas-shares", "anas-family", "anas-host-agent",
+	} {
+		stopped, started := at("stop", unit), at("start", unit)
+		if stopped < 0 || stopped > restored || unit != socket && started < restored {
+			t.Errorf("%s stops at %d and starts at %d, around the restore at %d", unit, stopped, started, restored)
+		}
+	}
+	if at("stop", socket) > at("stop", videocut) || at("stop", videocut) > at("stop", "anas-photos") {
+		t.Errorf("calls = %v; want the socket, the VideoCut service and the photo service stopped in this order", host.calls)
+	}
+}
+
+// A service that does not stop may still write its database: no journal is
+// deleted and nothing is copied. A release before the VideoCut or workspace
+// service has no such unit, which systemctl says with exit status 5.
+func TestNothingIsRestoredWhileAServiceMayRun(t *testing.T) {
+	const socket = "systemctl stop anas-videocut-assistant.socket"
+	for _, unit := range []string{"anas-videocut-assistant.socket", "anas-videocut", "anas-workspace", "anas-api"} {
+		for _, status := range []exitStatus{1, 5} {
+			host := newFakeHost()
+			host.answers = map[string]answer{socket: {}} // its line also starts as the VideoCut service's does
+			host.answers["systemctl stop "+unit] = answer{"Failed to stop", status}
+			service, _ := newService(t, host)
+			err := service.restoreDatabases(t.Context(), "20261118T000000Z-1")
+			want := status == 5 && unit != "anas-api"
+			if restored := host.restored() != ""; restored != want || (err == nil) != want {
+				t.Errorf("%s ends with %v: restored = %t, err = %v; want %t", unit, status, restored, err, want)
+			}
+		}
 	}
 }

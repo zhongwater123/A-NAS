@@ -6,7 +6,7 @@
 
 - [恢复没有成员的家庭](family-recovery.md)（draft；家长恢复码与旧家庭备份恢复）
 - [配置实验 NAS 的 SSH 开发账号](bootstrap-experimental-nas-ssh.md)（verified）
-- [为开发者开、撤实验 NAS 的 SSH 账号](manage-developer-ssh-accounts.md)（draft）
+- [为开发者开、撤实验 NAS 的 SSH 账号](manage-developer-ssh-accounts.md)（partial）
 - [部署 M1 API 到实验 NAS](deploy-m1-api-to-experimental-nas.md)（historical）
 - [验证 Debian Linux Adapter](verify-linux-host-state-adapter.md)（verified）
 - [部署 Web 桌面预览到实验 NAS](deploy-web-preview-to-experimental-nas.md)（superseded；仅 SSH 隧道仍适用）
@@ -22,7 +22,7 @@
 - [启用相册物体检测](enable-photo-objects.md)（verified）
 - [启用向量索引](enable-vector-index.md)（draft）
 - [启用局域网 Web 访问](enable-lan-web-access.md)（verified）
-- [准备实验 NAS 的热点网卡](prepare-experimental-nas-hotspot-radio.md)（draft）
+- [准备实验 NAS 的热点网卡](prepare-experimental-nas-hotspot-radio.md)（partial）
 - [启用互联网访问](enable-internet-access.md)（draft）
 - [开启管理员终端](enable-admin-terminal.md)（draft）
 - [启用网页搜索](enable-web-search.md)（draft）

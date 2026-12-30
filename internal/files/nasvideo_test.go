@@ -10,20 +10,20 @@ import (
 )
 
 func TestNASVideoRequiresSelectionAndUnchangedFile(t *testing.T) {
-	f := newRaceFixture(t)
+	f := newFilesFixture(t)
 	entry := f.upload("", "scene.mp4", "first")
 	refuse := func(video files.Entry) {
 		t.Helper()
-		if file, err := f.service.OpenSelectedVideo(f.ctx, f.owner, video); err == nil {
+		if file, err := f.service.OpenSelectedVideo(f.ctx, f.alice, video); err == nil {
 			_ = file.Close()
 			t.Fatal("opened unselected or changed video")
 		}
 	}
 	refuse(entry)
-	if err := f.service.SelectVideo(f.ctx, f.owner, entry); err != nil {
+	if err := f.service.SelectVideo(f.ctx, f.alice, entry); err != nil {
 		t.Fatal(err)
 	}
-	file, err := f.service.OpenSelectedVideo(f.ctx, f.owner, entry)
+	file, err := f.service.OpenSelectedVideo(f.ctx, f.alice, entry)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +62,7 @@ func TestNASVideoRequiresSelectionAndUnchangedFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	refuse(entry)
-	if err := f.service.SelectVideo(f.ctx, f.owner, entry); err == nil {
+	if err := f.service.SelectVideo(f.ctx, f.alice, entry); err == nil {
 		t.Fatal("selected a replacement under its old ID")
 	}
 }

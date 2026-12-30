@@ -20,6 +20,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -260,12 +261,28 @@ func TestTheWorkspaceKeepsToTheContract(t *testing.T) {
 		!strings.Contains(got.Body.String(), `"version":2`) {
 		t.Fatalf("restore = %d %s", got.Code, got.Body.String())
 	}
-	if got := f.member.call(t, http.MethodDelete, "/api/v1/workspace/trash/"+page.ID, ""); got.Code != http.StatusNotFound {
+	purge := "/api/v1/workspace/trash/" + page.ID
+	if got := f.member.call(t, http.MethodDelete, purge+"?deletedAt=2026-10-08T09:00:00Z", ""); got.Code != http.StatusNotFound {
 		t.Fatalf("purging a page in the list = %d", got.Code)
 	}
 	f.member.call(t, http.MethodDelete, "/api/v1/workspace/pages/"+page.ID, "")
-	if got := f.member.call(t, http.MethodDelete, "/api/v1/workspace/trash/"+page.ID, ""); got.Code != http.StatusNoContent {
-		t.Fatalf("purge = %d %s", got.Code, got.Body.String())
+	var trash struct{ Items []workspace.TrashedPage }
+	if got := f.member.call(t, http.MethodGet, "/api/v1/workspace/trash", ""); json.Unmarshal(got.Body.Bytes(), &trash) != nil || len(trash.Items) != 1 {
+		t.Fatalf("trash = %d %s", got.Code, got.Body.String())
+	}
+	// Only the deletion the trash showed: a page from before the parameter,
+	// and one that shows an earlier deletion, remove nothing.
+	for _, attempt := range []struct {
+		query string
+		want  int
+	}{
+		{"", http.StatusBadRequest},
+		{"?deletedAt=2026-10-08T09:00:00Z", http.StatusConflict},
+		{"?deletedAt=" + trash.Items[0].DeletedAt.Format(time.RFC3339Nano), http.StatusNoContent},
+	} {
+		if got := f.member.call(t, http.MethodDelete, purge+attempt.query, ""); got.Code != attempt.want {
+			t.Fatalf("purge%s = %d %s; want %d", attempt.query, got.Code, got.Body.String(), attempt.want)
+		}
 	}
 	if got := f.member.call(t, http.MethodPost, "/api/v1/workspace/trash/"+page.ID+"/restore", ""); got.Code != http.StatusNotFound {
 		t.Fatalf("restoring a purged page = %d", got.Code)

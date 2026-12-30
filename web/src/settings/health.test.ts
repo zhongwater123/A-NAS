@@ -1,74 +1,32 @@
-import { describe, expect, it } from "vitest";
+import { expect, it } from "vitest";
 
-import type { HostState } from "../desktop/api";
+import type { HealthFinding } from "../api.generated";
+import { healthyState } from "../test/fixtures";
 import { describeFinding } from "./health";
 
-const disk = (id: string, model: string, rotational: boolean): HostState["disks"][number] => ({
-  id,
-  model,
-  transport: rotational ? "sata" : "nvme",
-  capacityBytes: 1,
-  rotational,
-  removable: false,
-  inUse: true,
-  filesystems: [],
-  role: rotational ? "data" : "system",
-  health: "healthy",
-  smartStatus: "healthy",
-  eligibleForDataVolume: false,
-  ineligibleReasons: [],
-});
-const disks = [disk("disk:hdd", "ST500DM002-1BD142", true), disk("disk:ssd", "Acer SSD N3500CN", false)];
+const disks = [
+  { ...healthyState.disks[0], id: "disk:hdd", model: "ST500DM002-1BD142", rotational: true },
+  { ...healthyState.disks[0], id: "disk:ssd", model: "Acer SSD N3500CN", rotational: false },
+  { ...healthyState.disks[0], id: "disk:nameless", model: "" },
+];
 
-describe("describeFinding", () => {
-  it("says the CPU runs hot and what to check", () => {
-    expect(describeFinding({ code: "cpu_hot", severity: "warning", value: 93 }, disks)).toMatchObject({
-      title: "处理器温度 93 °C，偏高",
-      detail: expect.stringContaining("散热器和风扇"),
-    });
-  });
-
-  it("names the disk and the limit for its kind", () => {
-    expect(
-      describeFinding({ code: "disk_hot", severity: "warning", diskId: "disk:hdd", value: 57 }, disks),
-    ).toMatchObject({
-      title: "ST500DM002-1BD142 温度 57 °C，偏高",
-      detail: expect.stringContaining("机械硬盘最好低于 55 °C"),
-    });
-    expect(
-      describeFinding({ code: "disk_hot", severity: "warning", diskId: "disk:ssd", value: 74 }, disks).detail,
-    ).toContain("固态硬盘最好低于 70 °C");
-    expect(describeFinding({ code: "disk_failing", severity: "critical", diskId: "disk:gone" }, disks).title).toBe(
-      "一块硬盘的 SMART 自检未通过",
-    );
-    expect(
-      describeFinding({ code: "disk_health_unknown", severity: "warning", diskId: "observation:system" }, [
-        disk("observation:system", "", false),
-      ]).title,
-    ).toBe("读不到一块硬盘的健康信息");
-  });
-
-  it("says what a full volume means for writing", () => {
-    expect(describeFinding({ code: "volume_full", severity: "critical", value: 96 }, disks).title).toBe(
-      "数据卷已用 96%，新文件会被拒绝",
-    );
-    expect(describeFinding({ code: "volume_nearly_full", severity: "warning", value: 91 }, disks).title).toBe(
-      "数据卷已用 91%",
-    );
-    expect(describeFinding({ code: "volume_errors", severity: "warning", value: 3 }, disks).detail).toContain("累计");
-  });
-
-  it("says a mirror missing a disk keeps one copy and needs a new disk", () => {
-    expect(describeFinding({ code: "volume_degraded", severity: "critical", value: 1 }, disks)).toMatchObject({
-      title: "数据卷缺少 1 块硬盘",
-      detail: expect.stringContaining("更换硬盘"),
-    });
-  });
-
-  it("says where to look when the data volume could not be reconciled", () => {
-    expect(describeFinding({ code: "volume_reconcile_failed", severity: "warning" }, disks)).toMatchObject({
-      title: "数据卷的权限与共享设置没能更新",
-      detail: expect.stringContaining("Host Agent"),
-    });
-  });
+it.each<[HealthFinding["code"], Partial<HealthFinding>, string, string]>([
+  ["disk_failing", { diskId: "disk:hdd" }, "ST500DM002-1BD142 的 SMART 自检未通过", "把重要文件复制到别处"],
+  ["disk_failing", { diskId: "disk:gone" }, "一块硬盘的 SMART 自检未通过", "把重要文件复制到别处"],
+  ["disk_warning", { diskId: "disk:hdd" }, "ST500DM002-1BD142 报告了需要注意的状况", "状态与温度"],
+  ["disk_health_unknown", { diskId: "disk:nameless" }, "读不到一块硬盘的健康信息", "不支持 SMART"],
+  ["disk_hot", { diskId: "disk:hdd", value: 57 }, "ST500DM002-1BD142 温度 57 °C，偏高", "机械硬盘最好低于 55 °C"],
+  ["disk_hot", { diskId: "disk:ssd", value: 74 }, "Acer SSD N3500CN 温度 74 °C，偏高", "固态硬盘最好低于 70 °C"],
+  ["cpu_hot", { value: 93 }, "处理器温度 93 °C，偏高", "散热器和风扇"],
+  ["volume_offline", {}, "数据卷没有挂载", "检查数据盘的连接"],
+  ["volume_degraded", { value: 1 }, "数据卷缺少 1 块硬盘", "更换硬盘"],
+  ["volume_read_only", {}, "数据卷变成了只读", "先备份重要文件"],
+  ["volume_full", { value: 96 }, "数据卷已用 96%，新文件会被拒绝", "清理回收站"],
+  ["volume_nearly_full", { value: 91 }, "数据卷已用 91%", "清理回收站"],
+  ["volume_errors", { value: 3 }, "数据卷记录到 3 次读写或校验错误", "累计次数"],
+  ["volume_reconcile_failed", {}, "数据卷的权限与共享设置没能更新", "Host Agent"],
+])("words %s %o", (code, fields, title, advice) => {
+  const described = describeFinding({ code, severity: "warning", ...fields }, disks);
+  expect(described.title).toBe(title);
+  expect(described.detail).toContain(advice);
 });

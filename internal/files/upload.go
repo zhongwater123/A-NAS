@@ -125,14 +125,12 @@ type PendingUpload struct {
 // it. Another file under the same name, or the same one written since, is not
 // the file the user agreed to replace.
 type replacedFile struct {
-	name    string
-	inode   uint64
-	size    int64
-	modTime time.Time
+	name string
+	info FileInfo
 }
 
 func (r replacedFile) is(info FileInfo) bool {
-	return info.Kind == KindFile && info.Inode == r.inode && info.Size == r.size && info.ModTime.Equal(r.modTime)
+	return info.Kind == KindFile && info.Inode == r.info.Inode && info.Size == r.info.Size && info.ModTime.Equal(r.info.ModTime)
 }
 
 // Offset is how many bytes have been written.
@@ -361,12 +359,18 @@ func (s *Service) placeUpload(ctx context.Context, actor accounts.User, spaceID,
 	}
 	if upload.replaces != nil && !upload.replaced {
 		var err error
-		if upload.replaced, err = s.trashForReplacement(ctx, actor, spaceID, root, upload.ParentID, filepath.Join(parentPath, upload.replaces.name), upload.replaces); err != nil {
+		if upload.replaced, err = s.trashForReplacement(ctx, actor, spaceID, root, upload.ParentID, parentPath, upload.Name, upload.replaces); err != nil {
 			if unrecorded := (*unrecordedTrash)(nil); errors.As(err, &unrecorded) {
 				upload.trashing = &unrecorded.move
+				s.order(spaceID).holdTrash(upload.trashing, true)
 			}
 			return "", err
 		}
+		// A concurrent folder move takes the temporary along with it.
+		if parentPath, err = s.parentPath(ctx, root, spaceID, upload.ParentID); err != nil {
+			return "", err
+		}
+		temporary = filepath.Join(parentPath, upload.temporary)
 	}
 	// Renames never replace, so a name taken in the meantime keeps both.
 	for number := range maxNumberedCopies + 1 {
@@ -429,6 +433,7 @@ func (s *Service) findTrashedOriginal(ctx context.Context, actor accounts.User, 
 	if err != nil {
 		return err
 	}
+	s.order(upload.SpaceID).holdTrash(upload.trashing, false)
 	upload.replaced, upload.trashing = found, nil
 	return nil
 }
@@ -485,6 +490,11 @@ func (s *Service) AbortUpload(ctx context.Context, actor accounts.User, upload *
 		if parentPath, err := s.parentPath(ctx, root, space.ID, upload.ParentID); err == nil {
 			temporary = filepath.Join(parentPath, upload.temporary)
 		}
+	}
+	// A failed last check must not hide a container from reconciliation
+	// once the upload no longer has a chance to settle it.
+	if upload.trashing != nil {
+		s.order(upload.SpaceID).holdTrash(upload.trashing, false)
 	}
 	if err := s.fs.Remove(ctx, temporary); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("remove upload temporary: %w", err)
@@ -585,17 +595,29 @@ func (s *Service) ensureDirectory(ctx context.Context, actor accounts.User, spac
 	return entry, target, nil
 }
 
-// fileToReplace returns the file that holds name in a folder, in any letter
-// case, as a ConflictReplace upload finds it when it begins. A folder is
-// never replaced, so it is not returned.
+// fileToReplace chooses a single file for a replacing upload or restore.
+// When old names differ only in case, keep them all and let the caller
+// number the incoming file. The order of the catalog rows cannot decide
+// which of the existing files the user meant.
 func (s *Service) fileToReplace(ctx context.Context, spaceID, parentID, parentPath, name string) (*replacedFile, error) {
-	existing := name
-	if twin, found, err := s.caseTwin(ctx, spaceID, parentID, name, ""); err != nil {
+	twin, found, err := s.caseTwin(ctx, spaceID, parentID, name, "")
+	if err != nil {
 		return nil, err
-	} else if found && twin.Kind == EntryKindFile {
-		existing = twin.Name
 	}
-	info, err := s.fs.Lstat(ctx, filepath.Join(parentPath, existing))
+	if found {
+		if twin.Kind != EntryKindFile {
+			return nil, nil
+		}
+		// SMB may have added the exact spelling since the last listing.
+		if _, err := s.fs.Lstat(ctx, filepath.Join(parentPath, name)); !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
+		if _, another, err := s.caseTwin(ctx, spaceID, parentID, name, twin.ID); err != nil || another {
+			return nil, err
+		}
+		name = twin.Name
+	}
+	info, err := s.fs.Lstat(ctx, filepath.Join(parentPath, name))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
@@ -605,33 +627,38 @@ func (s *Service) fileToReplace(ctx context.Context, spaceID, parentID, parentPa
 	if info.Kind != KindFile {
 		return nil, nil
 	}
-	return &replacedFile{name: existing, inode: info.Inode, size: info.Size, modTime: info.ModTime}, nil
+	return &replacedFile{name: name, info: info}, nil
 }
 
-// trashForReplacement moves the file at target to the actor's trash so an
-// upload or a restored item can take its place. A folder is kept, and so is a
-// file other than only, when only is set: the newcomer then goes beside it.
+var errReplacementChanged = errors.New("replacement target changed during rename")
+
+// trashForReplacement resolves the requested spelling again at commit. An
+// upload can replace only the file it saw at the start, and only while the
+// name still identifies that single file. A restore has no earlier selection.
 // The caller's change must be in flight.
-func (s *Service) trashForReplacement(ctx context.Context, actor accounts.User, spaceID, root, parentID, target string, only *replacedFile) (bool, error) {
-	info, err := s.fs.Lstat(ctx, target)
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
+func (s *Service) trashForReplacement(ctx context.Context, actor accounts.User, spaceID, root, parentID, parentPath, name string, only *replacedFile) (bool, error) {
+	current, err := s.fileToReplace(ctx, spaceID, parentID, parentPath, name)
+	if err != nil || current == nil {
 		return false, err
 	}
-	if info.Kind != KindFile || (only != nil && !only.is(info)) {
+	if only != nil && (only.name != current.name || !only.is(current.info)) {
 		return false, nil
 	}
-	relative, err := filepath.Rel(root, target)
+	relative, err := filepath.Rel(root, filepath.Join(parentPath, current.name))
 	if err != nil {
 		return false, ErrInvalidName
 	}
-	existing, err := s.registerInfo(ctx, s.store.db, root, spaceID, parentID, filepath.ToSlash(relative), info)
+	existing, err := s.registerInfo(ctx, s.store.db, root, spaceID, parentID, filepath.ToSlash(relative), current.info)
 	if err != nil {
 		return false, err
 	}
-	if _, err := s.Delete(ctx, actor, spaceID, existing.ID); err != nil {
+	if _, err := s.trashEntry(ctx, actor, spaceID, existing.ID, true, current); err != nil {
+		// Only a successful rollback permits continuing with a numbered
+		// name. A failed rollback still needs findUnrecorded on retry.
+		var pending *unrecordedTrash
+		if errors.Is(err, errReplacementChanged) && !errors.As(err, &pending) {
+			return false, nil
+		}
 		return false, err
 	}
 	return true, nil

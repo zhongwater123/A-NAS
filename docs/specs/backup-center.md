@@ -1,7 +1,6 @@
 # 备份中心
 
 状态：implemented
-更新时间：2026-12-14
 
 ## 目标
 
@@ -32,12 +31,13 @@
 
 ## 场景
 
-### 手动快照的创建结果未确认
+### 创建快照没有收到答复
 
-- Given：已提交一份手动快照，但连接中断或系统未返回与名称、空间相符的创建回执。
-- When：在当前备份中心核对上次提交。
-- Then：保留当时的名称和空间，只读取原空间的快照列表，不重发创建；重新打开当前窗口里的同一空间的创建对话框也会保留这条提示。有或没有同名快照都不代表上次的创建结果。核对后仍可用不同名称另建，另建入口只打开草稿，需再提交才会发送。取消草稿不会清除上次的提示。
+- Given：提交了一份手动快照，但没有收到 NAS 的答复。
+- When：在原对话框里再点“创建快照”。
+- Then：名称仍是第一次提交时的那个，不随时间变化，所以不会多出一份；改了名称就是另一份快照。NAS 答复已有同名快照时，对话框关闭，提示这份快照已在列表中，没有重复创建；提交前列表里就有这个名称的，仍提示已有同名快照。关闭后重新打开时，重新读到过列表就用新名称，没有读到就仍用原来的名称。
 
+创建、长期保留、删除快照和保存计划失败后，都按[写操作失败之后](web-errors-and-time.md#写操作失败之后)处理。
 
 ### 误删了一个文件夹
 
@@ -85,7 +85,8 @@
 ### 整份快照恢复
 
 - When：在一份快照顶层点“全部恢复”。
-- Then：对话框默认在空间根目录新建“定时快照 10-14 03.00”这样以快照命名的文件夹，确认后快照里的全部文件复制进去；同名文件夹已存在时提示改名。
+- Then：对话框默认在空间根目录新建“定时快照 10-14 03.00”这样以快照命名的文件夹（快照名称里的“:”等文件夹不能用的字符换成“.”），确认后快照里的全部文件复制进去；同名文件夹已存在时提示改名。
+- 恢复时按快照清单核对文件名、类型和字节数。内容提前结束、多出字节或读取失败，均不发布该文件，也不替换现有版本。读取空目录时若快照已删除，停止恢复，保留已完成的部分并报告失败。见[调查与复现方法](../investigations/2026-12-28-file-operation-integrity.md)。
 
 ### 默认就有定时快照
 
@@ -126,7 +127,7 @@
 ### 大文件夹在后台恢复
 
 - When：恢复一个文件较多的文件夹，超过约 1 秒仍未完成。
-- Then：对话框提供“在后台继续”；关闭后侧栏显示“正在恢复”。已确认完成或明确拒绝时以提示告知；结果未确认或可能部分恢复时，保留核对目标的提示，直到用户关闭。服务说明了失败原因（如空间不足、数据卷不可用）时，未确认的提示同时写出原因。文件夹和整份快照的错误也可能来自子项，已复制的部分会保留。
+- Then：备份中心的对话框提供“在后台继续”；关闭后侧栏显示“正在恢复”。“历史版本”的“另存一份”没有这个按钮，对话框等到结果出来。已确认完成或明确拒绝时以提示告知；结果未确认或可能部分恢复时，保留核对目标的提示，直到用户关闭。服务说明了失败原因（如空间不足、数据卷不可用）时，未确认的提示同时写出原因。文件夹和整份快照的错误也可能来自子项，已复制的部分会保留。
 
 ## 边界与失败
 
@@ -145,11 +146,11 @@
 - 历史版本按文件的当前路径列出，路径上曾经是文件夹的快照不算版本；新上传、改名或移动后的文件只有之后的快照里才有版本。
 - 快照下载由 Host Agent 流式读出，不支持断点续传。
 - 计划与快照列表从系统盘读取；数据卷离线时仍能查看计划，快照列表、差异、最近删除与恢复提示数据卷不可用。
-- 备份中心每 60 秒刷新各空间的快照与计划，以显示后台拍摄的定时快照；恢复完成后，受影响空间的快照差异、最近删除和查找结果重新读取。比对期间不显示旧的差异标记、数量或最近删除操作，仍可在快照的“全部”视图浏览、下载和恢复历史内容。暂时读不到（连接中断、超时、请求过多或服务出错）时可原地重试，快照或文件夹已不存在、无权读取时不提供重试；短暂的连接问题不影响已读到的快照内容，确认快照不可用时撤下对应行。原路径是否还缺失以新结果为准，另存一份不等同于恢复原路径。
+- 备份中心每 60 秒刷新各空间的快照与计划，以显示后台拍摄的定时快照；恢复完成后（在回收站还原、在“历史版本”中还原或另存一份也算），受影响空间的快照差异、最近删除和查找结果重新读取。比对期间不显示旧的差异标记、数量或最近删除操作，仍可在快照的“全部”视图浏览、下载和恢复历史内容。暂时读不到（连接中断、超时、请求过多或服务出错）时可原地重试，快照或文件夹已不存在、无权读取时不提供重试；短暂的连接问题不影响已读到的快照内容，确认快照不可用时撤下对应行。原路径是否还缺失以新结果为准，另存一份不等同于恢复原路径。
 
 ## 验收证据
 
-- Go 测试：[快照计划与恢复测试](../../internal/files/schedule_test.go) 覆盖每小时计划只在设置后的时间点运行、同一时间点只拍一次、只保留最新 N 份定时快照且不删手动快照、保留转为手动、关机后只补拍一次、数据卷离线时记录失败并在 15 分钟后重试、每周计划的下次时间、所有者与管理员的权限、非法计划、文件夹整体恢复与同名冲突、按名称查找与版本合并、`%` 转义、快照下载，以及旧目录升级补齐文件数与总大小。[历史版本与差异测试](../../internal/files/snapshot_history_test.go) 覆盖智能保留在每小时与每天计划下按小时、天、ISO 周与月留下的快照、非法的保留设置、历史版本与“与现在相同”、快照中的已修改、已不在空间中与内有变化、还原此版本把当前文件移入回收站并保留修改时间、整份快照恢复与同名冲突，以及最近删除只列最上层项目、给出文件夹总计与消失时间、标出仍在回收站中的项目。[文件代理测试](../../internal/filebroker/rootbroker/broker_test.go) 覆盖以用户身份设置修改时间、拒绝文件夹与数据卷以外的路径。[快照清扫测试](../../internal/files/snapshot_sweep_test.go) 覆盖清单失败或请求结束时删除已拍的快照、删除数据卷上已没有的快照、清扫删除无记录的快照与无快照的记录且离线时不动、清扫不碰正在拍摄的快照、调度器启动即清扫、2 万个文件的定时快照，以及开发用目录后端的清扫；[Host Agent 客户端测试](../../internal/hoststate/agent/rootagent/agent_test.go) 以 10 万个对象的清单验证流式传输，并拒绝中途失败、缺少结束行或总数不符的清单。[产品 API 测试](../../internal/httpapi/snapshots_test.go) 以会话驱动全部接口并逐个按 [OpenAPI](../../api/openapi.yaml) 校验请求与响应，覆盖管理员查看模式与其他成员的 `403`。
+- Go 测试：[快照计划测试](../../internal/files/schedule_test.go) 覆盖每种计划的下次时间、错过的时间只补拍一次、按份数与智能保留清理且不删手动快照、失败的原因与 15 分钟后重试、没有计划的空间用每天的默认计划、非法计划，以及每分钟检查与每小时清扫。[计划并发测试](../../internal/files/schedule_concurrency_test.go) 覆盖拍摄或排队期间改计划、清理与手动删除或保留的先后，以及服务停止时不丢也不重拍。[历史版本与差异测试](../../internal/files/snapshot_history_test.go) 覆盖快照的名称、已修改与已不在空间中的标记、历史版本、最近删除只列最上层项目、所有者与管理员的权限，以及旧目录升级补齐文件数与总大小。[恢复测试](../../internal/files/snapshot_restore_integrity_test.go) 与[查找测试](../../internal/files/snapshot_search_test.go) 覆盖恢复副本、整份快照与还原此版本、残缺内容不会发布、下载，以及按名称查找、版本合并与 `%` 转义。[文件代理测试](../../internal/filebroker/rootbroker/broker_test.go) 覆盖以用户身份设置修改时间、拒绝文件夹与数据卷以外的路径。[快照清扫测试](../../internal/files/snapshot_sweep_test.go) 覆盖拍摄失败后删除快照、删不掉的仍然列出、清扫让数据卷与目录一致且离线时不动、清扫不碰正在拍摄的快照，以及开发用目录后端的清扫；[Host Agent 客户端测试](../../internal/hoststate/agent/rootagent/agent_test.go) 以 10 万个对象的清单验证流式传输，并拒绝中途失败、缺少结束行或总数不符的清单。[产品 API 测试](../../internal/httpapi/snapshots_test.go) 以会话驱动全部接口并逐个按 [OpenAPI](../../api/openapi.yaml) 校验请求与响应，覆盖管理员查看模式与其他成员的 `403`。
 - React 行为测试：[备份中心测试](../../web/src/backup/BackupCenter.test.tsx) 覆盖保护概览与只列自己的空间、“能防范什么”及硬盘损坏一项随数据卷布局与状态变化、未开启时首要操作为开启定时快照、读完之前不下结论、恢复到原文件夹及同名时改名、打开对话框就避开已占用的名称并能在文件管理中显示、计划草稿只在保存时提交且共享计划对成员只读、默认方案与“自定义”、方案保存的计划与“还原”、智能保留的建议值随频率变化与保存内容、快照中的差异标记与“与现在不同”、整份快照恢复、跨空间的最近删除列表与按空间筛选、回收站入口与恢复、跨空间查找结果的版本、“当前版本”与“已不在空间中”；[历史版本测试](../../web/src/backup/VersionsDialog.test.tsx) 覆盖还原较早版本与另存一份；[桌面测试](../../web/src/App.test.tsx) 确认桌面只有“备份中心”入口。
 - 性能：合成目录上的查询开销见 [C 端功能评审](../research/backup-center-review-2026-10.md#性能)。
 - 浏览器检查：Fake 模式预览中以两周的手动与定时快照、编辑、SMB 式删除与改名检查概览（全部开启与部分开启）、快照时间线的增减标记与差异标记、整份快照恢复、跨空间的最近删除与回收站提示、保护方案与自定义、保留示意、文件管理的历史版本、窄窗口布局。
@@ -163,6 +164,6 @@
 - 架构：[存储与文件架构](../architecture/storage-and-files.md#快照)
 - ADR：[ADR 0007](../adr/0007-use-btrfs-sqlite-and-a-typed-privilege-boundary.md)、[ADR 0008](../adr/0008-use-unified-linux-identities-and-filesystem-acls.md)、[ADR 0025](../adr/0025-span-the-data-volume-across-disks-with-btrfs-profiles.md)
 - 代码：[快照服务](../../internal/files/snapshot.go)、[快照计划与保留](../../internal/files/schedule.go)、[历史版本与差异](../../internal/files/snapshot_history.go)、[Btrfs 快照执行器](../../internal/hostops/linux/snapshot.go)、[Host Agent 快照接口](../../internal/hoststate/agent/agent.go)、[文件代理协议](../../internal/filebroker/wire/wire.go)、[文件与快照接口](../../internal/filesapi/filesapi.go)、[接口契约](../../api/openapi.yaml)、[备份中心窗口](../../web/src/backup/BackupCenter.tsx)、[恢复对话框](../../web/src/backup/RestoreDialog.tsx)、[历史版本对话框](../../web/src/backup/VersionsDialog.tsx)
-- 测试：[快照计划与恢复测试](../../internal/files/schedule_test.go)、[快照清扫测试](../../internal/files/snapshot_sweep_test.go)、[Host Agent 客户端测试](../../internal/hoststate/agent/rootagent/agent_test.go)、[历史版本与差异测试](../../internal/files/snapshot_history_test.go)、[产品 API 测试](../../internal/httpapi/snapshots_test.go)、[备份中心测试](../../web/src/backup/BackupCenter.test.tsx)、[历史版本测试](../../web/src/backup/VersionsDialog.test.tsx)
+- 测试：[快照计划测试](../../internal/files/schedule_test.go)、[恢复测试](../../internal/files/snapshot_restore_integrity_test.go)、[快照清扫测试](../../internal/files/snapshot_sweep_test.go)、[Host Agent 客户端测试](../../internal/hoststate/agent/rootagent/agent_test.go)、[历史版本与差异测试](../../internal/files/snapshot_history_test.go)、[产品 API 测试](../../internal/httpapi/snapshots_test.go)、[备份中心测试](../../web/src/backup/BackupCenter.test.tsx)、[历史版本测试](../../web/src/backup/VersionsDialog.test.tsx)
 - 调查：[快照清单超过 1 MiB 即失败并留下孤儿子卷](../investigations/2026-10-21-snapshot-listing-cut-at-one-mebibyte.md)
 - Issue：[#162 快照清单上限与孤儿子卷](https://github.com/zhongwater123/A-NAS/issues/162)、[#269 读目录出错时清扫删除快照](https://github.com/zhongwater123/A-NAS/issues/269)、[#27 备份与恢复](https://github.com/zhongwater123/A-NAS/issues/27)、[#25 USB 存储](https://github.com/zhongwater123/A-NAS/issues/25)

@@ -1,8 +1,66 @@
 # Windows 与 WSL 开发环境
 
-更新时间：2026-11-18
+先写空电脑怎样装起，再记录开发机 A、B 的配置与差异。检查目标见[测试与验证](../testing.md)；完整门禁命令统一维护在 [check-in-wsl](../../../.agents/skills/check-in-wsl/SKILL.md)，Fake 预览按 [fake-preview](../../../.agents/skills/fake-preview/SKILL.md)。
 
-记录开发机 A、B 的配置与差异。检查目标见[测试与验证](../testing.md)；完整门禁命令统一维护在 [check-in-wsl](../../../.agents/skills/check-in-wsl/SKILL.md)，Fake 预览按 [fake-preview](../../../.agents/skills/fake-preview/SKILL.md)。
+## 从空电脑开始
+
+装完能打开网页桌面、改网页、跑单个测试与文档检查，并推送分支开 PR，不需要服务器账号。命令除第 1 步外都在 Ubuntu 终端里运行。
+
+1. 以管理员身份打开 PowerShell，装 WSL2 与 Ubuntu，重启后按提示建一个 Linux 用户：
+
+   ```powershell
+   wsl --install -d Ubuntu
+   ```
+
+2. 装构建工具：
+
+   ```bash
+   sudo apt-get update
+   sudo apt-get install -y git gh build-essential curl ca-certificates xz-utils
+   ```
+
+3. 把仓库克隆到 WSL 自己的目录，不放在 `/mnt/c`、`/mnt/d` 下：Windows 盘上的 Vitest 会超时，Vite 也看不到文件修改。
+
+   ```bash
+   git clone https://github.com/zhongwater123/A-NAS.git ~/src/A-NAS
+   cd ~/src/A-NAS
+   ```
+
+4. 按仓库固定的版本装 Go（约 70 MB）与 Node（约 35 MB），路径写进 `~/.anas-env`，仓库的技能也从这个文件取路径：
+
+   ```bash
+   go=$(cat .go-version) node=$(cat .nvmrc)
+   mkdir -p ~/.local/opt/bin
+   curl -fsSL "https://go.dev/dl/go$go.linux-amd64.tar.gz" | tar -xz -C ~/.local/opt
+   curl -fsSL "https://nodejs.org/dist/v$node/node-v$node-linux-x64.tar.xz" | tar -xJ -C ~/.local/opt
+   echo "export PATH=\"\$HOME/.local/opt/bin:\$HOME/.local/opt/go/bin:\$HOME/.local/opt/node-v$node-linux-x64/bin:\$PATH\"" > ~/.anas-env
+   echo '. ~/.anas-env' >> ~/.bashrc
+   . ~/.anas-env
+   bash scripts/check-node-runtime.sh
+   ```
+
+5. 构建并启动，在 Windows 的浏览器里打开 `http://127.0.0.1:8080/`，按提示创建管理员：
+
+   ```bash
+   make web-build
+   ANAS_HOSTSTATE_MODE=fake go run ./cmd/anas-api
+   ```
+
+6. 改网页时让上一步的服务开着，另开一个终端运行 `cd ~/src/A-NAS/web && npm run dev`，打开它打印的地址，保存后页面自动更新。
+7. 装 `make docs-check` 要的 lychee：照[静态检查](../testing.md#静态检查)中的四行命令，放进第 4 步建好的 `~/.local/opt/bin`。
+8. 准备推送。把 GitHub 用户名告诉维护者，开通仓库的写权限后，分支直接推到本仓库，不用 fork；登录时选 HTTPS，并同意由 `gh` 提供 Git 凭据：
+
+   ```bash
+   gh auth login
+   git config --global user.name "<提交时显示的名字>"
+   git config --global user.email "<愿意公开的邮箱>"
+   ```
+
+   仓库是公开的，提交里的邮箱谁都看得到；不想公开就用 GitHub 设置里给的 `noreply` 地址。
+
+编辑器经 WSL 扩展打开这个目录，或在资源管理器里打开 `\\wsl.localhost\Ubuntu\home\<用户>\src\A-NAS`。这样的检出直接运行 `make` 目标；[check-in-wsl](../../../.agents/skills/check-in-wsl/SKILL.md) 与 [fake-preview](../../../.agents/skills/fake-preview/SKILL.md) 的脚本是给放在 Windows 盘上的检出用的，这里的 Fake 预览就是第 5 步。
+
+完整门禁另要一批工具：`bash scripts/check-dev-env.sh` 列出还缺什么，固定的版本与装法见[静态检查](../testing.md#静态检查)。没配齐也能开 PR，见[按改动选检查](../testing.md#按改动选检查)。
 
 ## Windows 检出换行
 
@@ -108,6 +166,7 @@ scripts/build-system-test-image.sh anas-systemd:trixie anas-acl-matrix:bookworm
 注意事项：
 
 - 从 PowerShell 5.1 向 `wsl ... bash -c '...'` 传带引号的命令会丢失引号；多行命令先写成脚本，再运行 `wsl -d Ubuntu -- bash <脚本>`。
+- Git Bash 会把像路径的参数改写成 Windows 路径，例如传给 `wsl.exe` 的 `/home/…` 和 `git show origin/main:.agents/…`。在命令前加 `MSYS_NO_PATHCONV=1`。
 - 不要用 PowerShell 5.1 的 `Set-Content -Encoding utf8` 改仓库文件，它会写入 BOM。
 - 在 `/mnt/d` 上运行 Vite 开发服务器时设置 `CHOKIDAR_USEPOLLING=1`，否则看不到 Windows 侧的修改。
 - 本机 Docker 上还运行着与 A-NAS 无关的容器；测试脚本只启动并删除自己命名的容器，不要清理其他容器。

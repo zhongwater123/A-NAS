@@ -610,7 +610,12 @@ type emptyTrashResponse struct {
 
 func (h *handler) emptyTrash(w http.ResponseWriter, r *http.Request) {
 	principal, _ := principalFrom(r)
-	purged, err := h.service.EmptyTrash(r.Context(), principal, r.PathValue("libraryID"))
+	until, err := time.Parse(time.RFC3339, r.URL.Query().Get("trashedUntil"))
+	if err != nil {
+		httpjson.WriteError(w, http.StatusBadRequest, "invalid_request", "trashedUntil must be the newest trashedAt listed")
+		return
+	}
+	purged, err := h.service.EmptyTrash(r.Context(), principal, r.PathValue("libraryID"), until)
 	if err != nil {
 		h.fail(w, r, err)
 		return

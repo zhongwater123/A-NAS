@@ -1,0 +1,530 @@
+/* People and pets: round faces, named ones first. */
+.ph-avatar {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border-radius: 50%;
+  color: #a0a7b3;
+  background: #e4e7ec;
+}
+.ph-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.ph-avatar svg {
+  width: 44%;
+  height: 44%;
+}
+.ph-people-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  gap: 18px;
+  padding-top: 16px;
+}
+.ph-person {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  text-align: center;
+}
+.ph-person .ph-avatar {
+  margin-bottom: 7px;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.08);
+  transition:
+    transform 0.25s var(--ph-ease),
+    box-shadow 0.25s;
+}
+.ph-person .ph-avatar img {
+  transition: transform 0.5s var(--ph-ease);
+}
+.ph-person:hover .ph-avatar {
+  transform: translateY(-2px);
+  box-shadow:
+    0 0 0 3px var(--ph-surface),
+    0 0 0 5px var(--ph-accent-soft),
+    0 10px 22px rgba(16, 24, 40, 0.14);
+}
+.ph-person:hover .ph-avatar img {
+  transform: scale(1.05);
+}
+.ph-person:focus-visible {
+  outline: none;
+}
+.ph-person:focus-visible .ph-avatar {
+  box-shadow:
+    0 0 0 3px var(--ph-surface),
+    0 0 0 5px var(--ph-accent);
+}
+.ph-person strong {
+  max-width: 100%;
+  overflow: hidden;
+  font-size: 13.5px;
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ph-person.nameless strong {
+  color: var(--ph-accent-ink);
+  font-weight: 600;
+}
+.ph-person small {
+  color: var(--ph-muted);
+  font-size: 12px;
+}
+.ph-people-more {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.ph-browse-more.quiet {
+  color: var(--ph-muted);
+}
+.ph-browse-more.quiet:hover {
+  color: var(--ph-ink-2);
+  background: rgba(20, 26, 38, 0.06);
+}
+.hidden-people .ph-avatar {
+  filter: grayscale(0.85);
+  opacity: 0.6;
+}
+.hidden-people .ph-person:hover .ph-avatar {
+  filter: none;
+  opacity: 1;
+}
+.ph-title-avatar {
+  margin-left: 2px;
+  box-shadow:
+    0 0 0 2px var(--ph-surface),
+    0 1px 4px rgba(16, 24, 40, 0.18);
+}
+.ph-person-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.ph-button.small {
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 9px;
+  font-size: 12.5px;
+}
+.ph-button.small svg {
+  width: 14px;
+  height: 14px;
+}
+.ph-person-picker .ph-picker-item .ph-avatar {
+  margin-left: 2px;
+}
+.ph-person-filter {
+  width: calc(100% - 36px);
+  height: 34px;
+  margin: 0 18px 6px;
+  border: 1px solid var(--ph-line);
+  border-radius: 9px;
+  padding: 0 11px;
+  outline: 0;
+  background: var(--ph-bg);
+}
+.ph-person-filter:focus {
+  border-color: var(--ph-accent);
+  box-shadow: 0 0 0 3px var(--ph-accent-soft);
+}
+.ph-tag-mark {
+  position: absolute;
+  left: 8px;
+  top: 8px;
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-sm);
+  color: #fff;
+  background: rgba(15, 18, 25, 0.5);
+  backdrop-filter: blur(6px);
+}
+.ph-tag-mark svg {
+  width: 13px;
+  height: 13px;
+}
+/* Clusters still being prepared: quiet cards in the shape of the real ones. */
+.ph-ghost {
+  pointer-events: none;
+}
+.ph-ghost .ph-card-cover {
+  background: linear-gradient(100deg, #e6e9ee 35%, #f1f3f6 50%, #e6e9ee 65%) 0 0 / 300% 100%;
+  box-shadow: none;
+  animation: ph-sheen 1.8s ease-in-out infinite;
+}
+.ph-ghost strong,
+.ph-ghost small {
+  display: block;
+  height: 10px;
+  border-radius: 5px;
+  background: #eceef2;
+}
+.ph-ghost strong {
+  width: 58%;
+  margin-bottom: 3px;
+}
+.ph-ghost small {
+  width: 34%;
+}
+.ph-ghost:nth-child(2) .ph-card-cover {
+  animation-delay: 0.12s;
+}
+.ph-ghost:nth-child(3) .ph-card-cover {
+  animation-delay: 0.24s;
+}
+.ph-ghost:nth-child(4) .ph-card-cover {
+  animation-delay: 0.36s;
+}
+.ph-ghost:nth-child(5) .ph-card-cover {
+  animation-delay: 0.48s;
+}
+.ph-ghost:nth-child(n + 6) .ph-card-cover {
+  animation-delay: 0.6s;
+}
+.ph-ghosts {
+  padding-top: 14px;
+}
+.ph-search-bar {
+  flex-wrap: wrap;
+  padding-left: 0;
+}
+.ph-search.wide {
+  width: min(460px, 100%);
+  flex: none;
+}
+.ph-scope {
+  display: inline-flex;
+  flex: none;
+  gap: 2px;
+  padding: 3px;
+  border-radius: var(--radius-md);
+  background: rgba(20, 26, 38, 0.06);
+}
+.ph-scope button {
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--ph-muted);
+  background: transparent;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background 0.15s,
+    color 0.15s,
+    box-shadow 0.15s;
+}
+.ph-scope button:hover:not(.active) {
+  color: var(--ph-ink);
+}
+.ph-scope button.active {
+  color: var(--ph-ink);
+  background: var(--ph-surface);
+  box-shadow: 0 1px 3px rgba(20, 26, 38, 0.16);
+}
+
+/* What the object detector found for a search */
+.ph-found {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding-left: 4px;
+  animation: ph-fade-in 0.25s ease;
+}
+.ph-found-chip {
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 12px 0 9px;
+  border-radius: 99px;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.ph-found-chip strong {
+  font-size: 13px;
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+}
+.ph-found-chip.detected {
+  color: var(--ph-accent-ink);
+  background: var(--ph-accent-soft);
+  box-shadow: inset 0 0 0 1px rgba(47, 111, 237, 0.14);
+}
+.ph-found-chip.none {
+  color: var(--ph-ink-2);
+  background: rgba(20, 26, 38, 0.06);
+}
+.ph-found-chip.none svg {
+  color: var(--ph-muted);
+}
+.ph-subbar .ph-found-chip svg {
+  width: 15px;
+  height: 15px;
+}
+.ph-found-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--ph-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.ph-found-note.pending svg {
+  color: #b7791f;
+  animation: ph-pulse 2.4s ease-in-out infinite;
+}
+
+/* The photo similar photos were asked for */
+.ph-similar-bar {
+  padding-left: 46px;
+}
+.ph-similar-source {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 12px 4px 4px;
+  border-radius: var(--radius-lg);
+  background: rgba(20, 26, 38, 0.05);
+  animation: ph-fade-in 0.25s ease;
+}
+.ph-similar-source img {
+  height: 40px;
+  width: auto;
+  max-width: 72px;
+  flex: none;
+  display: block;
+  border-radius: var(--radius-sm);
+  object-fit: cover;
+  background: var(--ph-tile);
+  box-shadow: 0 1px 3px rgba(16, 24, 40, 0.16);
+}
+.ph-similar-source div {
+  min-width: 0;
+  display: grid;
+  gap: 1px;
+}
+.ph-similar-source strong {
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ph-similar-source small {
+  overflow: hidden;
+  color: var(--ph-muted);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Search by image: a camera at the end of every search box. While a file is
+   dragged, the search boxes rise above the drop overlay and dash their edge:
+   an image dropped on one is searched by, not uploaded. */
+.ph-search-image {
+  width: 26px;
+  height: 26px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  margin-right: -6px;
+  border: 0;
+  border-radius: 7px;
+  padding: 0;
+  color: var(--ph-muted);
+  background: transparent;
+  transition:
+    background 0.15s,
+    color 0.15s;
+}
+.ph-search-image:hover {
+  color: var(--ph-accent-ink);
+  background: var(--ph-accent-soft);
+}
+.ph-hero-image {
+  width: 40px;
+  height: 40px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: var(--radius-lg);
+  padding: 0;
+  color: var(--ph-ink-2);
+  background: transparent;
+  transition:
+    background 0.15s,
+    color 0.15s;
+}
+.ph-hero-image:hover {
+  color: var(--ph-accent-ink);
+  background: var(--ph-accent-soft);
+}
+.ph-hero-image svg {
+  width: 20px;
+  height: 20px;
+}
+.ph-app.dragging .ph-toolbar {
+  z-index: 31;
+}
+.ph-app.dragging .ph-hero-search {
+  position: relative;
+  z-index: 31;
+}
+.ph-app.dragging .ph-search,
+.ph-app.dragging .ph-hero-search,
+.ph-app.dragging .ph-image-source {
+  outline: 1.5px dashed rgba(47, 111, 237, 0.55);
+  outline-offset: -1.5px;
+}
+.ph-app.dragging .ph-search {
+  color: var(--ph-accent);
+  background: var(--ph-surface);
+}
+.ph-app.dragging .ph-search input::placeholder,
+.ph-app.dragging .ph-hero-search input::placeholder {
+  color: var(--ph-accent-ink);
+}
+.ph-app.dragging .ph-search.image-drop,
+.ph-app.dragging .ph-image-source.image-drop {
+  outline: 2px solid var(--ph-accent);
+  outline-offset: -2px;
+  background: #eef3fe;
+}
+.ph-app.dragging .ph-hero-search.image-drop {
+  outline: 0;
+  box-shadow:
+    0 0 0 3px var(--ph-accent),
+    0 0 0 9px var(--ph-accent-soft),
+    0 10px 30px rgba(16, 24, 40, 0.1);
+}
+.ph-drop.search div {
+  animation: none;
+}
+
+/* The image photos are found for */
+.ph-image-source {
+  padding-right: 5px;
+  transition: background 0.15s;
+}
+.ph-image-thumb {
+  position: relative;
+  height: 40px;
+  max-width: 72px;
+  flex: none;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  background: var(--ph-tile);
+  box-shadow: 0 1px 3px rgba(16, 24, 40, 0.16);
+}
+.ph-image-source .ph-image-thumb img {
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  border-radius: 0;
+  box-shadow: none;
+}
+/* While local AI reads the image, a light sweeps down it. */
+.ph-image-reading {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 0 20px;
+  text-align: center;
+  animation: ph-fade-in 0.3s ease;
+}
+.ph-image-reading .ph-image-thumb {
+  height: 168px;
+  max-width: 300px;
+  margin: 64px 0 10px;
+  border-radius: var(--radius-xl);
+  box-shadow:
+    0 2px 6px rgba(16, 24, 40, 0.08),
+    0 14px 36px rgba(16, 24, 40, 0.16);
+}
+.ph-image-reading .ph-image-thumb img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+}
+.ph-image-reading strong {
+  font-size: 16px;
+}
+.ph-image-reading p {
+  max-width: 400px;
+  margin: 0;
+  color: var(--ph-muted);
+  line-height: 1.6;
+  text-wrap: balance;
+}
+.ph-image-reading .ph-image-thumb::after,
+.ph-image-source.reading .ph-image-thumb::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0) 38%, rgba(255, 255, 255, 0.8) 50%, rgba(255, 255, 255, 0) 62%) 0 0 /
+    100% 300%;
+  animation: ph-scan 1.5s ease-in-out infinite;
+}
+.ph-image-source.reading small {
+  color: var(--ph-accent-ink);
+}
+.ph-image-source small.failed {
+  color: var(--ph-danger);
+}
+.ph-image-replace {
+  height: 30px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: 4px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  padding: 0 10px;
+  color: var(--ph-accent-ink);
+  background: rgba(255, 255, 255, 0.8);
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.08);
+  transition: background 0.15s;
+}
+.ph-image-replace:hover {
+  background: #fff;
+}
+.ph-subbar .ph-image-replace svg {
+  width: 15px;
+  height: 15px;
+}
+.ph-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}

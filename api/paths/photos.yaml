@@ -417,10 +417,14 @@
       "200": { description: Trashed photo assets, content: { application/json: { schema: { type: object, additionalProperties: false, required: [items], properties: { items: { type: array, items: { $ref: "../components/photos.yaml#/schemas/PhotoAsset" } } } } } } }
   delete:
     operationId: emptyPhotoTrash
-    summary: Permanently delete every trashed photo asset the caller may purge
-    parameters: [{ $ref: "../components/photos.yaml#/parameters/PhotoLibraryID" }, { $ref: "../components/common.yaml#/parameters/CSRFToken" }]
+    summary: Permanently delete the listed photo assets the caller may purge; one trashed after the list was read stays
+    parameters:
+      - { $ref: "../components/photos.yaml#/parameters/PhotoLibraryID" }
+      - { $ref: "../components/common.yaml#/parameters/CSRFToken" }
+      - { name: trashedUntil, in: query, required: true, schema: { type: string, format: date-time }, description: "The newest trash.trashedAt on the list the caller confirmed, unchanged" }
     responses:
       "200": { description: Number of purged assets, content: { application/json: { schema: { type: object, additionalProperties: false, required: [purged], properties: { purged: { type: integer, minimum: 0 } } } } } }
+      "400": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/photos/directories/{directoryId}:
   patch:
     operationId: changePhotoDirectory

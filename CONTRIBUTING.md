@@ -1,100 +1,61 @@
 # 参与 A-NAS 开发
 
-本页写给开发者。AI Agent 从 [AGENTS.md](AGENTS.md) 开始；它是唯一的项目指令文件，本页与它不一致时以它为准。
+本页写给开发者，只放每次提交都要用的规则；加一条之前，先看能否删掉或挪走一条，`make docs-check` 限制它的大小。AI Agent 从 [AGENTS.md](AGENTS.md) 开始；两页不一致时以它为准。
 
-## 按任务选运行环境
+| 我要 | 看这里 |
+|---|---|
+| 第一次运行、选环境、配工具链 | [开发环境入口](docs/development/LOCAL_ENVIRONMENT.md)；空的 Windows 电脑从[这里](docs/development/environments/windows.md#从空电脑开始)装起 |
+| 知道改了什么要跑哪些检查 | [按改动选检查](docs/development/testing.md#按改动选检查) |
+| 找人、领任务、合并 | [找谁、谁合并](#找谁谁合并) |
+| 新增一个后台服务 | [新增后台服务的清单](docs/development/new-service.md) |
+| 拆一个大改动，或做几个组件接力的功能 | [大改动](docs/development/large-changes.md) |
+| 评审别人的 PR，或处理收到的意见 | [评审](docs/development/review.md) |
 
-开发机是你编辑代码的电脑。文档里提到“宿主机”时，先看它承载什么：运行 WSL2 或 Colima 的宿主机是你的电脑；A-NAS 的 Host Agent 管理的是真实设备上的 Linux 系统。日常预览用 Fake 模式模拟后者。
+## 找谁、谁合并
 
-| 我要做什么 | 在哪里开始 | 怎样算完成 |
-|---|---|---|
-| 第一次打开网页桌面 | Linux 或 Windows 的 WSL2 终端按[快速开始](README.md#快速开始)运行；Mac 在本机终端按 [Colima 预览](docs/development/environments/macos.md#fake-预览)启动并初始化测试管理员 | 在本机浏览器打开预览地址，用测试账号进入桌面 |
-| 跑完整检查（默认） | 提交改动后，在检出根目录按[共享开发服务器上的门禁步骤](.agents/skills/check-on-shared-server/SKILL.md#步骤)把提交拷到服务器上运行 | 记录 `PASS`、提交号和拷回本机的日志路径；失败时记录失败项和同一份日志 |
-| 服务器连不上时在 Windows 上跑完整检查 | 在检出根目录打开 **Git Bash**，按 [Windows 完整检查步骤](.agents/skills/check-in-wsl/SKILL.md#步骤)启动；测试在 WSL 的 ext4 副本里执行 | 记录 `PASS` 和日志路径；失败时记录失败项和同一份日志 |
-| Mac 上检查改动 | 在本机终端按 [macOS 运行检查](docs/development/environments/macos.md#运行检查)把任务交给 Colima 虚拟机 | 记录实际通过的目标；ARM64 完整门禁受 Qdrant 限制，需要全量结果时用 Windows/WSL 或 CI |
-| 复测共享模型，或本机资源不足 | 按[共享开发服务器](docs/development/environments/shared-dev-server.md#申请账号)向维护者申请个人账号，在服务器的个人工作目录检出待测提交 | 用指定输入复现结果，留下提交号、输入清单和运行命令 |
-| 改了文件权限，自动测试 Linux 账号、ACL 或 Samba | 在有 Docker 的开发环境按 [Root 集成测试](docs/development/testing.md#root-集成测试)构建并启动一次性 Debian 容器；创建账号和修改 Samba 配置都在容器内执行 | 对应测试通过，能报告哪个提交通过了检查 |
-| 验收已安装版本的 Web 与 SMB 共享 | 先按[前提与停止条件](docs/runbooks/provision-v1.0.1-experimental-storage.md#前提与停止条件)核对实验 NAS 和可丢弃的测试数据；已安装设备直接做同页的[功能验收](docs/runbooks/provision-v1.0.1-experimental-storage.md#功能验收)，用浏览器与 SMB 客户端访问 | 记录设备版本、测试账号和两种客户端的读写结果 |
+- **维护者**是 [zhongwater123](https://github.com/zhongwater123)，也是仓库唯一的管理员：定产品决定，开服务器与实验 NAS 的账号，收安全问题。能公开的事在对应的 issue 或 PR 里提到对方；公钥、账号与安全问题私下联系，不写进 issue。
+- **模块没有固定负责人：** 先看 issue 的负责人；没有就用 `git shortlog -sn --since=2.months HEAD -- <路径>` 找最近改过的人。
+- **领任务：** 从[当前状态的“下一步”](docs/status/CURRENT.md#下一步)和开放的 issue 里选，先留言说明你来做，并把负责人设为自己。已有负责人的先问对方；写着等决定或等“开始做”的不动。
+- **新功能，或换个文案这类不是缺陷的改动：** 先在 issue 里得到维护者同意，之后就可以动手，不必满足下面的“值得修”；没有回应时提醒一次，先做别的。
+- **接手别人的 PR 或 issue：** 先在原处留言，写明由谁接手、从哪个提交开始；3 个工作日没有回应，请维护者决定。对方停手前不往它的分支推送，要用其中的改动就以它的分支为基。
+- **合并：** 不要求别人批准。三项必需检查通过、意见都已回复、该做的第二次评审做完，由作者合并；没有写权限的由维护者合并。AI 会话不自己合并，除非指挥它的人明确交代。想请某个人看，在 PR 里请求对方评审，并写明看哪里。
 
-## 开发环境
+## 什么问题值得修
 
-产品的 Go 服务面向 Linux。Windows 开发机用 WSL2，macOS 用 Colima，依赖装在虚拟机自己的目录里。初次使用已登记的机器，从[开发机 A 的环境检查](docs/development/environments/windows.md#日常使用)、[开发机 B 的运行检查](docs/development/environments/windows.md#运行检查)或[开发机 C 的配置](docs/development/environments/macos.md#配置)开始。使用新机器或发现配置变化时，按[环境登记说明](docs/development/LOCAL_ENVIRONMENT.md#登记开发环境与已知问题)更新记录。
+修复也会带来新缺陷和要维护的代码（[统计](https://github.com/zhongwater123/A-NAS/pull/1466)）。修复、加固、性能改进与界面小修，每项都要满足下面一条才开 PR，并在描述开头写明是哪一条、证据在哪里；同一个 PR 里别的修复达标不算。
 
-- Go 版本见 `.go-version`，模块路径是 `github.com/zhongwater123/A-NAS`（[ADR 0001](docs/adr/0001-use-go-for-product-services.md)）。
-- Node 版本见 `.nvmrc`，网页桌面用 React、TypeScript、Vite 与 npm lockfile（[ADR 0003](docs/adr/0003-use-react-typescript-for-web-desktop.md)）。
-- 相册的本地 AI Worker 用 Python，模型、运行环境与评估见 [AI 开发与评估](docs/development/ai-development.md)。
-- 构建需要 gcc（cgo SQLite）。
+1. **有人遇到了：** 成员或开发者在使用中遇到，或实验 NAS 的日志里出现过。评审意见和 agent 自己找出来的，按下面两条判断。
+2. **平常使用就会碰到：** 在真实浏览器（Fake 预览也算）、系统测试或实验 NAS 上按平常的用法复现。靠注入故障、延迟或特意安排先后才出现的不算；性能问题给出系统测试或实验 NAS 上的实测值。
+3. **后果严重：** 丢失或损坏成员的数据（写错位置也算）、泄露、越权、让成员误以为已经保存或删除、让检查误报通过。可以只用测试复现，但测试要真的造成后果，并写明平常怎样触发。只凭推理的、页面已说明“结果未知”的不算。
 
-## 在本地运行
-
-用模拟的宿主机启动内嵌网页桌面的产品服务。`ANAS_HOSTSTATE_MODE` 没有默认值：开发时写 `fake`，NAS 上由 `anas-api.service` 设为 `agent`，不设置时服务拒绝启动。
-
-```bash
-make web-build
-ANAS_HOSTSTATE_MODE=fake go run ./cmd/anas-api
-```
-
-- 浏览器打开 `http://127.0.0.1:8080/`。服务只监听回环地址，可用 `ANAS_HTTP_ADDR` 换成其他回环地址与端口。全部变量及其校验见 [`cmd/anas-api/config.go`](cmd/anas-api/config.go)，接口契约见 [OpenAPI](api/openapi.yaml)。
-- 终端默认关闭，要测试时加 `ANAS_TERMINAL=enabled`。本地模拟模式下 Shell 以开发进程用户运行，边界见[终端规格](docs/specs/web-terminal.md)。
-- 桌面上的“Docker”应用在模拟模式下使用确定性的 Fake 容器；连接真实 Docker 需要容器代理，见 [ADR 0009](docs/adr/0009-use-docker-engine-through-a-dedicated-container-agent.md) 与[安装手册](docs/runbooks/install-container-agent.md)。
-- 只改前端时运行 `cd web && npm run dev`，Vite 把 `/api` 和 `/healthz` 代理到本地的 Go 服务。
-- 同时开几套预览栈、互不登出：Windows 上用 [fake-preview](.agents/skills/fake-preview/SKILL.md)，macOS 见 [Colima 预览](docs/development/environments/macos.md#fake-预览)。
-
-## 检查
-
-Windows 和 macOS 从上方[任务表](#按任务选运行环境)选对应的平台步骤。已配齐工具的原生 Linux 开发环境在检出根目录执行：
-
-```bash
-make check
-```
-
-`make check` 运行全部门禁：接口契约，前端的类型检查、lint、测试与生产构建，格式，文档，运维脚本与工作流，第三方收录核对，Go vet、golangci-lint 与测试，漏洞公告，Python lint 与 AI Worker 测试，最后构建四个 Linux 命令和 Debian 软件包。构建产物写入被 Git 忽略的 `build/`。
-
-改了哪类文件要跑哪些检查（纯文档、接口契约、网页代码、并发代码、服务单元与权限），以 [AGENTS.md 的“验证”](AGENTS.md#验证)为准；各项检查的细节、系统测试与 CI 见[测试与验证](docs/development/testing.md)。提交前可以运行 `make secrets-check`，用 Gitleaks 检查有没有提交密钥。
+- **不满足的不开 PR**，在这次审查的索引 issue 里记一行：现象、触发条件、代码位置。有人遇到了再修。
+- **同类问题再次出现，先改共同的原因：** 要改的代码上一次也是修复写的，或同一种问题又出现在别处，就改公用的做法，并删掉各处自写的处理。工作量大时写成 issue 交维护者定。
+- **试用、审查、“继续优化”一类任务交付清单**，由维护者挑选后再修。开始前写明范围与何时停；要求边找边修时，也只修满足条件的。
+- **测试与修复相称：** 通常一两个用例，去掉修复时会失败；同一行为不在几层各测一遍。
+- **例外：** 维护者点名的问题、检查失败（包括偶发的）、依赖的安全公告，以及没合入的 PR 改自己新写的代码。
 
 ## 提交与 PR
 
-- `main` 只能经 PR 合并，必须通过 CI 的三项检查：“Project checks”、“Go tests with the race detector”与“System test (Debian 13, systemd)”；分支要先与 `main` 同步。
-- 只能用合并提交合并，不能 squash 或 rebase，PR 里的各个提交原样进入 `main`。合并后 GitHub 自动删除 PR 的分支。
-- 一个功能或里程碑默认一个 PR。同一次评审或试用发现、适合一起评审和验证的小修放进同一个 PR，按可单独回退的改动拆提交，集中推送走同一轮 CI。不同目标的工作可从 `main` 单开 PR 并行评审，不必等前一个合入。
-- 提交信息用英文，格式为 `type(scope): summary`，常用的 type 有 `feat`、`fix`、`docs`、`test`、`build`、`refactor` 与 `ci`；正文写清为什么这样改。
-- PR 解决某个 issue 时，在描述里写 `Closes #编号`。只解决了一部分时，把剩下的写成新的 issue，PR 仍然关闭原来的 issue，不留下没关联的 PR。
-- 动手处理已有的 issue 之前，先看有没有开放的 PR 或新推送的分支在做同一件事（`gh pr list`、`git fetch`）；开 PR 之前再看一次。几个会话常常同时处理同一批 issue。
-- PR 描述列出作者自行决定、没问过维护者的默认值与取舍（上限、阈值、措辞、行为），维护者可以只改其中一条。
-- PR 与 issue 的描述先写结论和它对用户的意义，再讲机制；用词照[文档的写入规则](docs/README.md#写入规则)：工作单位叫 issue、子 issue，不叫“票”，产品概念只用[领域语言](CONTEXT.md)里的词。
-- 推送前先 `git fetch`：维护者可能已经在 GitHub 上点过“Update branch”，或已经合并了 PR。先把远端合并进来再推，不强制推送（叠放 PR 的变基除外，见下）；PR 合并后才写的提交另开 PR。
-- 新加的接口操作要有一个经检查的成功响应，响应里的状态码都要在契约里声明，否则 `make test` 失败；`internal/httpapi/testdata/` 的两份清单只减不增，不能为了通过往里加行。怎样补，见[服务端的契约测试](docs/development/api-contract.md#服务端的契约测试)。
-- 提交前对照[文档路由的“何时更新”](docs/README.md#路由)核对本次差异。行为、操作步骤、开发环境或验证范围有变化时，同一 PR 更新对应文档，在 PR 描述链接到改动处并附验证结果。只有实现细节或依赖版本变化且现有说明仍准确时，简述依据即可。评审者按链接核对下一位开发者能否复现。
+- 动手前和开 PR 前，各看一次有没有开放的 PR 或新推送的分支在做同一件事（`gh pr list`、`git fetch`）。
+- 一个功能或里程碑默认一个 PR。同一次评审或试用发现的小修放进同一个 PR，按可单独回退的改动拆提交，集中推送走同一轮 CI。目标不同的工作从 `main` 另开 PR。
+- 提交信息用英文，格式为 `type(scope): summary`，type 常用 `feat`、`fix`、`docs`、`test`、`build`、`refactor`、`ci`；正文写清为什么这样改。分支名没有规定，常用 `<type>/<简短说明>`。
+- PR 与 issue 的描述先写结论和它对用户的意义，再讲机制，用词照[文档的写入规则](docs/README.md#写入规则)。PR 另外写明验证结果，以及自己决定、没问过维护者的默认值与取舍。
+- 解决 issue 的 PR 写 `Closes #编号`；只解决一部分时，剩下的写成新 issue，仍关闭原来的。
+- 行为、操作步骤、开发环境或验证范围变了，同一个 PR 更新[对应的文档](docs/README.md#路由)，并在描述里链接到改动处。顺手发现的文档错误用单独的提交放进同一个 PR；手上没有 PR 时另开一个。
+- `main` 只能经 PR、用合并提交合入，不能 squash 或 rebase。合入前与 `main` 同步，并通过“Project checks”、“Go tests with the race detector”与“System test (Debian 13, systemd)”。
+- 推送前先 `git fetch` 并合并远端的改动，不强制推送（[叠放 PR](docs/development/large-changes.md#叠放-pr)的变基除外）。PR 合并后才写的提交另开 PR。
+- 最后一次合入 `main` 时才改 `docs/status/CURRENT.md`，同一条以 `main` 为准，只补自己新增的事实。自己新加的数据库迁移排到已有步骤之后：数据库只记跑过几步，插在中间的不会在已升级的设备上运行。
+- 编译产物、模型与测试素材不进仓库。装到设备上的放本仓库的 Release，标签写成 `<组件>-<版本>` 并标为预发布；其余放 [A-NAS-assets](docs/development/testing.md#测试素材)。
 
-### 评审
+## 评审
 
-- 处理完意见后在原讨论串写明改了什么、对应提交和验证；不改或暂缓则说明理由和去向。讨论标为解决不替代这条回复。
-- 交付前核对远端 `main` 和 PR 当前的头提交，记录该提交的必需检查结果。更新分支或推送后重新核对，不沿用旧提交的绿色结果。检查未结束可以请人评审，但应注明仍在验证，并跟进到结果出来。
-- 按字节数与近期修改次数（`git log --since`）衡量文件，不只看行数：超长的行让行数失真，改得最频繁的文件也是并行分支最常冲突的地方。
-- 提新 issue 前先查开放的评审索引 issue（[#159](https://github.com/zhongwater123/A-NAS/issues/159)、[#267](https://github.com/zhongwater123/A-NAS/issues/267)、[#319](https://github.com/zhongwater123/A-NAS/issues/319)、[#357](https://github.com/zhongwater123/A-NAS/issues/357)）及其子 issue。范围内已有的 issue 用新证据重新定级，不因为已有 issue 就略过；结构上的热点即使已有 issue，也在评审总结里点出。
-- 子代理或工具报出的高严重度问题，先自己复现核实再行动。CI 的“偶发失败”可能是两个 PR 合在一起的真冲突，先看随后的提交。
-- 安全问题不写成公开 issue：交给维护者以私有的安全公告草稿记录，写缺陷与修复方向，不写利用步骤。
+做法与要回答的问题见[评审](docs/development/review.md)，每个 PR 都要做到：
 
-### 叠放 PR
-
-改动大到一个 PR 评审不了时，可以拆成几个相互依赖的 PR，后一个以前一个的分支为基：
-
-- 下面一层的三项 CI 检查都通过后，才能开上面一层。本地跑不了系统测试时，等 CI 的结果。
-- 最多两层：下面一层在评审，上面一层是草稿。下面一层合并后，上面一层才转为正式 PR，这时才能开再上面一层。
-- 依赖别的 PR 时，以它的分支为基，不把它的提交复制到自己的分支。
-- 下面一层合并后，GitHub 删除它的分支，把上面一层改基到 `main`；作者把上面一层与 `main` 同步，CI 重跑。
-- 下面一层改动后，由作者给上面各层变基、重跑 CI，并更新 PR 描述里的依赖与提交。本地叠了更多分支时，在最上面的分支运行 `git rebase --update-refs <新的基>`，中间各层的分支一起移动，再用 `git push --force-with-lease` 推送。
-
-### 跨组件的功能
-
-几个进程或服务接力完成的功能（例如剪辑中心：网页、剪辑服务、相册、Worker、Hermes），按下面做。2026-11-19 剪辑中心第一次实机验收时，8 个 PR 各自测过、各自评审过，接起来却在实验 NAS 上停了两处，每处都要用户跑 root 脚本才查清（[调查](docs/investigations/2026-11-19-montage-job-stalls-on-the-experimental-nas.md)）。
-
-- **先通一条最简的链路**：第一个合入 `main` 的里程碑就从入口走到结果，中间各段可以是最简实现或替身；之后的 PR 往上加，每个合入后整条链路仍能走通，并有一个自动测试走它。
-- **接缝有负责人**：规格或技术设计为每条跨进程接缝写明哪个 PR 或谁负责、两边的格式在哪里定义；两边的测试读同一份样例（[跨进程契约](docs/development/testing.md#跨进程契约)）。评审改了接缝一侧的 PR，要核对另一侧。
-- **先实测再设计**：设计依赖第三方运行环境的行为（进程怎样起停、调度、超时、重试，例如 Hermes 的定时任务与会话），动工前在真实运行环境里实测；结果与几种做法的取舍写进决定记录或研究文档，交用户定。
-- **合完再整体跑一次**：一组 PR 全部合入、交给部署之前，在合并后的 `main` 上跑一次带真实运行环境的系统测试（例如 AI 助手与剪辑规划要设 `ANAS_SYSTEM_TEST_ASSISTANT_RUNTIME`），再在实验 NAS 上先用最小样本走一遍（[验收手册](docs/runbooks/accept-features-on-experimental-nas.md#前提与风险)）。
-- **卡在哪要看得见**：规格写明每一步在等什么、页面怎样说；管理员不用 root 就能看到任务停在哪一步、为什么、等了多久（[规格模板](docs/specs/_TEMPLATE.md)的“边界与失败”）。
-- **合并列车期间冻结**：一组相互依赖的 PR 依次合入期间，只有负责合并的人改这些分支；别的改动等列车合完，或先和负责人商量。
+- 没有意见、检查全绿，还不等于可以合并：评审结论写明读了什么、跑了什么、没查什么。改存储、更新、权限或写文件的做法时，由没参与编写的人或新开的 AI 会话再评一次。
+- 每次推送后留言 `@codex review`，等它评完头提交。每条意见都在原讨论串里回复：改了什么，或为什么不改。
+- 交付前核对 PR 的头提交，记录这个提交的检查结果，不沿用旧提交的。
+- 偶发失败当天登记，再重跑。
+- **安全问题不写成公开 issue：** 交给维护者以私有的安全公告草稿记录，写缺陷与修复方向，不写利用步骤；修复从哪里提交也由维护者定。
 
 ## 版权
 

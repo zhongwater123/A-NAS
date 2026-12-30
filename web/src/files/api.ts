@@ -17,11 +17,6 @@ export const createDirectory = (spaceId: string, parentId: string, name: string)
   call(
     client.POST("/api/v1/spaces/{spaceId}/directories", { params: { path: { spaceId } }, body: { parentId, name } }),
   );
-export const unconfirmedFileReceipt = (caught: unknown) =>
-  caught instanceof APIError &&
-  caught.status >= 200 &&
-  caught.status < 300 &&
-  caught.code === "file_receipt_unconfirmed";
 
 export const fileDownloadURL = (fileId: string) => `/api/v1/files/${encodeURIComponent(fileId)}/content`;
 export const fileRenderedPreviewURL = (fileId: string, size: "thumbnail" | "preview") =>

@@ -102,7 +102,6 @@ export interface Music {
   index: LibraryIndex;
   player: Player;
   favorites: ReadonlySet<string>;
-  favoriteLocked?: ReadonlySet<string>;
   favoritesReady: boolean;
   playlists: Playlist[];
   playlistsPending?: PendingMusicRead;

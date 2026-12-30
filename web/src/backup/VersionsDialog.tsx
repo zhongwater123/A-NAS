@@ -1,6 +1,7 @@
 import { CopyPlus, Download, History, RotateCcw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
+import { refusalReason } from "../api/unanswered";
 import type { FileEntry, Space } from "../api.generated";
 import { listEntries } from "../files/api";
 import { formatBytes } from "../lib/bytes";
@@ -16,7 +17,6 @@ import {
   type SnapshotMatch,
   type SnapshotVersion,
   snapshotDownloadURL,
-  statedReason,
 } from "./api";
 import styles from "./backup.module.css";
 import { formatDateTime, formatDay, restoredName, snapshotTitle } from "./format";
@@ -66,7 +66,7 @@ function FileVersions({ file, space, folders, onClose }: VersionsDialogProps) {
   const [replaceError, setReplaceError] = useState("");
   const [copying, setCopying] = useState<RestoreRequest>();
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<{ tone: "success" | "danger"; text: string }>();
+  const [notice, setNotice] = useState<string>();
   const [unconfirmed, setUnconfirmed] = useState<{ entry: FileEntry; path: string; hint: string }>();
   const [checking, setChecking] = useState(false);
   // Either sheet can receive keyboard events. Claim the interaction before
@@ -182,12 +182,9 @@ function FileVersions({ file, space, folders, onClose }: VersionsDialogProps) {
       // A parent keeps its ID through a rename. Read the saved file's own
       // path; if it is gone already, the receipt still confirms its name.
       const report = (path: string) =>
-        setNotice({
-          tone: "success",
-          text: inPlace
-            ? `已还原到 ${versionTime(version)} 的版本：“${path}”。`
-            : `未在原位置还原，已另存为“${path}”。`,
-        });
+        setNotice(
+          inPlace ? `已还原到 ${versionTime(version)} 的版本：“${path}”。` : `未在原位置还原，已另存为“${path}”。`,
+        );
       report(restored.name);
       const savedHistory = await listVersions(restored.id).catch(() => undefined);
       if (savedHistory && restored.spaceId === space.id) {
@@ -225,7 +222,7 @@ function FileVersions({ file, space, folders, onClose }: VersionsDialogProps) {
         // Discard the old confirmation before offering only a read.
         setReplacing(undefined);
         setNotice(undefined);
-        setUnconfirmed({ entry: target, path, hint: statedReason(caught) });
+        setUnconfirmed({ entry: target, path, hint: refusalReason(caught, "backup") });
         clearHistory();
       }
     } finally {
@@ -271,14 +268,11 @@ function FileVersions({ file, space, folders, onClose }: VersionsDialogProps) {
             )}
           </div>
         </div>
-        {notice &&
-          (notice.tone === "success" ? (
-            <div className={`${workspaceStyles.bkNotice} ${workspaceStyles.success}`} role="status">
-              {notice.text}
-            </div>
-          ) : (
-            <Notice tone="danger">{notice.text}</Notice>
-          ))}
+        {notice && (
+          <div className={`${workspaceStyles.bkNotice} ${workspaceStyles.success}`} role="status">
+            {notice}
+          </div>
+        )}
         {unconfirmed && (
           <Notice tone="danger">
             <span>
@@ -423,14 +417,9 @@ function FileVersions({ file, space, folders, onClose }: VersionsDialogProps) {
         <RestoreDialog
           request={copying}
           onClose={() => setCopying(undefined)}
-          onBackground={() => undefined}
           onRestored={(restored) => {
             setCopying(undefined);
-            setNotice({ tone: "success", text: `已另存为“${restored.name}”。` });
-          }}
-          onFailed={(message) => {
-            setCopying(undefined);
-            setNotice({ tone: "danger", text: message });
+            setNotice(`已另存为“${restored.name}”。`);
           }}
         />
       )}
