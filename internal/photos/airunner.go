@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -26,6 +27,9 @@ type aiRunner struct {
 	// ahead is the detection rendered while the Worker detected the one
 	// before.
 	ahead detectionAhead
+	// searching counts the searches of windows waiting for the Worker's text
+	// encoder; a description makes way for them.
+	searching atomic.Int64
 
 	mu sync.Mutex
 	// model, detector, faces, animals and reader are the Worker's models
@@ -579,6 +583,34 @@ func (r *aiRunner) detect(ctx context.Context, m models, gate Gate, info Embedde
 	return carryOn(err)
 }
 
+// search records that a search of windows waits for the Worker until done is
+// called: a card's description then makes way (descriptionGate).
+func (r *aiRunner) search() (done func()) {
+	r.searching.Add(1)
+	return func() { r.searching.Add(-1) }
+}
+
+// descriptionGate is the gate of a card's description, which also closes for
+// a member's search of windows. The Worker answers one request at a time, and
+// a description takes over a minute, longer than a search is waited for. A
+// film that waits for its descriptions waits a little longer for them; its
+// windows, cards and quality do not make way.
+type descriptionGate struct {
+	Gate
+	runner *aiRunner
+}
+
+// searchReason is why a description made way for a search. Unlike the gate's
+// own reasons it unloads nothing: the description goes on soon after.
+const searchReason = "search"
+
+func (g descriptionGate) Continue(ctx context.Context, need uint64) (bool, string) {
+	if g.runner.searching.Load() > 0 {
+		return false, searchReason
+	}
+	return continuing(g.Gate)(ctx, need)
+}
+
 // watchGate cancels running work when check, a Gate's Open or a
 // RunningGate's Continue, says no for work whose models take need. stop
 // ends the watch and returns why it said no, or "" when it never did.
@@ -635,6 +667,29 @@ func (r *aiRunner) releaseModels(ctx context.Context, detector Detector, reason 
 		// A Worker that has gone has released everything already.
 		_ = detector.Release(ctx, all)
 	}
+}
+
+// yieldModels releases the models background work loaded and keeps the text
+// encoder, to make room for a search; released is whether there were any. A
+// Worker that did not get to it in time may still hold them, so they stay
+// recorded.
+func (r *aiRunner) yieldModels(ctx context.Context, detector Detector) (released bool, err error) {
+	r.mu.Lock()
+	detecting, reading := r.detectorLoaded, r.readerLoaded
+	r.detectorLoaded, r.readerLoaded = false, false
+	r.mu.Unlock()
+	if !detecting && !reading {
+		return false, nil
+	}
+	err = detector.Release(ctx, false)
+	if err != nil && ctx.Err() != nil {
+		r.mu.Lock()
+		r.detectorLoaded, r.readerLoaded = r.detectorLoaded || detecting, r.readerLoaded || reading
+		r.mu.Unlock()
+		return false, err
+	}
+	// A Worker that has gone has released everything already.
+	return true, nil
 }
 
 // switchPhase releases the Worker's background models of the other phase

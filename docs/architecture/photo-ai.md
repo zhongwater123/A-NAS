@@ -98,14 +98,15 @@ AI 输入使用已有的缩略图派生 `thumbnail/v1`：长边 512 px、已按 
   - 现在包括：
     - 相册 API 上登录成员的请求，如浏览、搜索、以图搜图、上传、下载与播放视频，从开始到结束都算（`Gate.Use`，[`photoservice.Authenticate`](../../internal/photoservice/photoservice.go)）；读取 AI 状态（`GET /api/v1/photos/ai`）不算，窗口可以一直轮询。
     - 助手套接字上的请求，收到时算一次（`Gate.Touch`，[`assistant.go`](../../internal/photoservice/assistant.go)）。
-    - 剪辑中心二次编辑的文字搜镜头 `searchWindows`：经授权套接字，从开始到结束都算（[ADR 0039](../adr/0039-edit-montage-films-as-server-side-drafts-saved-as-new-versions.md) 第 8 项，由 [PR #631](https://github.com/zhongwater123/A-NAS/pull/631) 加入）。授权套接字上的其他请求不算。
+    - 剪辑中心二次编辑的文字搜镜头 `searchWindows`：经授权套接字，从开始到结束都算（[ADR 0039](../adr/0039-edit-montage-films-as-server-side-drafts-saved-as-new-versions.md) 第 8 项，由 [PR #631](https://github.com/zhongwater123/A-NAS/pull/631) 加入）。授权套接字上的其他请求不算；其中 `prepareSearch`（剪辑中心的成片页用，它还在 `videocut-center` 分支上，合回前 `main` 上没有人调用）替还没发生的搜索提前启动 Worker，只看内存（`Gate.HasRoom`）：加载后留不出 1 GiB 时，先卸载后台工作的模型、保留文字编码，仍留不出 512 MiB（`photosapi.SearchMemoryFloor`）才不启动；Worker 已在运行时文字编码已经加载，只看余量，不再算加载要用的内存（[决定](https://github.com/zhongwater123/A-NAS/blob/videocut-center/docs/decisions/2026-12-29-videocut-search-kept-warm.md)）。
   - 不经过门控，照常加载所需的模型，不做加载前判断。
   - 前台请求进行中，以及最后一个结束后的 5 分钟（`QuietPeriod`）里，算“有人在用相册”。门控按全机计，不分是谁在用。
 - **成员在等的后台工作**：成员的某个任务在等它做完，成员不必开着页面。
   - 现在只有剪辑中心的分析：窗口（`montage-windows/v1`）、卡片（`montage-cards/v1`）、画质（`montage-quality/v1`）与卡片描述（`montage-describe/v1`）。
   - 门控回答它时不看有没有人在用相册（`Gate.OpenForMember`、`ContinueForMember`，[`photos.MemberGate`](../../internal/photos/montagewindows.go)）。开始下一块前，CPU、I/O、内存的压力与内存余量都要允许；正在做的一块每 200 毫秒问一次门控，只在内存不足（低于余量、装不下要加载的模型或内存压力超限）时挂断，CPU、I/O 压力只挡下一块。
   - 每轮先做它（[`aiRunner.round`](../../internal/photos/airunner.go)）。有人在用相册时，一轮只做这一类，相册自己的后台工作照旧等。
-  - 前台请求不挂断它。AI Worker 一次只服务一个连接（[`worker.py`](../../ai/anas_ai/worker.py)），所以成员这时搜索照片，查询的编码要排在 Worker 手上的这次调用之后：窗口每帧调用一次，和一张照片的向量相当；一张卡片的描述在实验 NAS 上平均 74 秒（[调查](../investigations/2026-11-19-montage-job-stalls-on-the-experimental-nas.md)）。
+  - 前台请求不挂断它，只有一个例外：剪辑中心按文字搜镜头（`SearchWindows`）等 Worker 编码时，挂断正在写的卡片描述（200 毫秒内），也不开始新的一张；任务退回原位、不耗尝试次数、不卸载模型，搜完后至多一分钟再从头写这一张（`descriptionGate`，[`airunner.go`](../../internal/photos/airunner.go)）。用户 2026-12-29 定搜索优先：搜索等不了一张描述。代价是这一张白写一段，等描述写完才规划的剪辑任务也晚一些；窗口、卡片与画质不让路。
+  - 其他前台请求照旧排队：AI Worker 一次只服务一个连接（[`worker.py`](../../ai/anas_ai/worker.py)），成员这时搜索照片，查询的编码要排在 Worker 手上的这次调用之后：窗口每帧调用一次，和一张照片的向量相当；一张卡片的描述在实验 NAS 上平均 74 秒（[调查](../investigations/2026-11-19-montage-job-stalls-on-the-experimental-nas.md)）。
   - 这一类是 2026-11-19 修复[剪辑任务停在“等待分析”](../investigations/2026-11-19-montage-job-stalls-on-the-experimental-nas.md)时加的，此前剪辑中心的分析和相册自己的后台工作一样等相册空闲。2026-11-25 用户[决定](../decisions/2026-11-25-photo-ai-gate-member-work.md)保留这种做法。
 - **相册自己的后台工作**：整理照片，没有人在等其中某一项。
   - 现在包括：照片的向量、物体、人脸、宠物与文字识别，标签与查询文字的编码，人物聚类，以及向量索引的同步，其中也有剪辑中心窗口向量的同步（[向量索引](vector-index.md)）。

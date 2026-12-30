@@ -122,7 +122,7 @@
 
 ## 验收证据
 
-- React 行为测试：[设置测试](../../web/src/settings/SettingsPanel.test.tsx) 与[桌面测试](../../web/src/App.test.tsx) 覆盖单一入口、头像跳转、成员自助改密、从“我的账号”打开登录记录、角色可见分区、终端分区跨分区与最小化保留 Shell、概览加载/失联/重试、概览与侧栏的新版本提示、存储状态与“已用空间未知”、初始化向导与计划跨分区和关窗保留、菜单与对话框中的重置密码、只读查看和禁用确认，以及添加成员时的账号名与密码规则检查；规则本身见 [`accountRules.test.ts`](../../web/src/auth/accountRules.test.ts)。
+- React 行为测试：[设置测试](../../web/src/settings/SettingsPanel.test.tsx)、[账号](../../web/src/settings/AccountSection.test.tsx)、[用户管理](../../web/src/settings/UsersSection.test.tsx)、[存储](../../web/src/settings/StorageSection.test.tsx) 与[桌面测试](../../web/src/App.test.tsx) 覆盖单一入口、头像跳转、成员自助改密、从“我的账号”打开登录记录、角色可见分区、终端分区跨分区与最小化保留 Shell、概览加载/失联/重试、概览与侧栏的新版本提示、存储状态与“已用空间未知”、初始化向导与计划跨分区和关窗保留、菜单与对话框中的重置密码、只读查看和禁用确认，以及添加成员时的账号名与密码规则检查；规则本身见 [`accountRules.test.ts`](../../web/src/auth/accountRules.test.ts)。
 - 本地门禁：`make check`。
 
 ## 关联

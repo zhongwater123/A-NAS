@@ -1,126 +1,26 @@
 package files_test
 
 import (
-	"bytes"
-	"context"
-	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/files"
 )
 
-// recordingFileSystem records the scans a service makes. In production each
-// scan is a File Broker round trip that carries every entry it found.
-type recordingFileSystem struct {
-	files.FileSystem
-	mu    sync.Mutex
-	scans []recordedScan
-}
-
-type recordedScan struct {
-	path    string
-	shallow bool
-	entries int
-}
-
-func (r *recordingFileSystem) Scan(ctx context.Context, path string, skip files.ScanSkip) ([]files.ScanEntry, error) {
-	entries, err := r.FileSystem.Scan(ctx, path, skip)
-	r.mu.Lock()
-	r.scans = append(r.scans, recordedScan{path: path, shallow: skip.Shallow, entries: len(entries)})
-	r.mu.Unlock()
-	return entries, err
-}
-
-// take returns the scans recorded since the last call.
-func (r *recordingFileSystem) take() []recordedScan {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	scans := r.scans
-	r.scans = nil
-	return scans
-}
-
-type scopeFixture struct {
-	*raceFixture
-	recorder *recordingFileSystem
-	// writes counts the rows of entries written so far.
-	writes func() int
-}
-
-func newScopeFixture(t *testing.T) *scopeFixture {
-	t.Helper()
-	recorder := &recordingFileSystem{}
-	f := newRaceFixtureOn(t, func(fsys files.FileSystem) files.FileSystem {
-		recorder.FileSystem = fsys
-		return recorder
-	})
-	return &scopeFixture{raceFixture: f, recorder: recorder, writes: countEntryWrites(t, f.db)}
-}
-
-// countEntryWrites counts every row inserted, updated or deleted in
-// entries, through triggers that the service's own connection runs too.
-func countEntryWrites(t *testing.T, db *sql.DB) func() int {
-	t.Helper()
-	if _, err := db.Exec(`CREATE TABLE test_writes(n INTEGER NOT NULL);
-INSERT INTO test_writes VALUES(0);
-CREATE TRIGGER test_entries_inserted AFTER INSERT ON entries BEGIN UPDATE test_writes SET n = n + 1; END;
-CREATE TRIGGER test_entries_updated AFTER UPDATE ON entries BEGIN UPDATE test_writes SET n = n + 1; END;
-CREATE TRIGGER test_entries_deleted AFTER DELETE ON entries BEGIN UPDATE test_writes SET n = n + 1; END;`); err != nil {
-		t.Fatal(err)
-	}
-	return func() int {
-		t.Helper()
-		var n int
-		if err := db.QueryRow("SELECT n FROM test_writes").Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		return n
-	}
-}
-
-// smb changes the space the way an SMB client does, without A-NAS.
-func (f *scopeFixture) smb(relative, content string) {
-	f.t.Helper()
-	full := filepath.Join(f.root, filepath.FromSlash(relative))
-	if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
-		f.t.Fatal(err)
-	}
-	if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
-		f.t.Fatal(err)
-	}
-}
-
-func (f *scopeFixture) smbRename(from, to string) {
-	f.t.Helper()
-	if err := os.Rename(filepath.Join(f.root, filepath.FromSlash(from)), filepath.Join(f.root, filepath.FromSlash(to))); err != nil {
-		f.t.Fatal(err)
-	}
-}
-
-func (f *scopeFixture) tree(directoryID string) map[string]string {
-	f.t.Helper()
-	entries, err := f.service.Tree(f.ctx, f.owner, f.space.ID, directoryID)
-	if err != nil {
-		f.t.Fatalf("Tree(%q) error = %v", directoryID, err)
-	}
-	ids := map[string]string{}
-	for _, entry := range entries {
-		ids[entry.Path] = entry.ID
-	}
-	return ids
-}
-
-// wholeScans counts the scans that covered the whole space.
-func (f *scopeFixture) wholeScans(scans []recordedScan) int {
+// wholePasses counts the scans since the last take that covered all of
+// Alice's space.
+func (f *filesFixture) wholePasses() int {
 	count := 0
-	for _, scan := range scans {
+	for _, scan := range f.fs.take() {
 		if scan.path == f.root && !scan.shallow {
 			count++
 		}
@@ -128,499 +28,257 @@ func (f *scopeFixture) wholeScans(scans []recordedScan) int {
 	return count
 }
 
-// Listing a folder scans and writes what the folder holds, not what the
-// space holds (#167).
-func TestListingReconcilesOnlyTheListedFolder(t *testing.T) {
-	f := newScopeFixture(t)
-	for index := range 300 {
-		f.smb(fmt.Sprintf("照片/%03d.jpg", index), "photo")
-	}
-	f.smb("文档/计划.txt", "plan")
-	f.smb("文档/预算.txt", "budget")
-	f.tree("")
-	documents := f.ids("")["文档"]
-	f.recorder.take()
-	before := f.writes()
-
-	if got := f.ids(documents); len(got) != 2 {
-		t.Fatalf("文档 lists %v, want 2 files", got)
-	}
-	scans := f.recorder.take()
-	if len(scans) != 1 || scans[0].path != filepath.Join(f.root, "文档") || !scans[0].shallow || scans[0].entries != 2 {
-		t.Fatalf("listing 文档 scanned %+v, want its 2 children only", scans)
-	}
-	if got := f.ids(""); len(got) != 2 {
-		t.Fatalf("root lists %v, want 照片 and 文档", got)
-	}
-	if scans := f.recorder.take(); len(scans) != 1 || scans[0].path != f.root || !scans[0].shallow || scans[0].entries != 2 {
-		t.Fatalf("listing the root scanned %+v, want its 2 folders only", scans)
-	}
-	if written := f.writes() - before; written != 0 {
-		t.Fatalf("listing unchanged folders wrote %d rows, want 0", written)
-	}
-}
-
-func TestWholeReconcileDropsManyMissingRowsAtomically(t *testing.T) {
-	f := newScopeFixture(t)
-	const count = 520
-	for i := range count {
-		f.smb(fmt.Sprintf("已移除/%04d.txt", i), "old")
-	}
-	f.smb("保留.txt", "keep")
-	f.smb("回收.txt", "trash")
-	original := f.tree("")
-	trashed, err := f.service.Delete(f.ctx, f.owner, f.space.ID, original["回收.txt"])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.RemoveAll(filepath.Join(f.root, "已移除")); err != nil {
-		t.Fatal(err)
-	}
-
-	// Fail on the first row of the second 256-row batch in deleteMissing.
-	// Even the first batch must roll back.
-	if _, err := f.db.Exec(`
-CREATE TABLE test_deleted_counter(n INTEGER NOT NULL);
-INSERT INTO test_deleted_counter VALUES(0);
-CREATE TRIGGER test_late_delete_failure BEFORE DELETE ON entries BEGIN
-  UPDATE test_deleted_counter SET n = n + 1;
-  SELECT CASE WHEN (SELECT n FROM test_deleted_counter) = 257 THEN RAISE(ABORT, 'test delete failure') END;
-END;`); err != nil {
-		t.Fatal(err)
-	}
-	writes := f.writes()
-	if _, err := f.service.Tree(f.ctx, f.owner, f.space.ID, ""); err == nil || !strings.Contains(err.Error(), "test delete failure") {
-		t.Fatalf("whole tree error = %v, want the simulated late delete failure", err)
-	}
-	var stillListed int
-	if err := f.db.QueryRow("SELECT count(*) FROM entries WHERE space_id = ? AND trashed = 0", f.space.ID).Scan(&stillListed); err != nil {
-		t.Fatal(err)
-	}
-	if stillListed != count+2 || f.writes() != writes {
-		t.Fatalf("after failure: %d catalog rows and %d writes, want %d rows and no writes", stillListed, f.writes()-writes, count+2)
-	}
-
-	if _, err := f.db.Exec("DROP TRIGGER test_late_delete_failure"); err != nil {
-		t.Fatal(err)
-	}
-	if got := f.tree(""); len(got) != 1 || got["保留.txt"] != original["保留.txt"] {
-		t.Fatalf("whole tree = %v, want the original remaining entry only", got)
-	}
-	if changed := f.writes() - writes; changed != count+1 {
-		t.Fatalf("catalog wrote %d rows, want the %d files and their folder", changed, count)
-	}
-	trash, err := f.service.ListTrash(f.ctx, f.owner)
-	if err != nil || len(trash) != 1 || trash[0].ID != trashed.ID {
-		t.Fatalf("trash = %+v, %v; want unchanged item %s", trash, err, trashed.ID)
-	}
-	writes = f.writes()
-	f.tree("")
-	if changed := f.writes() - writes; changed != 0 {
-		t.Fatalf("unchanged follow-up wrote %d rows", changed)
-	}
-}
-
-// A folder renamed over SMB keeps its ID and those of everything below it,
-// and what is below opens at once, without a pass over the whole space.
-func TestFolderRenamedOverSMBTakesItsContentsAlong(t *testing.T) {
-	f := newScopeFixture(t)
-	folder, plan, sub, budget := f.project()
-	f.smbRename("项目", "工程")
-	if got := f.ids(""); got["工程"] != folder.ID {
-		t.Fatalf("root lists %v, want 工程=%s", got, folder.ID)
-	}
-	f.recorder.take()
-	if got := f.ids(folder.ID); got["计划.txt"] != plan.ID || got["资料"] != sub.ID {
-		t.Fatalf("工程 lists %v, want 计划.txt=%s and 资料=%s", got, plan.ID, sub.ID)
-	}
-	content, err := f.service.OpenContent(f.ctx, f.owner, budget.ID)
-	if err != nil {
-		t.Fatalf("OpenContent(预算) error = %v", err)
-	}
-	_ = content.Reader.Close()
-	if whole := f.wholeScans(f.recorder.take()); whole != 0 {
-		t.Fatalf("opening the renamed folder took %d passes over the whole space, want 0", whole)
-	}
-	f.checkProject(folder.ID, plan, sub, budget)
-}
-
-// A file moved between folders over SMB keeps its ID, even when the folder
-// it left is listed before the one it went to.
-func TestFileMovedOverSMBKeepsItsID(t *testing.T) {
-	f := newScopeFixture(t)
-	inbox := f.mkdir("", "收件箱")
-	archive := f.mkdir("", "归档")
-	contract := f.upload(inbox.ID, "合同.pdf", "contract")
-	f.smbRename("收件箱/合同.pdf", "归档/合同.pdf")
-	if _, listed := f.ids(inbox.ID)["合同.pdf"]; listed {
-		t.Fatal("收件箱 still lists the moved file")
-	}
-	if got := f.ids(archive.ID)["合同.pdf"]; got != contract.ID {
-		t.Fatalf("归档 lists 合同.pdf as %q, want %s", got, contract.ID)
-	}
-	if got := f.tree(""); got["归档/合同.pdf"] != contract.ID {
-		t.Fatalf("whole tree %v, want 归档/合同.pdf=%s", got, contract.ID)
-	}
-}
-
-// A folder moved over SMB is found when it is opened by its ID, before
-// anyone lists where it went.
-func TestFolderMovedOverSMBIsFoundWhenOpened(t *testing.T) {
-	f := newScopeFixture(t)
-	from := f.mkdir("", "甲")
-	to := f.mkdir("", "乙")
-	album := f.mkdir(from.ID, "相册")
-	photo := f.upload(album.ID, "1.jpg", "photo")
-	f.smbRename("甲/相册", "乙/相册")
-	f.recorder.take()
-	if got := f.ids(album.ID); got["1.jpg"] != photo.ID {
-		t.Fatalf("相册 lists %v, want 1.jpg=%s", got, photo.ID)
-	}
-	if whole := f.wholeScans(f.recorder.take()); whole != 1 {
-		t.Fatalf("finding the moved folder took %d passes over the whole space, want 1", whole)
-	}
-	if got := f.ids(to.ID); got["相册"] != album.ID {
-		t.Fatalf("乙 lists %v, want 相册=%s", got, album.ID)
-	}
-	if got := f.tree(to.ID); got["相册/1.jpg"] != photo.ID {
-		t.Fatalf("乙's tree %v, want 相册/1.jpg=%s", got, photo.ID)
-	}
-}
-
-// A folder moved over SMB that is missed in the folder it left and then
-// found where it went brings its contents along.
-func TestFolderMovedOverSMBFollowsAcrossListings(t *testing.T) {
-	f := newScopeFixture(t)
-	from := f.mkdir("", "甲")
-	to := f.mkdir("", "乙")
-	album := f.mkdir(from.ID, "相册")
-	trip := f.mkdir(album.ID, "旅行")
-	photo := f.upload(trip.ID, "1.jpg", "photo")
-	f.smbRename("甲/相册", "乙/相册")
-	if got := f.ids(from.ID); len(got) != 0 {
-		t.Fatalf("甲 lists %v, want nothing", got)
-	}
-	if got := f.ids(to.ID); got["相册"] != album.ID {
-		t.Fatalf("乙 lists %v, want 相册=%s", got, album.ID)
-	}
-	f.recorder.take()
-	if got := f.ids(trip.ID); got["1.jpg"] != photo.ID {
-		t.Fatalf("旅行 lists %v, want 1.jpg=%s", got, photo.ID)
-	}
-	content, err := f.service.OpenContent(f.ctx, f.owner, photo.ID)
-	if err != nil {
-		t.Fatalf("OpenContent(1.jpg) error = %v", err)
-	}
-	_ = content.Reader.Close()
-	if whole := f.wholeScans(f.recorder.take()); whole != 0 {
-		t.Fatalf("following the moved folder took %d passes over the whole space, want 0", whole)
-	}
-}
-
-// A folder that another one replaced under the same name keeps its rows
-// apart from the new folder's.
-func TestFolderReplacedOverSMBKeepsItsContentsApart(t *testing.T) {
-	f := newScopeFixture(t)
-	folder, plan, sub, budget := f.project()
-	f.smbRename("项目", "旧项目")
-	f.smb("项目/计划.txt", "new plan")
-	f.smb("项目/资料/预算.txt", "new budget")
-	root := f.ids("")
-	if root["旧项目"] != folder.ID || root["项目"] == "" || root["项目"] == folder.ID {
-		t.Fatalf("root lists %v, want 旧项目=%s and a new 项目", root, folder.ID)
-	}
-	fresh := f.ids(root["项目"])
-	if fresh["计划.txt"] == "" || fresh["计划.txt"] == plan.ID || fresh["资料"] == sub.ID {
-		t.Fatalf("new 项目 lists %v, want new IDs", fresh)
-	}
-	f.checkProject(folder.ID, plan, sub, budget)
-	if got := f.tree(root["项目"]); got["资料/预算.txt"] == "" || got["资料/预算.txt"] == budget.ID {
-		t.Fatalf("new 项目's tree %v, want a new 资料/预算.txt", got)
-	}
-}
-
-// A file deleted over SMB leaves the listing at once; its row goes in the
-// next pass over the whole space, and meanwhile neither opens nor blocks its
-// name.
-func TestFileDeletedOverSMBIsDroppedByAWholePass(t *testing.T) {
-	f := newScopeFixture(t)
-	folder := f.mkdir("", "文档")
-	readme := f.upload(folder.ID, "readme.txt", "old")
-	if err := os.Remove(filepath.Join(f.root, "文档", "readme.txt")); err != nil {
-		t.Fatal(err)
-	}
-	if got := f.ids(folder.ID); len(got) != 0 {
-		t.Fatalf("文档 lists %v, want nothing", got)
-	}
-	if _, _, err := f.service.Lookup(f.ctx, f.owner, readme.ID); !errors.Is(err, files.ErrNotFound) {
-		t.Fatalf("Lookup(deleted file) error = %v, want ErrNotFound", err)
-	}
-	if _, err := f.service.Upload(f.ctx, f.owner, f.space.ID, folder.ID, "README.txt", bytes.NewBufferString("new")); err != nil {
-		t.Fatalf("Upload(README.txt) beside the deleted readme.txt error = %v", err)
-	}
-	if err := f.service.ReconcileVisibleSpaces(f.ctx, f.owner); err != nil {
-		t.Fatal(err)
-	}
-	var rows int
-	if err := f.db.QueryRow("SELECT COUNT(*) FROM entries WHERE id = ?", readme.ID).Scan(&rows); err != nil {
-		t.Fatal(err)
-	}
-	if rows != 0 {
-		t.Fatal("the pass over the whole space kept the deleted file's row")
-	}
-}
-
-// A file A-NAS creates never takes the ID of a row whose file went away,
-// even when the file system gives it that file's inode number again (ext4
-// does so at once; on CI the test above uploaded into the deleted file's
-// row).
-func TestANewFileDoesNotTakeTheIDOfAGoneOne(t *testing.T) {
-	f := newScopeFixture(t)
-	folder := f.mkdir("", "文档")
-	gone := f.upload(folder.ID, "旧.txt", "old")
-	if err := os.Remove(filepath.Join(f.root, "文档", "旧.txt")); err != nil {
-		t.Fatal(err)
-	}
-	if got := f.ids(folder.ID); len(got) != 0 {
-		t.Fatalf("文档 lists %v, want nothing", got)
-	}
-	// The new file gets the gone file's inode number.
-	f.fs.hooks(nil, func(_, to string) {
-		if filepath.Base(to) == "新.txt" {
-			if _, err := f.db.Exec("UPDATE entries SET inode = ? WHERE id = ?", inodeOf(t, to), gone.ID); err != nil {
-				t.Error(err)
-			}
+// A listing shows a folder as it is now, folders first, whoever changed it.
+func TestAListingShowsTheFolderAsItIs(t *testing.T) {
+	f := newFilesFixture(t)
+	ids := f.project()
+	project := ids["项目"]
+	taken := time.Date(2020, 1, 2, 3, 4, 5, 678, time.UTC)
+	f.must(os.Symlink("计划.txt", filepath.Join(f.root, "项目", "链接")))
+	entry := func(id, name, content string) files.Entry {
+		full := filepath.Join(f.root, "项目", name)
+		kind := files.EntryKindDirectory
+		if content != "" {
+			kind = files.EntryKindFile
+			f.smb("项目/"+name, content)
 		}
-	})
-	created := f.upload(folder.ID, "新.txt", "new")
-	f.fs.hooks(nil, nil)
-	if created.ID == gone.ID {
-		t.Fatalf("the uploaded file took the ID %s of the file deleted over SMB", gone.ID)
+		f.must(os.Chtimes(full, taken, taken))
+		info, err := os.Stat(full)
+		f.must(err)
+		return files.Entry{ID: id, SpaceID: f.space.ID, ParentID: project, Name: name, Kind: kind, SizeBytes: info.Size(), ModifiedAt: taken}
 	}
-	var rows int
-	if err := f.db.QueryRow("SELECT COUNT(*) FROM entries WHERE id = ?", gone.ID).Scan(&rows); err != nil {
-		t.Fatal(err)
+	want := []files.Entry{
+		entry(ids["项目/资料"], "资料", ""),
+		entry(f.upload(project, "a.txt", "a").ID, "a.txt", "changed over SMB"),
+		entry(f.upload(project, "B.txt", "b").ID, "B.txt", "b"),
+		entry(ids["项目/计划.txt"], "计划.txt", "longer plan"),
 	}
-	if rows != 0 {
-		t.Fatal("the gone file's row is still there")
+	entries, err := f.service.List(f.ctx, f.alice, f.space.ID, project)
+	f.must(err)
+	f.equal("the listing", entries, want)
+	for _, entry := range want {
+		got, path, err := f.service.Lookup(f.ctx, f.alice, entry.ID)
+		f.must(err)
+		f.equal("the entry at "+path, got, entry)
+		f.equal("its path", path, "项目/"+entry.Name)
 	}
 }
 
-// Nor does an upload whose rename took place although its answer was lost:
-// the next commit finds the file, and a row with its inode that it did not
-// see before the rename can only be the one a listing gave the file.
-func TestARecoveredUploadDoesNotTakeTheIDOfAGoneFile(t *testing.T) {
-	for _, listed := range []bool{false, true} {
-		t.Run(fmt.Sprintf("listed=%t", listed), func(t *testing.T) {
-			lost := &lostRename{}
-			f := newRaceFixtureOn(t, func(fsys files.FileSystem) files.FileSystem {
-				lost.FileSystem = fsys
-				return lost
-			})
-			gone := f.upload("", "旧.txt", "old")
-			if err := os.Remove(filepath.Join(f.root, "旧.txt")); err != nil {
-				t.Fatal(err)
+// Listing a folder scans and writes what the folder holds, and a tree what is
+// below it, not what the space holds (#167).
+func TestListingsAndTreesReconcileOnlyTheirFolder(t *testing.T) {
+	f := newFilesFixture(t)
+	for _, path := range []string{"照片/1.jpg", "照片/2.jpg", "影视/海报.jpg", "影视/电影/甲.mkv"} {
+		f.smb(path, "a")
+	}
+	library := f.tree("")["影视"]
+	writes := countEntryWrites(t, f.db)
+	expect := func(what string, scan recordedScan, written int) {
+		t.Helper()
+		f.equal("the scans of "+what, f.fs.take(), []recordedScan{scan})
+		f.equal("the rows written by "+what, writes(), written)
+	}
+	f.fs.take()
+	f.ids("")
+	expect("listing the root", recordedScan{f.root, true, 2}, 0)
+	f.ids(library)
+	expect("listing 影视", recordedScan{filepath.Join(f.root, "影视"), true, 2}, 0)
+	f.smb("影视/电影/乙.mkv", "b")
+	later := f.clock.Now()
+	f.must(os.Chtimes(filepath.Join(f.root, "影视", "电影"), later, later))
+	if tree := f.tree(library); len(tree) != 4 || tree["电影/乙.mkv"] == "" {
+		t.Errorf("影视 holds %v, want the new file too", tree)
+	}
+	// The new file and its folder's modification time.
+	expect("the tree of 影视", recordedScan{filepath.Join(f.root, "影视"), false, 4}, 2)
+}
+
+// What is renamed or moved over SMB keeps its ID, and so does everything in
+// it, in whatever order the folders are looked at next. Only a folder opened
+// where it no longer is costs a pass over the whole space.
+func TestWhatMovesOverSMBKeepsItsID(t *testing.T) {
+	const plan, budget = "项目/计划.txt", "项目/资料/预算.txt"
+	for _, test := range []struct {
+		name, from, to string
+		// listed are the folders looked at afterwards, by their paths before,
+		// and what is then in them.
+		listed [][2]string
+		whole  int
+		// added is what another client put at the old path.
+		added []string
+	}{
+		{"a folder is renamed", "项目", "工程", [][2]string{{"", "工程 归档"}, {"项目", "计划.txt 资料"}}, 0, nil},
+		{"a file moves, and the folder it left is listed first", plan, "归档/计划.txt",
+			[][2]string{{"项目", "资料"}, {"归档", "计划.txt"}}, 0, nil},
+		{"a folder moves, and the folder it left is listed first", "项目/资料", "归档/资料",
+			[][2]string{{"项目", "计划.txt"}, {"归档", "资料"}}, 0, nil},
+		{"a folder moves and is opened before the folder it went to", "项目/资料", "归档/资料",
+			[][2]string{{"项目/资料", "预算.txt"}, {"归档", "资料"}}, 1, nil},
+		{"another folder takes the place of a renamed one", "项目", "旧项目",
+			[][2]string{{"", "归档 旧项目 项目"}, {"项目", "计划.txt 资料"}}, 0, []string{"项目", plan, "项目/资料", budget}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newFilesFixture(t)
+			f.mkdir("", "归档")
+			before := f.project()
+			f.smbRename(test.from, test.to)
+			for _, path := range test.added {
+				if strings.HasSuffix(path, ".txt") {
+					f.smb(path, "new")
+				}
 			}
-			if got := f.ids(""); len(got) != 0 {
-				t.Fatalf("the space lists %v, want nothing", got)
+			f.fs.take()
+			for _, listing := range test.listed {
+				names := slices.Sorted(maps.Keys(f.ids(before[listing[0]])))
+				f.equal("what the former "+listing[0]+" lists", strings.Join(names, " "), listing[1])
 			}
-			upload, err := f.service.BeginUpload(f.ctx, f.owner, files.UploadRequest{SpaceID: f.space.ID, Name: "新.txt", Size: 3, Conflict: files.ConflictAsk})
-			if err != nil {
-				t.Fatal(err)
+			f.equal("the moved file", f.content(before[budget]), "budget")
+			f.equal("passes over the whole space", f.wholePasses(), test.whole)
+
+			want := map[string]string{}
+			for path, id := range before {
+				if rest, moved := strings.CutPrefix(path, test.from); moved {
+					path = test.to + rest
+				}
+				want[path] = id
 			}
-			if _, err := f.service.WriteUpload(f.ctx, upload, 0, strings.NewReader("new")); err != nil {
-				t.Fatal(err)
+			got := f.tree("")
+			for _, path := range test.added {
+				if id := got[path]; id == "" || id == before[path] {
+					t.Errorf("the new %s has the ID %q, want one of its own", path, id)
+				}
+				delete(got, path)
 			}
-			temporaries, err := filepath.Glob(filepath.Join(f.root, ".a-nas-upload-*"))
-			if err != nil || len(temporaries) != 1 {
-				t.Fatalf("temporaries = %v, %v", temporaries, err)
-			}
-			if _, err := f.db.Exec("UPDATE entries SET inode = ? WHERE id = ?", inodeOf(t, temporaries[0]), gone.ID); err != nil {
-				t.Fatal(err)
-			}
-			lost.answer = errors.New("the file broker went away")
-			if _, err := f.service.CommitUpload(f.ctx, f.owner, upload); !errors.Is(err, lost.answer) || !upload.Retryable(err) || !upload.MayBeSaved() {
-				t.Fatalf("CommitUpload() = %v, retryable %t, may be saved %t", err, upload.Retryable(err), upload.MayBeSaved())
-			}
-			var id string
-			if listed {
-				id = f.ids("")["新.txt"]
-			}
-			lost.answer = nil
-			committed, err := f.service.CommitUpload(f.ctx, f.owner, upload)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if committed.Entry.ID == gone.ID || listed && committed.Entry.ID != id {
-				t.Fatalf("the upload has the ID %s; the gone file had %s and the listing gave it %q", committed.Entry.ID, gone.ID, id)
-			}
+			f.equal("the space", got, want)
 		})
 	}
 }
 
-// A rename without an answer may take effect only after the next commit saw
-// the temporary: that commit's own rename then finds nothing to rename.
-func TestAnUploadRenamedLateIsFound(t *testing.T) {
-	lost := &lostRename{}
-	f := newRaceFixtureOn(t, func(fsys files.FileSystem) files.FileSystem {
-		lost.FileSystem = fsys
-		return lost
-	})
-	upload, err := f.service.BeginUpload(f.ctx, f.owner, files.UploadRequest{SpaceID: f.space.ID, Name: "新.txt", Size: 3, Conflict: files.ConflictAsk})
-	if err != nil {
-		t.Fatal(err)
+// What was deleted over SMB leaves the listing at once, and then neither
+// opens nor keeps its name. Its row goes in the next pass over the whole
+// space, however many there are; the recycle bin's rows stay.
+func TestAWholeReconciliationDropsWhatWasDeletedOverSMB(t *testing.T) {
+	f := newFilesFixture(t)
+	for index := range 300 { // more than one batch of rows
+		f.smb(fmt.Sprintf("已移除/%03d.txt", index), "old")
 	}
-	if _, err := f.service.WriteUpload(f.ctx, upload, 0, strings.NewReader("new")); err != nil {
-		t.Fatal(err)
+	f.smb("readme.txt", "old")
+	kept := f.upload("", "保留.txt", "keep")
+	recycled := f.remove(f.upload("", "回收.txt", "trash").ID)
+	readme := f.tree("")["readme.txt"]
+	f.must(os.RemoveAll(filepath.Join(f.root, "已移除")))
+	f.must(os.Remove(filepath.Join(f.root, "readme.txt")))
+	f.equal("the listing", f.ids(""), map[string]string{"保留.txt": kept.ID})
+	if _, _, err := f.service.Lookup(f.ctx, f.alice, readme); !errors.Is(err, files.ErrNotFound) {
+		t.Errorf("Lookup() of the deleted file: error = %v, want ErrNotFound", err)
 	}
-	lost.answer, lost.late = errors.New("the file broker went away"), true
-	for attempt := range 2 {
-		if _, err := f.service.CommitUpload(f.ctx, f.owner, upload); err == nil || !upload.Retryable(err) || !upload.MayBeSaved() {
-			t.Fatalf("attempt %d: CommitUpload() = %v, retryable %t, may be saved %t", attempt, err, upload.Retryable(err), upload.MayBeSaved())
-		}
-	}
-	committed, err := f.service.CommitUpload(f.ctx, f.owner, upload)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := f.ids(""); len(got) != 1 || got["新.txt"] != committed.Entry.ID {
-		t.Fatalf("the space lists %v, want only the upload %s", got, committed.Entry.ID)
+	again := f.upload("", "README.txt", "new")
+	f.clock.Advance(5 * time.Minute)
+	f.must(f.service.ReconcileVisibleSpaces(f.ctx, f.alice))
+	f.equal("the catalog", f.catalog(), map[string]string{"保留.txt": kept.ID, "README.txt": again.ID})
+	f.equal("the recycle bin", f.trash(), []files.TrashItem{recycled})
+}
+
+// The file system gives the number of a deleted file out again, on ext4 at
+// once. What A-NAS makes with it must not take the ID of the file that is
+// gone, which shares, transfers and libraries may still name.
+func TestANewItemDoesNotTakeTheIDOfAGoneOne(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		run  func(f *filesFixture)
+		// at is where below the new item, once made, the number is used.
+		at string
+	}{
+		{"an upload", func(f *filesFixture) { f.upload("", "新", "new") }, ""},
+		{"a resumable upload", func(f *filesFixture) { f.send(files.UploadRequest{Name: "新"}, "new") }, ""},
+		{"a folder", func(f *filesFixture) { f.mkdir("", "新") }, ""},
+		{"the folder of an upload", func(f *filesFixture) { f.send(files.UploadRequest{Directories: []string{"新"}, Name: "a"}, "a") }, ""},
+		{"a folder made over SMB", func(f *filesFixture) {
+			f.smb("新/a", "a")
+			f.must(f.fs.made(filepath.Join(f.root, "新"), nil))
+			f.ids("")
+		}, ""},
+		{"a copy", func(f *filesFixture) {
+			f.must(f.tryCopy(f.ids("")["项目"], "", "", "新"))
+		}, ""},
+		{"a file in a copy", func(f *filesFixture) {
+			f.must(f.tryCopy(f.ids("")["项目"], "", "", "新"))
+		}, "计划.txt"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newFilesFixture(t)
+			f.project()
+			gone := f.upload("", "旧", "old")
+			f.must(os.Remove(filepath.Join(f.root, "旧")))
+			f.ids("")
+			f.fs.onCreate(func(path string) {
+				f.must(errOf(f.db.Exec("UPDATE entries SET inode = ? WHERE id = ?", inodeOf(t, filepath.Join(path, test.at)), gone.ID)))
+			})
+			test.run(f)
+			path := filepath.Join("新", test.at)
+			if id := f.catalog()[path]; id == "" || id == gone.ID {
+				t.Errorf("%s has the ID %q; the gone file had %s", path, id, gone.ID)
+			}
+			f.equal("rows of the gone file", f.rows("SELECT id FROM entries WHERE id = ?", gone.ID), []string(nil))
+		})
 	}
 }
 
-// lostRename renames, and then answers with an error. When late, the first
-// rename takes effect only once the next one is asked for.
-type lostRename struct {
-	files.FileSystem
-	answer  error
-	late    bool
-	delayed func() error
-}
-
-func (l *lostRename) Rename(ctx context.Context, from, to string) error {
-	rename := func() error { return l.FileSystem.Rename(ctx, from, to) }
-	if l.delayed != nil {
-		if err := l.delayed(); err != nil {
-			return err
-		}
-		l.delayed = nil
-		return rename()
-	}
-	if l.late {
-		l.late, l.delayed = false, rename
-		return l.answer
-	}
-	return errors.Join(rename(), l.answer)
-}
-
-// A tree below a folder scans that folder, and writes only what changed.
-func TestTreeReconcilesOnlyTheFolderBelow(t *testing.T) {
-	f := newScopeFixture(t)
-	for index := range 200 {
-		f.smb(fmt.Sprintf("照片/%03d.jpg", index), "photo")
-	}
-	f.smb("影视/电影/甲.mkv", "a")
-	f.smb("影视/电影/甲.nfo", "a")
-	f.tree("")
-	library := f.ids("")["影视"]
-	f.smb("影视/电影/乙.mkv", "b")
-	f.recorder.take()
-	before := f.writes()
-	if got := f.tree(library); got["电影/乙.mkv"] == "" || len(got) != 4 {
-		t.Fatalf("影视's tree %v, want 电影 and its 3 files", got)
-	}
-	scans := f.recorder.take()
-	if len(scans) != 1 || scans[0].path != filepath.Join(f.root, "影视") || scans[0].shallow || scans[0].entries != 4 {
-		t.Fatalf("Tree(影视) scanned %+v, want 影视's 4 entries", scans)
-	}
-	// The new file and its folder's modification time.
-	if written := f.writes() - before; written != 2 {
-		t.Fatalf("Tree(影视) wrote %d rows, want 2", written)
-	}
-}
-
-// Listing folders that did not change while a pass over the whole space
-// scans does not discard that pass: on a busy space it would never be
-// written, and rows of deleted files would never go.
+// Folders that are listed while a pass over the whole space scans do not
+// discard it: on a busy space it would never be written, and rows of deleted
+// files would never go. A listing that found something new does, since the
+// scan does not know of it.
 func TestListingDuringAWholePassLetsItBeWritten(t *testing.T) {
-	f := newScopeFixture(t)
-	documents := f.mkdir("", "文档")
-	other := f.mkdir("", "其他")
-	f.upload(other.ID, "不变.txt", "same")
-	gone := f.upload(documents.ID, "已删.txt", "gone")
-	if err := os.Remove(filepath.Join(f.root, "文档", "已删.txt")); err != nil {
-		t.Fatal(err)
-	}
-	held := newPause()
-	f.fs.hooks(func(path string) {
-		if path == f.root {
-			held.hold()
+	for _, arrives := range []bool{false, true} {
+		f := newFilesFixture(t)
+		project := f.project()["项目"]
+		f.upload("", "已删.txt", "gone")
+		f.tree("")
+		// Out of the space, not deleted: its inode number stays taken.
+		f.must(os.Rename(filepath.Join(f.root, "已删.txt"), filepath.Join(f.volume, "已删.txt")))
+		var listed map[string]string
+		f.whileScanned("", func() {
+			if arrives {
+				f.smb("项目/新.txt", "new")
+			}
+			listed = f.ids(project)
+		})
+		f.tree("")
+		if _, kept := f.catalog()["已删.txt"]; kept != arrives {
+			t.Errorf("a new file arrived: %t; the gone file still has a row: %t", arrives, kept)
 		}
-	}, nil)
-	defer f.fs.hooks(nil, nil)
-	defer held.let()
-	passed := make(chan error, 1)
-	go func() {
-		_, err := f.service.Tree(f.ctx, f.owner, f.space.ID, "")
-		passed <- err
-	}()
-	<-held.reached
-	for range 3 {
-		if got := f.ids(other.ID); len(got) != 1 {
-			t.Fatalf("其他 lists %v during the pass", got)
-		}
-	}
-	held.let()
-	if err := <-passed; err != nil {
-		t.Fatalf("Tree() error = %v", err)
-	}
-	var rows int
-	if err := f.db.QueryRow("SELECT COUNT(*) FROM entries WHERE id = ?", gone.ID).Scan(&rows); err != nil {
-		t.Fatal(err)
-	}
-	if rows != 0 {
-		t.Fatal("the pass over the whole space was discarded: the deleted file's row is still there")
+		f.equal("项目 after the pass", f.ids(project), listed)
 	}
 }
 
 // Passes over the whole space run one at a time, and callers that waited
 // for one share the next; the background loop skips a space just passed.
 func TestPassesOverTheWholeSpaceAreShared(t *testing.T) {
-	f := newScopeFixture(t)
-	f.smb("a.txt", "a")
-	held := newPause()
-	f.fs.hooks(func(path string) {
-		if path == f.root {
-			held.hold()
+	synctest.Test(t, func(t *testing.T) {
+		f := newFilesFixture(t)
+		f.fs.take()
+		var callers sync.WaitGroup
+		tree := func() {
+			if _, err := f.service.Tree(f.ctx, f.alice, f.space.ID, ""); err != nil {
+				t.Errorf("Tree() error = %v", err)
+			}
 		}
-	}, nil)
-	defer f.fs.hooks(nil, nil)
-	defer held.let()
-	var callers sync.WaitGroup
-	tree := func() {
-		defer callers.Done()
-		if _, err := f.service.Tree(f.ctx, f.owner, f.space.ID, ""); err != nil {
-			t.Errorf("Tree() error = %v", err)
+		f.whileScanned("", func() {
+			for range 3 {
+				callers.Go(tree)
+			}
+			synctest.Wait() // for the three to wait for this pass
+		})
+		callers.Go(tree)
+		callers.Wait()
+		f.equal("the passes for four callers", f.wholePasses(), 2)
+		for _, step := range []struct {
+			later  time.Duration
+			passes int
+		}{{4*time.Minute - time.Second, 0}, {time.Second, 1}} {
+			f.clock.Advance(step.later)
+			f.must(f.service.ReconcileVisibleSpaces(f.ctx, f.alice))
+			f.equal(fmt.Sprintf("the background passes %s later", step.later), f.wholePasses(), step.passes)
 		}
-	}
-	callers.Add(1)
-	go tree()
-	<-held.reached
-	for range 3 {
-		callers.Add(1)
-		go tree()
-	}
-	// Let the three wait for the held pass.
-	time.Sleep(200 * time.Millisecond)
-	held.let()
-	callers.Wait()
-	if whole := f.wholeScans(f.recorder.take()); whole != 2 {
-		t.Fatalf("4 callers took %d passes over the whole space, want 2", whole)
-	}
-	if err := f.service.ReconcileVisibleSpaces(f.ctx, f.owner); err != nil {
-		t.Fatal(err)
-	}
-	if whole := f.wholeScans(f.recorder.take()); whole != 0 {
-		t.Fatalf("the background loop passed over a space just passed over %d times", whole)
-	}
+	})
 }

@@ -132,6 +132,7 @@ anas-photos ──UDS + 只读 fd──► anas-ai（一个进程）
     - 相册服务把最近一次的总需要记在相册目录的 `ai-worker.json`，连同报告它的版本。重启后第一轮先按它判断，再问 `info`：问 `info` 会经套接字启动 Worker。换了版本就不用旧的总需要：新版本的模型可能占得少，按旧的数字判断，门控可能一直不开，也就一直不会再问 Worker。
     - 从没问过时只按余量判断。这一轮的 `info` 若报告了新的总需要、门控又因内存拒绝（`memory_for_models`、`memory_low` 或 `memory_pressure`），就让刚启动的 Worker 立即退出，不让它闲置 10 分钟占着内存（[#365](https://github.com/zhongwater123/A-NAS/issues/365)）。
   - **释放**：MemAvailable 低于 1 GiB 或 PSI memory 超过阈值时，门控以 `memory_low` 或 `memory_pressure` 关闭并请求卸载全部模型，Worker 随即直接退出，不逐个析构模型（[调查](../investigations/2026-10-13-ai-worker-kept-cancelled-detector-sessions.md)），之后的搜索重新加载、多等几秒。
+  - **剪辑中心搜索的预热可以用到余量**：成片页开着时提前启动文字编码，余量不够先卸载后台模型，只保证留 512 MiB（[门控](photo-ai.md#门控与三类工作)）。
   - **前台不受限**：搜索、以图搜图等有人在等的请求照常加载所需模型，不经过加载前判断。
   - **上限只防失控**：单元不再有 `MemoryHigh` 与固定的 `MemoryMax`。`a-nas-generator` 按本机内存在同一个 `a-nas-reserve.conf` 中写入 `MemoryMax`，为总内存减 2.5 GiB、至少 1 GiB（实验 NAS 7.7 GiB，约 5.0 GiB）。`MemorySwapMax=0`：模型不换出，换出后推理极慢且磁盘持续繁忙；`OOMScoreAdjust=500`：内存真的耗尽时，内核先结束 Worker。
   - **`memoryBytes` 的测法**：[`ai/eval/worker_memory.py`](../../ai/eval/worker_memory.py) 每次在一个新容器（新 cgroup）里运行，模型文件已在页缓存中，XNNPack 缓存保留，与设备上相同；它按扫描的顺序逐个触发模型，记下 cgroup 内存峰值的增量。清单取实测最大值加约 5%，向上取整到 16 MiB。开发机 14 个逻辑核、推理 12 个线程，NAS 只有 6 个线程，实机应更低。2026-10-28 的结果：

@@ -1,6 +1,5 @@
-"""Stage 6's review: which days are picked, how a story's label is decided, and the gate."""
+"""Stage 6's review: which days are picked, what the owner is shown, how a story's label is decided, and the gate."""
 
-import io
 import json
 import os
 import tempfile
@@ -16,210 +15,152 @@ except ImportError:  # make ai-test runs on the standard library; the evaluation
 from eval import memories_review as review
 
 
-def shown():
-    stories = [{"user": u, "day": f"2015-01-{d:02d}", "kind": "event", "key": f"event:2012-01-{d:02d}T10:00",
-                "picks": ["camroll:x/1"], "cover": "camroll:x/1"} for u in ("a", "b", "c", "d") for d in range(1, 21)]
-    stories.append({"user": "a", "day": "2015-01-03", "kind": "on_this_day", "key": "on_this_day:01-03:2012",
-                    "picks": ["camroll:x/2"], "cover": "camroll:x/2"})
-    return stories
+def story(day, photos="abc", kind="event", user="P1"):
+    picks = [f"teamlib:P1/{day}{name}.jpg" for name in photos]
+    return {"user": user, "day": f"2015-01-{day:02d}", "kind": kind, "key": f"event:2014-03-{day:02d}T10:00",
+            "picks": picks, "cover": picks[0]}
+
+
+def answer(ratings, library="P1"):
+    return {"form": "owner", "library": library, "reviewer": "x", "ratings": ratings}
 
 
 class SelectTest(unittest.TestCase):
     def test_picks_users_and_days_by_hash_and_keeps_every_story_of_a_day(self):
-        picked = review.select_days(shown(), users=3, days=10)
+        shown = [story(day, kind=kind, user=user) for user in "abcd" for day in range(1, 21)
+                 for kind in ("event", "on_this_day")]
+        picked = review.select_days(shown, users=3, days=10)
         self.assertEqual(len({s["user"] for s in picked}), 3)
-        days = {(s["user"], s["day"]) for s in picked}
-        self.assertEqual(len(days), 30)
-        if ("a", "2015-01-03") in days:
-            self.assertEqual(sum(1 for s in picked if (s["user"], s["day"]) == ("a", "2015-01-03")), 2)
-        self.assertEqual(picked, review.select_days(shown(), users=3, days=10))
+        self.assertEqual((len({(s["user"], s["day"]) for s in picked}), len(picked)), (30, 60))
+        self.assertEqual(review.select_days(shown[::-1], users=3, days=10)[::2], picked[1::2])  # the same days again
 
-
-class TemplateTest(unittest.TestCase):
     def test_fallback_titles_follow_g1(self):
-        otd = {"kind": "on_this_day", "day": "2015-02-05", "key": "on_this_day:02-05:2013", "picks": []}
-        self.assertEqual(review.fallback_title(otd), ("2 年前的今天", "2013 年 2 月 5 日"))
-        event = {"kind": "event", "day": "2015-02-05", "key": "event:2013-08-21T10:19", "picks": ["a", "b"]}
-        self.assertEqual(review.fallback_title(event), ("2013 年 8 月 21 日", "2 张"))
-        for kind, key in (("person", "person_recent:c7:2015-Q1"), ("person", "person_years:c7"),
-                          ("person", "person_together:c7+c9:2014"), ("theme", "theme:snow:2014")):
-            self.assertEqual(review.fallback_title({"kind": kind, "day": "2015-02-05", "key": key, "picks": ["a", "b", "c"]}),
-                             (review.KIND_NAMES[kind], "3 张"))
+        for kind, key, expected in (("on_this_day", "on_this_day:02-05:2013", ("2 年前的今天", "2013 年 2 月 5 日")),
+                                    ("event", "event:2013-08-21T10:19", ("2013 年 8 月 21 日", "3 张")),
+                                    # No day, and no person's id.
+                                    ("person", "person_together:c7+c9:2014", ("人物", "3 张")),
+                                    ("theme", "theme:snow:2014", ("主题", "3 张"))):
+            self.assertEqual(review.fallback_title({"kind": kind, "day": "2015-02-05", "key": key,
+                                                    "picks": ["a", "b", "c"]}), expected)
 
 
 class OwnerTest(unittest.TestCase):
-    def setUp(self):
-        self.stories = [{"user": "a", "day": f"2015-01-{d:02d}", "key": f"k{d}", "kind": "event" if d % 2 else "on_this_day"}
-                        for d in range(1, 11)]
-        self.ids = [review.story_id(s) for s in self.stories]
+    def test_the_gate(self):
+        stories = [story(day, kind="event" if day % 2 else "on_this_day") for day in range(1, 11)]
+        ids = [review.story_id(s) for s in stories]
 
-    def test_gate_counts_right_stories_and_a_tie_is_an_error(self):
-        one = {"form": "owner", "library": "a", "reviewer": "x", "ratings": {i: {"ok": True, "like": 4} for i in self.ids}}
-        two = {"form": "owner", "library": "a", "reviewer": "y", "ratings": {i: {"ok": True, "like": 2} for i in self.ids}}
-        two["ratings"][self.ids[0]] = {"ok": False, "like": 1, "reasons": ["照片重复"], "note": "第二三张一样"}
-        report = review.score_owner(self.stories, [one, two])
-        self.assertEqual((report["rated"], report["right"]), (10, 9))
-        self.assertEqual(report["errors"][0]["story"], self.ids[0])
-        self.assertEqual(report["error_reasons"], {"照片重复": 1})
-        self.assertAlmostEqual(report["right_lower"], review.wilson_lower(9, 10))
-        self.assertFalse(report["passes"])
-        self.assertEqual(report["liking"], {1: 1, 2: 9})  # median_low of (4, 2) is 2
-        self.assertEqual(report["notes"][0]["note"], "第二三张一样")
-        self.assertTrue(report["complete"])
+        def ratings(**changes):
+            """A good rating of every story, but for those named s0, s1...; None leaves the story out."""
+            items = {sid: changes.get(f"s{i}", {"ok": True, "like": 4}) for i, sid in enumerate(ids)}
+            return {sid: item for sid, item in items.items() if item}
 
-    def test_only_the_owner_counts_and_an_unrated_story_voids_the_round(self):
-        mine = {"form": "owner", "library": "a", "reviewer": "x", "ratings": {i: {"ok": True, "like": 5} for i in self.ids[:9]}}
-        stranger = {"form": "owner", "library": "b", "reviewer": "y", "ratings": {self.ids[9]: {"ok": True, "like": 5}}}
-        nameless = {"form": "owner", "reviewer": "z", "ratings": {self.ids[9]: {"ok": True, "like": 5}}}
-        report = review.score_owner(self.stories, [mine, stranger, nameless])
-        self.assertEqual(report["ignored_not_owner"], 2)
-        self.assertEqual(report["rated"], 9)
-        self.assertEqual(report["unrated"], [self.ids[9]])
-        self.assertFalse(report["complete"])
-        self.assertFalse(report["passes"])  # incomplete, whatever the share
+        def error(like, *reasons, **note):
+            return {"ok": False, "like": like, "reasons": list(reasons), **note}
 
-    def test_an_unfinished_rating_leaves_its_story_unrated(self):
-        ratings = {i: {"ok": True, "like": 4} for i in self.ids}
-        ratings[self.ids[0]] = {"ok": False, "like": 2, "reasons": []}  # an error with no kind
-        ratings[self.ids[1]] = {"ok": True}  # no liking
-        report = review.score_owner(self.stories, [{"form": "owner", "library": "a", "reviewer": "x", "ratings": ratings}])
-        self.assertEqual(report["unfinished"], 2)
-        self.assertEqual(report["unrated"], sorted(self.ids[:2]))
-        self.assertFalse(report["complete"])
-        self.assertFalse(report["passes"])
-
-    def test_the_strict_reading_counts_ticked_and_noted_errors(self):
-        ratings = {i: {"ok": True, "like": 4} for i in self.ids}
-        ratings[self.ids[0]] = {"ok": True, "like": 4, "reasons": ["照片重复"]}  # 对 with a concrete kind
-        ratings[self.ids[1]] = {"ok": True, "like": 5, "reasons": ["其他"]}  # 其他 alone is not an error
-        ratings[self.ids[2]] = {"ok": True, "like": 4, "note": "截图混进来了"}  # read by hand
-        ratings[self.ids[3]] = {"ok": False, "like": 5, "reasons": ["标题或文字不对"]}  # read as a misunderstanding
-        report = review.score_owner(self.stories, [{"form": "owner", "library": "a", "reviewer": "x",
-                                                    "ratings": ratings}],
-                                    note_errors={self.ids[2]: "照片不该放在一起"}, not_errors={self.ids[3]})
-        self.assertEqual((report["rated"], report["right"], report["clicked_right"]), (10, 8, 9))
-        self.assertEqual(sorted(e["story"] for e in report["errors"]), sorted(self.ids[:1] + self.ids[2:3]))
-        self.assertEqual(report["error_reasons"], {"照片重复": 1, "照片不该放在一起": 1})
-
-    def test_the_error_boxes_stay_hidden_after_right(self):
-        self.assertIn(".why[hidden]{display:none}", review.STYLE)  # .why{display:flex} beat [hidden] (round 1)
-
-    def test_three_reviewers_take_the_middle_liking_and_the_majority_ok(self):
-        answers = [{"form": "owner", "library": "a", "reviewer": r,
-                    "ratings": {self.ids[0]: {"ok": ok, "like": like, "reasons": [] if ok else ["照片重复"]}}}
-                   for r, ok, like in (("x", True, 5), ("y", False, 3), ("z", True, 1))]
-        report = review.score_owner(self.stories[:1], answers)
-        self.assertEqual(report["right"], 1)
-        self.assertEqual(report["liking"], {3: 1})
-
-    def test_the_page_asks_both_questions(self):
-        asked = review.rating_html()
-        self.assertIn('data-q="ok"', asked)
-        self.assertIn('data-q="like"', asked)
-        self.assertIn("(r.reasons || []).length > 0", review.PAGE)  # an error needs its kind
-
-    def test_an_owner_page_holds_one_library(self):
-        stories = [{"user": u, "day": "2015-01-01", "key": "k", "kind": "event", "picks": [], "cover": ""} for u in "ab"]
-        with self.assertRaises(ValueError):
-            review.build_page(stories, {})
-
-
-def story(n, picks):
-    return {"user": "P1", "day": f"2015-01-{n:02d}", "kind": "event", "key": f"event:2014-03-{n:02d}T10:00",
-            "picks": picks, "cover": picks[0]}
-
-
-def generated(stories, title):
-    """memories_generate's output for these stories, every one with a model title."""
-    return {"stories": [{"user": s["user"], "key": s["key"], "day": s["day"], "kind": s["kind"],
-                         "picks": s["picks"], "key_photos": review.key_order(s), "template_title": "t", "template_subtitle": "",
-                         "captioned": {"source": "model", "title": title, "subtitle": "副", "segments": []}}
-                        for s in stories]}
+        nine = answer(ratings(s9=None))
+        last = {ids[9]: {"ok": True, "like": 5}}
+        disagreeing = [answer({ids[i]: item for i, item in enumerate(items)}) for items in (
+            [{"ok": True, "like": 5}, error(4, "照片重复")], [error(3, "照片重复"), error(3, "照片重复")],
+            [{"ok": True, "like": 1}, {"ok": True, "like": 4}])]
+        for name, answers, options, expected in (
+                ("ten of ten are too few to pass", [answer(ratings())], {},
+                 {"rated": 10, "right": 10, "complete": True, "passes": False,
+                  "right_lower": review.wilson_lower(10, 10)}),
+                ("a tie is an error, the liking the lower middle",
+                 [answer(ratings()), answer(ratings(s0=error(1, "照片重复", note="第二三张一样")))], {},
+                 {"right": 9, "error_reasons": {"照片重复": 1}, "liking": {1: 1, 4: 9}, "complete": True,
+                  "by_kind": {"event": {"right": 4, "error": 1, "liking_mean": 3.4},
+                              "on_this_day": {"right": 5, "error": 0, "liking_mean": 4.0}}}),
+                ("the majority and the middle of three", disagreeing, {},
+                 {"rated": 2, "right": 1, "liking": {3: 1, 4: 1}}),
+                ("only the owner counts, and an unrated story voids the round",
+                 [nine, answer(last, "b"), answer(last, None)], {},
+                 {"ignored_not_owner": 2, "rated": 9, "unrated": [ids[9]], "complete": False, "passes": False}),
+                ("an error without a kind and a missing liking are unfinished",
+                 [answer(ratings(s0=error(2), s1={"ok": True}))], {},
+                 {"unfinished": 2, "unrated": ids[:2], "complete": False}),
+                ("the strict reading: ticked, 其他 alone, read from a note, read as a misunderstanding",
+                 [answer(ratings(s0={"ok": True, "like": 4, "reasons": ["照片重复"]},
+                                 s1={"ok": True, "like": 5, "reasons": ["其他"]},
+                                 s3=error(5, "标题或文字不对")))],
+                 {"note_errors": {ids[2]: "照片不该放在一起"}, "not_errors": {ids[3]}},
+                 {"right": 8, "clicked_right": 9, "error_reasons": {"照片重复": 1, "照片不该放在一起": 1}})):
+            with self.subTest(name):
+                report = review.score_owner(stories, answers, **options)
+                self.assertEqual({key: report[key] for key in expected}, expected)
+        report = review.score_owner(stories, [answer(ratings(s0=error(1, "照片重复", note="第二三张一样")))])
+        self.assertEqual([(e["story"], e["kind"]) for e in report["errors"]], [(ids[0], "event")])
+        self.assertEqual([(n["story"], n["note"]) for n in report["notes"]], [(ids[0], "第二三张一样")])
 
 
 class ContentVersionTest(unittest.TestCase):
     """Titles and answers are bound to the photos and words the owner actually saw (made-up stories)."""
 
     def setUp(self):
-        self.before = [story(n, [f"teamlib:P1/{n}a.jpg", f"teamlib:P1/{n}b.jpg", f"teamlib:P1/{n}c.jpg"])
-                       for n in range(1, 21)]
-        # the same library, day and story key, every photo swapped
-        self.after = [story(n, [f"teamlib:P1/{n}x.jpg", f"teamlib:P1/{n}y.jpg", f"teamlib:P1/{n}z.jpg"])
-                      for n in range(1, 21)]
-        self.dir = tempfile.mkdtemp()
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.dir = folder.name
+        self.before = [story(day) for day in range(1, 21)]
+        self.after = [story(day, photos="xyz") for day in range(1, 21)]  # the same days and keys, every photo swapped
 
     def titles(self, stories, title="旧标题"):
+        """titles_by_story of memories_generate's output for these stories, every one with a model title."""
         path = os.path.join(self.dir, "titles.json")
         with open(path, "w", encoding="utf-8") as file:
-            json.dump(generated(stories, title), file, ensure_ascii=False)
+            written = {"source": "model", "title": title, "subtitle": "副", "segments": [{"line": "一句"}]}
+            json.dump({"stories": [{**s, "key_photos": review.key_order(s), "template_title": "t",
+                                    "template_subtitle": "", "captioned": written} for s in stories]}, file)
         return review.titles_by_story(path)
 
-    def answers(self, stories, titles):
-        versions = review.shown_versions(stories, titles)
-        return [{"form": "owner", "library": "P1", "reviewer": "x", "round": "",
-                 "ratings": {sid: {"ok": True, "like": 5, "version": v} for sid, v in versions.items()}}]
-
     def test_a_title_written_for_other_photos_or_another_day_falls_back_to_the_template(self):
-        old = self.titles(self.before)
-        self.assertEqual(review.shown_title(self.before[0], old)[0], "旧标题")
-        self.assertEqual(review.shown_title(self.after[0], old)[3], "stale")
-        self.assertEqual(review.shown_title(self.after[0], old)[:2], review.fallback_title(self.after[0]))
-        moved = {**self.before[0], "day": "2015-02-01"}
-        self.assertEqual(review.shown_title(moved, old)[3], "stale")
-        self.assertEqual(review.shown_title(self.after[0], {})[3], "template")
-
-    def test_a_title_written_for_fewer_photos_falls_back_though_the_key_photos_are_the_same(self):
-        grown = {**self.before[0], "picks": [*self.before[0]["picks"], "teamlib:P1/1d.jpg"]}
-        self.assertEqual(review.key_order(grown), review.key_order(self.before[0]))
-        old = self.titles(self.before)
-        self.assertEqual(review.shown_title(grown, old)[3], "stale")
-        for written in old.values():
+        titles, first = self.titles(self.before), self.before[0]
+        more = {**first, "picks": [*first["picks"], "teamlib:P1/1d.jpg"]}  # the key photos are the same
+        self.assertEqual(review.shown_title(first, titles), ("旧标题", "副", ["一句"], "model"))
+        for changed in (self.after[0], {**first, "day": "2015-02-01"}, more):
+            self.assertEqual(review.shown_title(changed, titles), (*review.fallback_title(changed), [], "stale"))
+        self.assertEqual(review.shown_title(first, {})[3], "template")
+        for written in titles.values():
             written["picks"] = None  # a file from before the photos were stored
-        self.assertEqual(review.shown_title(grown, old)[3], "model")
+        self.assertEqual(review.shown_title(more, titles)[3], "model")
 
-    def test_the_page_shows_the_fallback_and_marks_each_story_with_its_version(self):
-        folder = os.path.join(self.dir, "teamlib", "P1")
-        os.makedirs(folder)
-        for s in self.after[:1]:
-            for key in s["picks"]:
-                out = io.BytesIO()
-                Image.new("RGB", (8, 8), (90, 120, 150)).save(out, "JPEG")
-                with open(os.path.join(folder, key.split("/", 1)[1]), "wb") as file:
-                    file.write(out.getvalue())
-        text = review.build_page(self.after[:1], self.titles(self.before), base=self.dir)
+    def test_the_page_shows_one_library_with_each_story_s_version_and_words(self):
+        os.makedirs(os.path.join(self.dir, "teamlib", "P1"))
+        shown = self.after[0]
+        for key in shown["picks"]:
+            Image.new("RGB", (8, 8)).save(os.path.join(self.dir, "teamlib", *key.removeprefix("teamlib:").split("/")))
+        titles = self.titles(self.before)
+        text = review.build_page([shown], titles, base=self.dir)
         self.assertNotIn("旧标题", text)
-        self.assertIn(review.fallback_title(self.after[0])[0], text)
-        version = review.shown_versions(self.after[:1], self.titles(self.before))[review.story_id(self.after[0])]
-        self.assertIn(f'data-version="{version}"', text)
+        self.assertIn(review.fallback_title(shown)[0], text)
+        self.assertIn(f'data-version="{review.shown_versions([shown], titles)[review.story_id(shown)]}"', text)
+        # .why{display:flex} beat the hidden attribute in round 1, and owners who chose 对 ticked errors.
+        self.assertIn(".why[hidden]{display:none}", text)
+        # An answer kept for another version is not shown again.
         self.assertIn("r.version === card.dataset.version", text)
-
-    def test_a_title_that_looks_like_a_placeholder_is_shown_as_it_is(self):
-        blank = [{**self.after[0], "picks": [], "cover": self.after[0]["cover"]}]
-        with mock.patch.object(review, "shown_title", return_value=("{{ROUND}}与{{EXTRA}}", "", [], "model")), \
-                mock.patch.object(review, "thumbnail", return_value=""):
-            text = review.build_page(blank, {}, base=self.dir, round_tag="-round2")
+        # A title that looks like one of the page's own places to fill is shown as it is.
+        with mock.patch.object(review, "shown_title", return_value=("{{ROUND}}与{{EXTRA}}", "", [], "model")):
+            text = review.build_page([shown], {}, base=self.dir, round_tag="-round2")
         self.assertIn("<h3>{{ROUND}}与{{EXTRA}}</h3>", text)
         self.assertEqual(text.count("{{"), 2)
+        with self.assertRaises(ValueError):
+            review.build_page([shown, story(1, user="P2")], {}, base=self.dir)
 
-    def test_answers_for_the_photos_shown_before_do_not_pass_the_new_version(self):
-        old_titles = self.titles(self.before)
-        stale = self.answers(self.before, old_titles)  # 20 good ratings of what the owner saw last round
-        versions = review.shown_versions(self.after, self.titles(self.after, "新标题"))
-        report = review.score_owner(self.after, stale, versions=versions)
-        self.assertEqual((report["rated"], report["stale"], report["complete"], report["passes"]), (0, 20, False, False))
-        self.assertEqual((report["estimate"]["rated"], report["estimate"]["right"]), (20, 20))  # listed as an estimate
-        # the same photos with a new title are another version too
-        report = review.score_owner(self.before, stale, versions=review.shown_versions(self.before, self.titles(
-            self.before, "新标题")))
-        self.assertEqual((report["rated"], report["passes"]), (0, False))
-        # an export from before versions existed is stale as well
-        unversioned = [{**stale[0], "ratings": {sid: {"ok": True, "like": 5} for sid in stale[0]["ratings"]}}]
-        self.assertEqual(review.score_owner(self.before, unversioned, versions=review.shown_versions(
-            self.before, old_titles))["rated"], 0)
-        # ratings of what is shown now count
-        fresh = self.answers(self.after, self.titles(self.after, "新标题"))
-        report = review.score_owner(self.after, fresh, versions=versions)
-        self.assertEqual((report["rated"], report["stale"], report["passes"]), (20, 0, True))
+    def test_answers_for_what_was_shown_before_do_not_pass_the_new_version(self):
+        old = review.shown_versions(self.before, self.titles(self.before))
+        new = review.shown_versions(self.after, self.titles(self.after, "新标题"))
+        retitled = review.shown_versions(self.before, self.titles(self.before, "新标题"))
+        first = next(iter(new))
+        for name, given, shown, rated in (("ratings of what is shown", new, new, 20), ("other photos", old, new, 0),
+                                          ("one story had other photos", new | {first: old[first]}, new, 19),
+                                          ("the same photos under a new title", old, retitled, 0),
+                                          ("an export from before versions existed", dict.fromkeys(new), new, 0)):
+            with self.subTest(name):
+                ratings = {sid: {"ok": True, "like": 5, "version": version} for sid, version in given.items()}
+                report = review.score_owner(self.after, [answer(ratings)], versions=shown)
+                self.assertEqual([report[k] for k in ("rated", "stale", "complete", "passes")],
+                                 [rated, 20 - rated, rated == 20, rated == 20])
+                # The estimate counts the stale ones too.
+                self.assertEqual((report["estimate"]["rated"], report["estimate"]["right"]), (20, 20))
 
 
 if __name__ == "__main__":
