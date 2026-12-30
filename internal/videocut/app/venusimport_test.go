@@ -159,6 +159,44 @@ func TestAnImportedSongIsReadyOnceAllin1FoundItsVerseAndChorus(t *testing.T) {
 	}
 }
 
+// What allin1 calls a chorus only leads into the louder section after it:
+// that one is the imported song's chorus, to listen to and to cut to.
+func TestAnImportedSongsChorusIsTheLoudOne(t *testing.T) {
+	e := newImportEnv(t)
+	e.music.loudness = make([]float32, 200*domain.MonoRate/512)
+	for i := range e.music.loudness {
+		e.music.loudness[i] = 0.1
+		if float64(i)*domain.LoudnessStep >= 80 {
+			e.music.loudness[i] = 0.3
+		}
+	}
+	project := e.create("user:alice", "k", localFile("a.mov", 2))
+	if _, err := e.put(project.ID, "我的歌.mp3", songBytes(200, "mine")); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.store.AnalyzeWaiting(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	full := domain.VenusFull
+	project, err := e.store.SetVenusSettings(t.Context(), "user:alice", project.ID, app.VenusSettingsChange{Length: &full})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if highlight := project.Settings.Song.HighlightStart; highlight == nil || *highlight != 80 {
+		t.Fatalf("highlight = %v, want 80", highlight)
+	}
+	song, err := e.store.VenusSongStructure(t.Context(), "user:alice", project.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Not to the end of allin1's chorus, 80 s: to the last bar line within
+	// the longest a film lasts.
+	if last := song.Parts[len(song.Parts)-1]; song.From != 0 || song.To != 148 || last.Section != domain.VenusChorus || last.Start != 80 ||
+		*project.Settings.FilmDuration != 148 {
+		t.Fatalf("the film is %g to %g, %+v; its settings say %g", song.From, song.To, song.Parts, *project.Settings.FilmDuration)
+	}
+}
+
 // An imported song is named by its file without the extension (#952 P2-9).
 func TestAnImportedSongIsNamedWithoutItsExtension(t *testing.T) {
 	e := newImportEnv(t)

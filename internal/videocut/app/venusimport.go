@@ -158,7 +158,11 @@ func (s *Store) importedSong(ctx context.Context, q venusQueryer, project *venus
 		return err
 	}
 	song.HighlightStart = nil
-	switch structure := row.analysis.Structure; {
+	structure, err := row.venusStructure()
+	if err != nil {
+		return err
+	}
+	switch {
 	case structure != nil:
 		if _, ok := domain.VenusFilmSpan(*structure); !ok {
 			song.Status = domain.VenusSongUnusable
