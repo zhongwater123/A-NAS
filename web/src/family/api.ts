@@ -103,7 +103,8 @@ export const addRecord = (babyId: string, input: FamilyRecordInput) =>
   call(client.POST("/api/v1/family/babies/{babyId}/records", { ...baby(babyId), body: input }));
 export const updateRecord = (recordId: string, input: FamilyRecordInput) =>
   call(client.PATCH("/api/v1/family/records/{recordId}", { ...record(recordId), body: input }));
-export const getRecord = (recordId: string) => call(client.GET("/api/v1/family/records/{recordId}", record(recordId)));
+export const getRecord = (recordId: string, signal?: AbortSignal) =>
+  call(client.GET("/api/v1/family/records/{recordId}", { ...record(recordId), signal }));
 export const deleteRecord = (recordId: string) =>
   call(client.DELETE("/api/v1/family/records/{recordId}", record(recordId)));
 export const restoreRecord = (recordId: string) =>
@@ -170,7 +171,7 @@ export const CustomVaccineCode = "custom";
 
 // The family center's own error codes, in its words. They stay here rather
 // than in api/errorMessages.ts, which the desktop loads before any window.
-const familyMessages: Record<string, string> = {
+export const familyMessages: Record<string, string> = {
   not_family_member: "加入家庭后才能看到这里",
   forbidden: "只有家长或添加它的人可以这样做",
   recovery_code_required: "退出前，请在宝宝侧栏打开「家庭恢复码」，生成并保存新码。",

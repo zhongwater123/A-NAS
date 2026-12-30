@@ -8,7 +8,7 @@ import { asset, photosHandlers, privateLibrary, sharedLibrary } from "../test/ha
 import { sizedScrollers } from "../test/layout";
 import { apiError, http } from "../test/server";
 import { fixToday } from "../test/today";
-import type { FamilyScheduledDose } from "./api";
+import type { FamilyRecordInput, FamilyScheduledDose } from "./api";
 import {
   accepted,
   choose,
@@ -23,6 +23,7 @@ import {
   serve,
   serveUploads,
   setupFamily,
+  shownBoard,
   sideOf,
   twoBabies,
   writes,
@@ -51,7 +52,7 @@ const dose = (overrides: Partial<FamilyScheduledDose>): FamilyScheduledDose => (
 const video = (name: string) => new File(["clip"], name, { type: "video/mp4" });
 
 describe("writing a record", () => {
-  it.each<{ name: string; open(): Promise<Place>; fill(editor: Place): Promise<unknown>; saved: object }>([
+  it.each<{ name: string; open(): Promise<Place>; fill(editor: Place): Promise<unknown>; saved: FamilyRecordInput }>([
     {
       name: "a journal entry",
       open: () => compose("日志"),
@@ -126,7 +127,10 @@ describe("writing a record", () => {
     },
   ])("saves $name and shows it", async ({ open, fill, saved }) => {
     const age = { years: 0, months: 1, days: 0, totalMonths: 1 };
-    const record = familyRecord({ id: "rec_new" });
+    const record = familyRecord({
+      id: "rec_new",
+      ...(saved.kind === "journal" && { text: saved.text, occurredOn: saved.occurredOn, authorId: "user:mom" }),
+    });
     const family: FamilyOptions = {
       schedule: { ...emptySchedule, doses: [dose({ dose: 2, dueDate: "2026-10-02" })] },
     };
@@ -230,7 +234,16 @@ describe("writing a record", () => {
   });
 
   it("goes on in the editor from the line at the top, which is cleared once that is saved", async () => {
-    serve({}, saving);
+    const entry = familyRecord({
+      id: "rec_new",
+      authorId: "user:mom",
+      text: "带了照片的日志",
+      occurredOn: "2026-10-12",
+    });
+    serve(
+      {},
+      http.post(recordsPath, ({ response }) => response(201).json(entry)),
+    );
     openFamily();
     const line = await screen.findByRole("textbox", { name: "写日志" });
     await userEvent.type(line, "带了照片的日志");
@@ -248,6 +261,178 @@ describe("writing a record", () => {
         { requestKey, kind: "journal", text: "带了照片的日志", occurredOn: "2026-10-12", photos: [] },
       ],
     ]);
+  });
+});
+
+// A real dialog and a disposable record, with the store's same-key / current-row
+// and fixed-version edit semantics. No live family or NAS is involved.
+describe("saving a pure-text journal", () => {
+  const id = "rec_first";
+  const first = { text: "第一次走路", occurredOn: "2026-10-12" };
+  const next = { text: "第一次走路，走了五步", occurredOn: "2026-10-10" };
+  const lost = () => refuse(502, "request_failed");
+  const putWords = (editor: Place, words: typeof first) => {
+    fireEvent.change(editor.getByLabelText("内容"), { target: { value: words.text } });
+    setDate(editor, "日期", words.occurredOn);
+  };
+
+  it.each(["answered", "unanswered", "already edited"] as const)(
+    "keeps the changed journal when its create key returns the first saved entry: %s",
+    async (result) => {
+      const family: FamilyOptions = { records: [] };
+      serve(
+        family,
+        http.post(recordsPath, async ({ request, response }) => {
+          const input = await request.json();
+          if (!family.records?.length) {
+            family.records = [
+              familyRecord({ id, authorId: "user:mom", text: input.text, occurredOn: input.occurredOn }),
+            ];
+            return response.untyped(lost()); // committed, reply lost
+          }
+          if (result === "already edited") family.records[0].version = 2;
+          return response(201).json(family.records[0]);
+        }),
+        http.patch("/api/v1/family/records/{recordId}", async ({ request, response }) => {
+          const input = await request.json();
+          const row = family.records![0];
+          if (input.version !== row.version) return response.untyped(refuse(409, "changed"));
+          Object.assign(row, { text: input.text, occurredOn: input.occurredOn, version: row.version + 1 });
+          return result === "unanswered" ? response.untyped(lost()) : response(200).json(row);
+        }),
+        http.get("/api/v1/family/records/{recordId}", ({ response }) => response(200).json(family.records![0])),
+      );
+      openFamily();
+      const editor = await compose("日志");
+      putWords(editor, first);
+      await press(editor, "保存");
+      await waitFor(() => expect(editor.getByRole("button", { name: "保存" })).toBeEnabled());
+      putWords(editor, next);
+      await press(editor, "保存");
+      await waitFor(() => expect(writes).toHaveLength(2));
+      await waitFor(() => expect(screen.queryByRole("button", { name: "正在保存…" })).toBeNull());
+      const key = (writes[0][1] as FamilyRecordInput).requestKey;
+      expect(key).toEqual(requestKey);
+      expect(writes.map(([, input]) => (input as FamilyRecordInput).requestKey)).toEqual([key, key]);
+      expect(family.records).toEqual([expect.objectContaining(first)]);
+      expect(
+        screen.queryByRole("dialog"),
+        "The NAS still has only the first words; do not discard the revision",
+      ).not.toBeNull();
+      expect(editor.getByLabelText("内容")).toHaveValue(next.text);
+      expect(editor.getByLabelText("日期")).toHaveValue(next.occurredOn);
+      expect(editor.getByText(first.text)).toBeVisible();
+      if (result === "already edited") {
+        expect(editor.queryByRole("button", { name: "确认更新这条日记" })).toBeNull();
+        return;
+      }
+      await press(editor, "确认更新这条日记");
+      const patch = [`PATCH /api/v1/family/records/${id}`, { ...next, version: 1 }];
+      if (result === "unanswered") {
+        expect(await editor.findByText("没有收到 NAS 的答复，请核对原日记")).toBeVisible();
+        expect(within(editor.getByRole("region", { name: "原日记" })).getByText(next.text)).toBeVisible();
+        expect(editor.getByLabelText("内容")).toHaveValue(next.text);
+        expect(writes.slice(2)).toEqual([patch]); // reads can't close the draft, even when it matches
+        await press(editor, "确认更新这条日记");
+        expect(await editor.findByText("已经有人先保存了修改，请关闭后重新打开再改")).toBeVisible();
+        expect(writes.slice(2)).toEqual([patch, patch]); // never upgrade to the version just read
+      } else {
+        await closed();
+        expect(writes.slice(2)).toEqual([patch]);
+      }
+      expect(family.records).toEqual([expect.objectContaining({ id, version: 2, ...next })]);
+    },
+  );
+
+  it.each([
+    { name: "the original text was committed", committed: true, retry: first },
+    { name: "only the revised text is committed", committed: false, retry: next },
+  ])("finishes normally with one record when the retry matches: $name", async ({ committed, retry }) => {
+    let posts = 0;
+    const family: FamilyOptions = { records: [] };
+    serve(
+      family,
+      http.post(recordsPath, async ({ request, response }) => {
+        const input = await request.json();
+        posts++;
+        if (!family.records?.length && (posts > 1 || committed))
+          family.records = [familyRecord({ id, authorId: "user:mom", text: input.text, occurredOn: input.occurredOn })];
+        return posts === 1 ? response.untyped(lost()) : response(201).json(family.records![0]);
+      }),
+    );
+    openFamily();
+    const editor = await compose("日志");
+    putWords(editor, first);
+    await press(editor, "保存");
+    expect(await editor.findByText("没有收到 NAS 的答复，请核对列表")).toBeVisible();
+    putWords(editor, retry);
+    await press(editor, "保存");
+    await closed();
+    expect(family.records).toEqual([expect.objectContaining({ id, version: 1, ...retry })]);
+    const keys = writes.map(([, input]) => (input as FamilyRecordInput).requestKey);
+    expect(keys).toEqual([requestKey, keys[0]]);
+    expect(posts).toBe(2);
+  });
+
+  it("keeps the draft when the journal page cannot be displayed, and reads it again without saving", async () => {
+    let reads = 0;
+    const recent = familyRecord({ ...first });
+    serve(
+      {},
+      http.post(recordsPath, ({ response }) => response.untyped(HttpResponse.error())),
+      http.get(recordsPath, ({ request, response }) => {
+        if (new URL(request.url).searchParams.get("kind") !== "journal") return response(200).json({ records: [] });
+        if (++reads === 1) return response.untyped(HttpResponse.json({ records: [{ ...recent, occurredOn: null }] }));
+        return response(200).json({ records: [recent] });
+      }),
+    );
+    openFamily();
+    const editor = await compose("日志");
+    putWords(editor, next);
+    await press(editor, "保存");
+    expect(await editor.findByRole("button", { name: "重新读取" })).toBeEnabled();
+    expect(editor.getByLabelText("内容")).toHaveValue(next.text);
+    expect(editor.getByLabelText("日期")).toHaveValue(next.occurredOn);
+    await press(editor, "重新读取");
+    expect(await editor.findByRole("region", { name: "最近日志" })).toHaveTextContent(first.text);
+    expect(editor.getByLabelText("内容")).toHaveValue(next.text);
+    expect(editor.getByLabelText("日期")).toHaveValue(next.occurredOn);
+    expect(reads).toBe(2);
+    expect(writes).toHaveLength(1);
+  });
+
+  it("rereads the recent journal page in the open editor, not the inactive board or the write", async () => {
+    let pageReads = 0;
+    const older = { text: "补记春天的散步", occurredOn: "2026-04-01" };
+    const recent = familyRecord({ text: "昨天的散步", occurredOn: "2026-10-11" });
+    serve(
+      {},
+      http.post(recordsPath, ({ response }) => response.untyped(lost())),
+      http.get(recordsPath, ({ request, response }) => {
+        if (new URL(request.url).searchParams.get("kind") !== "journal") return response(200).json({ records: [] });
+        return ++pageReads === 1 ? response.untyped(lost()) : response(200).json({ records: [recent], next: "older" });
+      }),
+    );
+    const { ask } = openFamily();
+    const editor = await compose("日志");
+    putWords(editor, older);
+    ask({ board: "growth" });
+    await waitFor(() => expect(shownBoard()).toBe("成长"));
+    await press(editor, "保存");
+    expect(await editor.findByText("没有收到 NAS 的答复，列表也没有更新")).toBeVisible();
+    expect(pageReads).toBe(1);
+    expect(writes).toHaveLength(1);
+    await press(editor, "重新读取");
+    expect(await editor.findByText("没有收到 NAS 的答复，请核对列表")).toBeVisible();
+    expect(within(editor.getByRole("region", { name: "最近日志" })).getByText(recent.text)).toBeVisible();
+    expect(editor.queryByRole("button", { name: "重新读取" })).toBeNull();
+    expect(editor.getByLabelText("内容")).toHaveValue(older.text);
+    expect(editor.getByLabelText("日期")).toHaveValue(older.occurredOn);
+    expect(editor.getByRole("button", { name: "保存" })).toBeEnabled();
+    expect(pageReads).toBe(2);
+    expect(writes).toHaveLength(1); // absence from this page neither confirms nor repeats a write
+    await press(editor, "取消");
+    expect(await screen.findByRole("alertdialog", { name: "放弃未保存的内容？" })).toBeVisible();
   });
 });
 

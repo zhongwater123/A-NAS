@@ -22,6 +22,7 @@ import styles from "./family.module.css";
 import { decimal, kindLabels, today } from "./format";
 import { maxPhotos, toShared } from "./fromLibrary";
 import { Field, Thumb } from "./parts";
+import { useJournalSave } from "./useJournalSave";
 
 // The photo library's grid loads only when a member opens the picker.
 const LibraryPicker = lazy(() => import("./LibraryPicker").then((module) => ({ default: module.LibraryPicker })));
@@ -74,9 +75,10 @@ export function Composer({
   onSaved: (record: FamilyRecord) => void;
 }) {
   const family = useFamily();
-  const editing = draft.record;
   const kind = draft.kind;
   const key = useMemo(() => requestKey(), []);
+  const journal = useJournalSave(baby.id, family.userId, key, draft.record);
+  const editing = draft.record ?? journal.original;
   const [occurredOn, setOccurredOn] = useState(editing?.occurredOn ?? draft.milestone?.date ?? today());
   const [text, setText] = useState(editing?.text ?? draft.text ?? "");
   const [kept, setKept] = useState(editing?.photos ?? []);
@@ -115,7 +117,8 @@ export function Composer({
   ]);
   const [opened] = useState(filled);
   const dirty = filled !== opened || files.length > 0 || recording || Boolean(audio);
-  const [busy, setBusy] = useState(false);
+  const [saving, setBusy] = useState(false);
+  const busy = saving || journal.reading;
   const [progress, setProgress] = useState<number>();
   const [problem, setProblem] = useState("");
   const [warning, setWarning] = useState("");
@@ -225,11 +228,20 @@ export function Composer({
     return false;
   };
 
+  const photoCount = kept.length + files.length + picked.length;
+  const plainJournal = kind === "journal" && !photoCount && !editing?.photos.length;
+
   const save = async () => {
     if (busy || !check()) return;
     setBusy(true);
     setProblem("");
     try {
+      if (plainJournal) {
+        const row = await journal.save(text, occurredOn);
+        if (row) onSaved(row);
+        else setBusy(false);
+        return;
+      }
       if (kind === "recording") {
         if (editing) {
           onSaved(await updateRecord(editing.id, { text: text.trim(), occurredOn, version: editing.version }));
@@ -291,6 +303,7 @@ export function Composer({
         }
         onSaved(await updateRecord(editing.id, { ...input, version: editing.version }));
       } else {
+        if (kind === "journal") journal.sentWithPhotos();
         onSaved(
           await addRecord(baby.id, {
             ...input,
@@ -305,7 +318,6 @@ export function Composer({
     }
   };
 
-  const photoCount = kept.length + files.length + picked.length;
   const ready = (() => {
     switch (kind) {
       case "photos":
@@ -344,7 +356,7 @@ export function Composer({
       title={heading}
       container={family.container}
       busy={busy}
-      dirty={dirty}
+      dirty={dirty || Boolean(journal.original)}
       wide={kind === "photos" || kind === "journal"}
       onClose={onClose}
       footer={
@@ -360,11 +372,12 @@ export function Composer({
             取消
           </ModalClose>
           <button type="button" className={styles.fcPrimary} onClick={() => void save()} disabled={!ready || busy}>
-            {busy ? "正在保存…" : warning ? "仍然保存" : "保存"}
+            {saving ? "正在保存…" : journal.original ? "确认更新这条日记" : warning ? "仍然保存" : "保存"}
           </button>
         </>
       }
     >
+      {plainJournal && journal.feedback}
       {kind === "milestone" && !autoKey && (
         <>
           <Field label="发生了什么">
@@ -467,6 +480,7 @@ export function Composer({
           <input
             className={styles.fcInput}
             type="date"
+            disabled={plainJournal && busy}
             value={occurredOn}
             min={kind === "measurement" || kind === "vaccine" || kind === "milestone" ? baby.birthDate : undefined}
             max={today()}
@@ -485,6 +499,7 @@ export function Composer({
             <textarea
               className={`${styles.fcTextarea} ${kind === "journal" ? styles.writing : ""}`}
               rows={kind === "journal" ? 6 : 3}
+              disabled={plainJournal && busy}
               maxLength={5000}
               value={text}
               onChange={(event) => setText(event.target.value)}
@@ -500,7 +515,10 @@ export function Composer({
           )}
         </Field>
       )}
-      {kind !== "photos" && (kind === "journal" || kind === "milestone" || kind === "vaccine") && photoPicker}
+      {kind !== "photos" &&
+        !journal.original &&
+        (kind === "journal" || kind === "milestone" || kind === "vaccine") &&
+        photoPicker}
       {kind === "photos" && !editing && others.length > 0 && (
         <div className={styles.fcAlso}>
           {others.map((other) => (
