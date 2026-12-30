@@ -110,12 +110,12 @@
   - `GET /projects/{id}/song/audio` 播作品当前的歌（内置的或导入的），带 Range，不缓存（同一个地址的歌会换）。ETag 带上歌的身份（曲库的 `id` 或导入歌的内容哈希）、大小和修改时间，换回一首更早存下的歌也不会被当成没变而回答 304。
 - **成员音乐库**：`PUT /projects/{id}/song`（成员自己音乐库里的歌）初版不接，从契约里删掉，连同网页替身。
 - **剪辑风格**：
-  - 目录给四个预设（智能推荐、人物优先、风景优先、时间顺序）；
+  - 目录给四个预设（智能推荐、人物优先、风景优先、时间顺序），每个带 `open`，现在只有智能推荐为真（[决定](../decisions/2026-12-30-venus-styles-not-open.md)）。哪些开放只写在 [`domain.VenusStyles`](../../internal/videocut/domain/venuscatalog.go)：网页照它置灰，`PATCH /settings` 指定未开放的风格时回答 `validation_failed`（400），规划按 `domain.VenusOpenStyle` 换成智能推荐。已存的风格不改；
   - 设置加一个自定义文字字段，最多 100 字，因为它整段写进规划提示词；选哪个风格都生效；
   - 选“自定义”时风格 id 为 `custom`。
   - 2026-12-11 起网页不再给“自定义”和文字框（[决定](../decisions/2026-12-11-venus-acceptance-feedback.md)），契约不变；服务端照存文字，但 `VenusStylePrompt` 暂不把它写进提示词，“自定义”按智能推荐。
   - 风格怎么写进提示词见规格的[剪辑风格](../specs/venus-start-prepare.md#规则)，那句话由 [`domain.VenusStylePrompt`](../../internal/videocut/domain/venusstyle.go) 生成。
-  - 规划沿用剪辑中心的任务：[`domain.VenusPlanning`](../../internal/videocut/domain/venusstyle.go) 把风格换成任务设置的 `ask`（自定义停用期间，默认指令后只接所选风格那句话，成员写的字照存且不交给规划模型）与 `chronological`（只有时间顺序为真，见[决定](../decisions/2026-12-03-venus-style-shot-order.md)）。Venus 建规划任务时取这两项，歌和其余设置由任务自己定。两项随排片的请求给规划发起方（[按画面选片](../specs/venus-pick-by-pictures.md#规划发起方与剪辑中心)）；风格换成哪句话，测试读[样例](../../internal/videocut/domain/testdata/venus-style-planning.json)。
+  - 规划沿用剪辑中心的任务：[`domain.VenusPlanning`](../../internal/videocut/domain/venusstyle.go) 先把未开放的风格当成智能推荐，再由 `domain.VenusStylePlanning` 把风格换成任务设置的 `ask`（自定义停用期间，默认指令后只接所选风格那句话，成员写的字照存且不交给规划模型）与 `chronological`（只有时间顺序为真，见[决定](../decisions/2026-12-03-venus-style-shot-order.md)）。Venus 建规划任务时取这两项，歌和其余设置由任务自己定。两项随排片的请求给规划发起方（[按画面选片](../specs/venus-pick-by-pictures.md#规划发起方与剪辑中心)）；风格换成哪句话，测试读[样例](../../internal/videocut/domain/testdata/venus-style-planning.json)。
 - **比例**：新建作品固定以手动横屏开始，保留旧项目的自动模式。自动时由服务端按勾选的段的横竖多数算，横竖各半取横屏；成员选过之后变手动，不再重算。
 
 ### 4. 开始生成后用 tus 把原片传进相册
@@ -156,7 +156,7 @@
 | 接口或类型 | 改动 | 原因 |
 |---|---|---|
 | `VideoCutLocalFile`、`VideoCutProjectFile` | 加 `readFailed`；读取失败的段 `read` 也为 `true` | 读取失败算读完，服务端要分得出来，失败的段不上传 |
-| `VideoCutCatalog` | `songs` 去掉最多 3 首；每首加 `mood`、`highlightStart`、`pinned`；`styles` 改成四个预设 | 内置曲库 10 到 20 首，按情绪分组 |
+| `VideoCutCatalog` | `songs` 去掉最多 3 首；每首加 `mood`、`highlightStart`、`pinned`；`styles` 改成四个预设，2026-12-30 起每个带 `open` | 内置曲库 10 到 20 首，按情绪分组 |
 | `VideoCutSettings`、`PATCH /settings` | 加 `aspectMode`（`auto`/`manual`）与 `styleText`（≤100 字） | 比例自动与手动；自定义风格 |
 | `PUT /projects/{id}/song` | 删除 | 初版不接成员音乐库 |
 | `VideoCutProjectSummary` | 写明按 `updatedAt` 排，它只随成员的操作变，服务端自己推进的进度不改它；加封面的来源（首帧或成片首帧的秒数） | PRD“按最近修改排”；生成后封面是成片首帧 |

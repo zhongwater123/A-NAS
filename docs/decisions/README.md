@@ -107,6 +107,7 @@
 - [2026-12-25：剪辑中心：缺少本地模型时，任务自动等待还是停下等成员](2026-12-25-videocut-missing-model-waits.md)
 - [2026-12-29：Venus 精修页的推荐标签与搜索怎么做](2026-12-29-venus-candidate-tags.md)
 - [2026-12-29：剪辑中心：成片页的搜索怎样避开模型冷启动](2026-12-29-videocut-search-kept-warm.md)
+- [2026-12-30：Venus 的剪辑风格先只开放“智能推荐”](2026-12-30-venus-styles-not-open.md)
 
 ### 家庭待办
 

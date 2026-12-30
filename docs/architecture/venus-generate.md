@@ -17,7 +17,7 @@
 - 作品状态机、排队与让位：素材交齐时转生成中或排队中（`app/venusassets.go` 的 `arrived`），生成中的作品被删时排队最久的接上（`db/venus.go` 的 `StartQueuedVenus`）。
 - 规划授权：`POST /generate`、`/resume`、`/retry` 在 `protocol.PlanningRoutes` 里，anas-api 转发前登记。
 - 歌：内置曲库（`app/venussongs.go`，`catalog.json` 带每首的结构）、导入歌的分析，成片区间（类型 `domain.VenusSpan`，由 `domain.VenusFilmSpan` 算出：主歌起，到紧接的副歌止，切在重拍上）。开始生成后导入的歌被判不可用时，服务端在分析结束的 `finish` 里把作品设置快照里的歌换回导入前那首（`app/venussongs.go`，#719）。
-- 风格：`domain.VenusPlanning` 把风格换成规划的 `ask` 与 `chronological`。
+- 风格：`domain.VenusPlanning` 把风格换成规划的 `ask` 与 `chronological`，未开放的风格按智能推荐（[决定](../decisions/2026-12-30-venus-styles-not-open.md)）。
 - 首版的持久任务（[剪辑中心技术设计 · 持久任务](videocut-center.md#持久任务)）：`jobs`、`steps` 两张表，每步结果先落库，按 `input_key` 复用，可重试故障自动重试，等待不计次，可取消；规划经成员的 VNAS（[规划会话](videocut-planning-session.md)）。首版的“重试”是给停下等成员的任务用的，Venus 用不上，见下面“缺的”。
 - 契约（#842）：`VideoCutFailure`（步骤、原因、重试次数不设上限）、`VideoCutProgress.percent`（编排开始前不给）、`getVideoCutSongStructure`、`VideoCutTimeline`、`retryVideoCutProject`。
 
@@ -153,7 +153,7 @@
 - **`pick`**：等一轮 `venus-pictures-v1`。打分、去重的答案按画面、提示词版本与模型存在 `venus_picture_answers`，换歌、换长度、重新生成都不再打分；同一批画面被别的模型打过分也不混用。画面留好以后，`domain.VenusPickedFilmOf` 定长度（不够就换短一档）、切星标要的卡位、补分数次一等的，给出排片的请求；这一份依据存在这一轮名下（`plan_briefs`），`videocut_submit_film` 的答案按它校验（`domain.CheckVenusFilm`）。
 - **收下的答案自带依据**：长度、配乐、画面、留下的画面与分数、模型名，连同排片一起是 `pick` 这一步的结果。`arrange`、`GET /song`、时间线的配乐和导出都只读它，不重新推算。
 - **素材在途中少了或换了版本**：画面随之变，`venus-pictures` 与 `pick` 的键也变，重新核对画面和长度再排；换了版本的段照被删的处理（跳过、计数），剩下的画面用这个任务已存的分数与分组，不再问模型。
-- 风格仍经 `VenusPlanning` 进 `ask` 与 `chronological`，只影响排片，不影响打分。
+- 风格仍经 `VenusPlanning` 进 `ask` 与 `chronological`，只影响排片，不影响打分。两项是任务的快照，也进 `pick` 的键：做好的和正在生成的任务不变；失败的任务重试时按现在开放的风格改这两项（`planByOpenStyle`），有变化才重新排片，分析、画面和分数照用。
 
 ### 4. 填卡位在 Go 里写，生成与编辑共用
 
