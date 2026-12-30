@@ -9,7 +9,7 @@
 
 基线：`origin/videocut-center` 的 `a50d8c0f`（2026-12-07）。
 
-- **读的一侧已有**（第 10 步，#885）：`getVideoCutProxy` 经 [`venusmedia.go`](../../internal/videocut/app/venusmedia.go) 的 `Proxies` 接口打开代理片，支持 Range；`Options.Proxies` 为空时每段都回 `ErrProxyNotReady`。错误定义在 [`domain/venusproxy.go`](../../internal/videocut/domain/venusproxy.go)。契约里素材的 `proxy` 是可选的，网页没拿到时当作已转好（[决定](../decisions/2026-12-02-venus-cut-page.md#预览的代理片12-04)）。
+- **读的一侧已有**（第 10 步，#885）：`getVideoCutProxy` 经 [`venusmedia.go`](../../internal/videocut/app/venusmedia.go) 的 `Proxies` 接口打开代理片，支持 Range（不写结尾的 Range 每次最多回 2 MiB，不让长视频一直占着浏览器的连接，见[调查](../investigations/2026-12-08-videocut-preview-seeks.md)）；`Options.Proxies` 为空时每段都回 `ErrProxyNotReady`。错误定义在 [`domain/venusproxy.go`](../../internal/videocut/domain/venusproxy.go)。契约里素材的 `proxy` 是可选的，网页没拿到时当作已转好（[决定](../decisions/2026-12-02-venus-cut-page.md#预览的代理片12-04)）。
 - **网页只拉一次**：播放器 [`model/player.ts`](../../web/src/videocut/model/player.ts) 的 `load` 给每个镜头设一次地址；拿到 409 后不会再拉，10 秒后报“这段画面加载失败”，只有成员点“重试”才重拉。所以代理片晚一点转好，网页也看不到，要补网页一侧（决策 7）。
 - **视频交来的时点**：上传的视频经 `AddVenusAsset`，成片页新加的经 `addCutVenusAsset`（[`venusassets.go`](../../internal/videocut/app/venusassets.go)），这时 `venus_files` 记下 `asset_id` 与 `object_id`（#852 J1）。读原片照 `frameOf` 的做法：用项目授权 `grants.Open(grantID, assetID)` 打开，核对 `object_id`（这行 `object_id` 为空时不比）。
 - **同一个资产可能交来两次**：网页上传带 `reuse`（[`model/album.ts`](../../web/src/videocut/model/album.ts)），相册遇到内容相同的文件返回已有的资产（[`photos/uploads.go`](../../internal/photos/uploads.go) 的 `Reuse`）。所以同一项目里两个内容相同的本机文件会拿到同一个 `asset_id`；`AddVenusAsset` 不查重，只有 `addCutVenusAsset` 用 `holds` 查。

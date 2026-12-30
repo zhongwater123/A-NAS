@@ -66,8 +66,9 @@ type VenusCatalogEntry struct {
 	// (高潮起点人工核对); it must be on a beat. Without it VenusHighlight.
 	HighlightStart *float64                  `json:"highlightStart,omitempty"`
 	Structure      videocutcompute.Structure `json:"structure"`
-	// Energy samples the whole recording at equal intervals. Keep the
-	// display curve out of Structure, which is part of the generation key.
+	// Energy samples the whole recording at equal intervals: the film page's
+	// waveform, and what VenusByLoudness finds the choruses by. Keep the
+	// curve out of Structure, which is part of the generation key.
 	Energy []float64 `json:"energy,omitempty"`
 }
 
@@ -221,13 +222,6 @@ func builtinSong(entry VenusCatalogEntry) (VenusBuiltinSong, error) {
 	if len(downbeats) < 2 || downbeats[1] > entry.Duration {
 		return invalid("needs at least two downbeats within the recording")
 	}
-	highlight := VenusHighlight(entry.Structure, entry.Duration)
-	if entry.HighlightStart != nil {
-		highlight = *entry.HighlightStart
-		if !OnBeat(entry.Structure.Beats, highlight) || highlight < 0 || highlight >= entry.Duration {
-			return invalid("has a highlight that is not on a beat within the song")
-		}
-	}
 	if len(entry.Energy) > 10000 {
 		return invalid("has more than 10000 energy samples")
 	}
@@ -236,7 +230,15 @@ func builtinSong(entry VenusCatalogEntry) (VenusBuiltinSong, error) {
 			return invalid("has energy outside 0 to 1")
 		}
 	}
-	song := VenusBuiltinSong{File: entry.File, Span: VenusSpan{End: entry.Duration}, Structure: entry.Structure, energy: entry.Energy}
+	structure := VenusByLoudness(entry.Structure, entry.Energy, entry.Duration/float64(max(len(entry.Energy), 1)))
+	highlight := VenusHighlight(structure, entry.Duration)
+	if entry.HighlightStart != nil {
+		highlight = *entry.HighlightStart
+		if !OnBeat(entry.Structure.Beats, highlight) || highlight < 0 || highlight >= entry.Duration {
+			return invalid("has a highlight that is not on a beat within the song")
+		}
+	}
+	song := VenusBuiltinSong{File: entry.File, Span: VenusSpan{End: entry.Duration}, Structure: structure, energy: entry.Energy}
 	song.ID, song.Title, song.Duration = entry.ID, strings.TrimSpace(entry.Title), entry.Duration
 	song.Mood, song.HighlightStart, song.Pinned = strings.TrimSpace(entry.Mood), highlight, entry.Pinned
 	return song, nil

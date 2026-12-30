@@ -70,8 +70,8 @@
    scripts/videocut-catalog.py <歌曲目录> <歌单.json> <输出目录>
    ```
 
-   - 预期：输出 `<输出目录>/catalog.json: <首数> songs`。输出目录里是 `catalog.json` 和按 `id` 改了名的原曲。脚本用 `ffprobe` 量每首歌的时长，用 `ffmpeg` 量每 0.1 秒的音量（`energy`，成片页的波形）。
-   - 已装的曲库没有 `energy` 时，成片页的音乐轨显示“波形加载失败”，不影响播放和导出。不用重新生成：把目标机器的曲库目录拷出来，运行 `scripts/videocut-catalog.py --energy <曲库目录>` 补上，再按下面的步骤装回去。
+   - 预期：输出 `<输出目录>/catalog.json: <首数> songs`。输出目录里是 `catalog.json` 和按 `id` 改了名的原曲。脚本用 `ffprobe` 量每首歌的时长，用 `ffmpeg` 量每 0.1 秒的音量（`energy`，成片页的波形，也用来[找副歌](../specs/venus-pick-by-pictures.md#1-三种长度)）。
+   - 已装的曲库没有 `energy` 时，成片页的音乐轨显示“波形加载失败”，副歌只按 allin1 的标注，不影响播放和导出。不用重新生成：把目标机器的曲库目录拷出来，运行 `scripts/videocut-catalog.py --energy <曲库目录>` 补上，再按下面的步骤装回去。
    - **先更新剪辑服务，再装带 `energy` 的曲库。** 旧版剪辑服务不认识这一项，会拒绝整份清单（日志里 `the song catalog is not served`）。软件退回旧版时，曲库也要换回没有 `energy` 的备份。
 4. **装到开发机**：停掉 anas-api，删掉 `<数据卷>/videocut/catalog/` 里的演示曲库，把输出目录里的文件复制进去，再启动 anas-api。
 5. **装到演示机**：把输出目录传到共享开发服务器。新曲库先装进旁边的 `catalog.new/`，装完整了才把旧的 `catalog/` 改名成带时间的备份、把新的改名就位；中间任何一步失败，旧曲库原样不动，也不会重启：

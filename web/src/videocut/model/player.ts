@@ -1,10 +1,13 @@
 // The film page's preview engine (M6-1; docs/architecture/venus-cut.md,
 // decision 1). Nothing is rendered: the song plays in one <audio>, and its
 // time, less where in the song the film starts, is the playhead. The front
-// and next pictures take turns. The next waits at its in point, so the turn
-// is made on the song's time, without waiting for a seek. The song never
-// waits for a picture: a shot whose video has not loaded, or cannot be,
-// shows grey and 加载中 while the song goes on.
+// and next pictures take turns. The next waits at its in point, or where its
+// transition starts, so the turn is made on the song's time, without waiting
+// for a seek. While the film plays, the shots after the next are loaded too,
+// one at a time and only once those two have what they need (prepareAhead): a
+// bar is not always long enough to load a shot in. The song never waits for a
+// picture: a shot whose video has not loaded, or cannot be, shows grey and
+// 加载中 while the song goes on.
 //
 // What plays is each video's preview proxy, made by the server ahead of time,
 // which may take minutes after the video is uploaded. Whether it is made is
@@ -36,12 +39,17 @@ const DRIFT = 0.3;
 // 60fps video is the one at 0.9167s, and at 24fps up to 42ms before.
 const FRAME_SLACK = 0.05;
 // How long before a transition the next shot's picture is moved from its in
-// point, where a click finds it, to where the transition has it come in.
+// point, where a click finds it, to where the transition has it come in, at
+// the latest: sooner once the shot in front has enough.
 const EARLY = 1;
 // How long after its seek is done a picture at the time jumped to is taken
 // as showing it when the browser tells no frame of it (not called for a
 // hidden <video>).
 const SETTLE = 100;
+// How many shots after the next are loaded while the film plays. With the
+// shot in front, the one it came from in a transition and the next, they
+// leave one of the six pictures to spare.
+const AHEAD = 2;
 
 // A jump's picture in front, seeking to at: until the browser shows its
 // frame there, the frame it has is not the shot's (#952: waiting at its in
@@ -133,6 +141,7 @@ interface Picture {
   // shot of the same video keeps the address but not the frame: until its
   // seek is done, what shows is the shot before (#919 review).
   framed: boolean;
+  sentTo?: number; // where in its video it was last sent to wait for its shot (load, comeIn)
 }
 
 // hasFrame is whether a picture has the frame at its current time loaded.
@@ -143,6 +152,11 @@ const hasFrame = (picture: Picture) =>
 // has not failed. The video list may have said its proxy was not made long
 // after it was; a picture that loaded all the same is not loaded again.
 const loadedWell = (picture: Picture) => !picture.failed && (picture.framed || hasFrame(picture));
+
+// entry is where in its video a shot is first seen as the film plays: where
+// its transition has it come in, or its in point.
+const entry = (shot: Shot) =>
+  shot.transition ? (runAt(shot, shot.start - shot.transition.duration / 2) ?? shot.from) : shot.from;
 
 const halt = (element: HTMLMediaElement) => {
   if (!element.paused) element.pause();
@@ -342,12 +356,16 @@ export class FilmPlayer {
     // The song is the clock, and others may stop or start it: a media key,
     // the system's media controls, a headset's button. Paused or played
     // from outside, the film follows; the player's own pause and play have
-    // already set playing by the time these come.
+    // already set playing by the time these come. They come late: paused and
+    // played again at once, the song plays by the time its pause is told.
+    // What counts is what the song does now. Following each as told, the
+    // player would pause for the first and play for the second, which tells
+    // both again, without end.
     on(audio, "pause", () => {
-      if (this.view.playing) this.pause();
+      if (this.view.playing && audio.paused) this.pause();
     });
     on(audio, "play", () => {
-      if (this.view.playing) return;
+      if (this.view.playing || audio.paused) return;
       if (this.film) this.play();
       else halt(audio);
     });
@@ -462,7 +480,7 @@ export class FilmPlayer {
     const audio = this.audio;
     if (!film || !audio || this.view.playing) return;
     for (const picture of this.pictures) {
-      if (!this.inUse(picture) && this.loading(picture)) this.unload(picture);
+      if (!this.inUse(picture) && !this.isAhead(picture) && this.loading(picture)) this.unload(picture);
     }
     // Played to the end, it stays on the last frame; played again from
     // there, it starts from the beginning (the product manager's decision
@@ -665,12 +683,18 @@ export class FilmPlayer {
       this.showing = key;
       this.shown = index;
       this.layLater = undefined;
-      const behind = next && this.pictureFor(film.workId, next, next.from, prepared, turned, leaving);
+      // Played on, it waits where it comes in; laid by a jump or while
+      // paused, at its in point, where a click finds it.
+      const waitsAt = !jump && this.view.playing ? entry : (coming: Shot) => coming.from;
+      const behind = next && this.pictureFor(film.workId, next, waitsAt(next), prepared, turned, leaving);
       this.next = behind;
       for (const picture of this.pictures) {
         if (picture === turned || picture === leaving) continue;
         halt(picture.element);
         if (picture === behind || picture === keep || picture.proxy === undefined) continue;
+        // Played on into this shot, one loading for a shot soon to come goes
+        // on. After a jump the shot jumped to has the network to itself.
+        if (!jump && this.view.playing && this.isAhead(picture)) continue;
         // Leave at most the previous foreground transfer in flight while
         // paused so a quick return to it keeps the already decoded frame.
         const returning = !this.view.playing && picture === previous && hasFrame(picture);
@@ -686,7 +710,7 @@ export class FilmPlayer {
         const laying = ++this.laid;
         layBehind = () => {
           if (laying !== this.laid || this.next !== behind || this.pictures[this.view.visible] === behind) return;
-          this.load(behind, next, { next: true, again: retryBehind });
+          this.load(behind, next, { next: true, again: retryBehind, at: waitsAt(next) });
         };
         // The picture on screen may be the one the next shot is best laid
         // in (A, B, A: its video is here). Laid at once, it would show the
@@ -740,9 +764,11 @@ export class FilmPlayer {
     Object.assign(into.element.style, styles.into);
   }
 
-  // comeIn is the next shot's transition once the song is in it. Up to EARLY
-  // before, it moves the shot's picture to where the transition starts, but
-  // not one still on screen, held through a jump (layLater). One the song has
+  // comeIn is the next shot's transition once the song is in it. Before, it
+  // moves a picture laid at its in point (while paused, or by a jump) to
+  // where the transition starts, but not one still on screen, held through a
+  // jump (layLater). The video may not be loaded there, so it is moved as
+  // soon as the shot in front can spare the network. One the song has
   // left behind there (its seek took longer, or the picture in front had no
   // frame) goes to its in point and waits for the song (run).
   private comeIn(t: number): Blend | undefined {
@@ -763,10 +789,13 @@ export class FilmPlayer {
       }
       return { out, into, leaving, coming, transition };
     }
-    const from = runAt(coming, starts);
-    if (t >= starts - EARLY && from !== undefined && Math.abs(into.element.currentTime - from) > SAME) {
-      into.element.currentTime = from;
-    }
+    const from = entry(coming);
+    const due = t >= starts - EARLY || this.hasEnough(out);
+    // Sent once: a video whose first picture is a little after 0 stands at
+    // that when sent to 0, and by its time would be sent there on every tick.
+    if (!due || into.sentTo === from) return;
+    into.sentTo = from;
+    if (Math.abs(into.element.currentTime - from) > SAME) into.element.currentTime = from;
   }
 
   // run keeps the picture of a transition that is not in front with the song.
@@ -1012,13 +1041,63 @@ export class FilmPlayer {
     return picture.proxy !== undefined && picture.element.networkState === HTMLMediaElement.NETWORK_LOADING;
   }
 
+  // ahead is the shots after the next that are loaded while the film plays.
+  private ahead(): readonly Shot[] {
+    return this.film?.shots.slice(this.shown + 2, this.shown + 2 + AHEAD) ?? [];
+  }
+
+  private isAhead(picture: Picture) {
+    return picture.shot !== undefined && this.ahead().some((shot) => keyOf(shot) === picture.shot);
+  }
+
+  // hasEnough is whether a picture needs the network no more than it gets:
+  // the browser expects to play it through, or has stopped loading it.
+  private hasEnough(picture: Picture) {
+    return (
+      picture.failed ||
+      picture.element.readyState >= HTMLMediaElement.HAVE_ENOUGH_DATA ||
+      (picture.framed && !this.loading(picture))
+    );
+  }
+
+  // While the film plays, load the shots after the next, one at a time and
+  // the soonest first, once the shot in front and the next have enough.
+  // Loaded only as the next shot, a video had one shot's time to come, about
+  // a bar of the song, and the cut to one that took longer was seen late.
+  // Each is loaded from where it comes in (comeIn).
+  private prepareAhead() {
+    const film = this.film;
+    const front = this.pictures[this.view.front];
+    if (!film || !front || this.offline || this.dragging || this.layLater || !this.hasEnough(front)) return;
+    if (this.next && this.proxyOf(film.shots[this.shown + 1]) === "ready" && !this.hasEnough(this.next)) return;
+    const laidFor = (shot: Shot) => this.pictures.find((picture) => picture.shot === keyOf(shot));
+    const shot = this.ahead().find((coming) => {
+      const laid = laidFor(coming);
+      return this.proxies.get(coming.assetId) === "ready" && !(laid && this.hasEnough(laid));
+    });
+    if (!shot || laidFor(shot)) return; // all have enough, or the soonest that has not is loading
+    const proxy = proxyURL(film.workId, shot.assetId);
+    const spares = this.pictures.filter(
+      (picture) => !this.inUse(picture) && picture !== this.pictures[this.view.visible] && !this.isAhead(picture),
+    );
+    const spare =
+      spares.find((picture) => picture.proxy === proxy && loadedWell(picture)) ??
+      spares.find((picture) => picture.proxy === undefined || picture.failed) ??
+      spares.sort((a, b) => a.used - b.used)[0];
+    if (!spare) return;
+    this.load(spare, shot, { at: entry(shot) });
+    spare.used = ++this.pictureUse;
+  }
+
   // While paused, the visible part is where the next click can land. Prepare
   // one ready proxy at a time once the active requests no longer need the network.
+  // While playing, what comes next is (prepareAhead).
   private preparePart() {
+    if (this.view.playing) return this.prepareAhead();
     const film = this.film;
     const part = film?.shots[this.shown]?.part;
     const front = this.pictures[this.view.front];
-    if (!film || part === undefined || !front || this.view.playing || this.offline || this.dragging) return;
+    if (!film || part === undefined || !front || this.offline || this.dragging) return;
     const nextNeedsFrame =
       this.next && !this.next.failed && this.proxyOf(film.shots[this.shown + 1]) === "ready" && !hasFrame(this.next);
     if (!hasFrame(front) || nextNeedsFrame || this.pictures.some((picture) => this.loading(picture))) {
@@ -1077,14 +1156,16 @@ export class FilmPlayer {
     picture.framed = false;
     picture.prefetched = false;
     picture.retried = undefined;
+    picture.sentTo = undefined;
     releaseMedia(picture.element);
   }
 
-  // load readies a picture for a shot, waiting at its in point. Again (重试,
-  // or its proxy made at last), its address takes a new query, so the
-  // browser loads it anew. The next shot's is asked for as a prefetch while
-  // its proxy is not known to be made; made, it takes the address the shot
-  // watched would, and the browser keeps one copy of the video.
+  // load readies a picture for a shot, waiting at its in point, or at where
+  // it is told. Again (重试, or its proxy made at last), its address takes a
+  // new query, so the browser loads it anew. The next shot's is asked for as
+  // a prefetch while its proxy is not known to be made; made, it takes the
+  // address the shot watched would, and the browser keeps one copy of the
+  // video.
   private load(picture: Picture, shot: Shot, { again = false, next = false, at = shot.from } = {}) {
     const film = this.film;
     if (!film) return;
@@ -1129,6 +1210,7 @@ export class FilmPlayer {
     picture.part = shot.part;
     element.defaultPlaybackRate = rateOf(shot);
     element.playbackRate = rateOf(shot);
+    picture.sentTo = at;
     if (!waiting) element.currentTime = at;
   }
 

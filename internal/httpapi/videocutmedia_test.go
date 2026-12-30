@@ -110,7 +110,18 @@ func TestVideoCutServesItsVideosFramesAndProxies(t *testing.T) {
 	if part := owner.do(http.MethodGet, path+"/assets/asset:a/proxy", "", map[string]string{"Range": "bytes=3-5"}, http.StatusPartialContent); part.Body.String() != "mp4" {
 		t.Fatalf("part = %q", part.Body)
 	}
+	if rest := owner.do(http.MethodGet, path+"/assets/asset:a/proxy", "", map[string]string{"Range": "bytes=3-"}, http.StatusPartialContent); rest.Body.String() != "mp4 proxy" {
+		t.Fatalf("rest = %q", rest.Body)
+	}
 	owner.do(http.MethodGet, path+"/assets/asset:a/proxy", "", map[string]string{"Range": "bytes=100-"}, http.StatusRequestedRangeNotSatisfiable)
+	// A long one, asked for with no end, comes in pieces of 2 MiB.
+	if err := os.Truncate(proxy, 3<<20); err != nil {
+		t.Fatal(err)
+	}
+	piece := owner.do(http.MethodGet, path+"/assets/asset:a/proxy", "", map[string]string{"Range": "bytes=0-"}, http.StatusPartialContent)
+	if says := piece.Header().Get("Content-Range"); says != "bytes 0-2097151/3145728" || piece.Body.Len() != 2<<20 {
+		t.Fatalf("piece = %d bytes, Content-Range %q", piece.Body.Len(), says)
+	}
 	// The next shot's, fetched ahead of playing it.
 	owner.do(http.MethodGet, path+"/assets/asset:a/proxy?prefetch=1", "", nil, http.StatusOK)
 	for asset, code := range map[string]string{"asset:b": "proxy_not_ready", "asset:c": "proxy_failed"} {

@@ -105,6 +105,8 @@ type analyzer struct {
 	fails bool
 	songs int
 	read  []int
+	// loudness is the curve found, or three values when nil.
+	loudness []float32
 }
 
 func (a *analyzer) Analyze(_ context.Context, stereo, mono *os.File, whole <-chan error) (domain.Analysis, error) {
@@ -131,9 +133,13 @@ func (a *analyzer) Analyze(_ context.Context, stereo, mono *os.File, whole <-cha
 	for t := 0.0; t <= 200; t += 2 {
 		downbeats = append(downbeats, t)
 	}
+	loudness := a.loudness
+	if loudness == nil {
+		loudness = []float32{0.1, 0.2, 0.1}
+	}
 	return domain.Analysis{Structure: videocutcompute.Structure{Model: "stand-in", BPM: 120, Beats: downbeats, Downbeats: downbeats,
 		Segments: []videocutcompute.Section{{Start: 0, End: 40, Label: "verse"}, {Start: 40, End: 80, Label: "chorus"}, {Start: 80, End: 200, Label: "outro"}}},
-		Loudness: []float32{0.1, 0.2, 0.1}}, nil
+		Loudness: loudness}, nil
 }
 
 // cutter stands in for the compute Worker's music operation.
