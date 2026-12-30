@@ -40,6 +40,12 @@ func localFile(name string, day int) domain.VenusLocalFile {
 	return file
 }
 
+func undatedFile(name string) domain.VenusLocalFile {
+	file := localFile(name, 1)
+	file.TakenAt = ""
+	return file
+}
+
 func failedFile(name string) domain.VenusLocalFile {
 	return domain.VenusLocalFile{Name: name, Size: 1000, ModifiedAt: venusModified, ReadFailed: true}
 }
@@ -201,12 +207,12 @@ func TestVenusProjectNameIsAssignedOnceAndRenamableWhileUploading(t *testing.T) 
 		t.Fatalf("selection: %v %q", err, selected.Name)
 	}
 	first = e.add(owner, first.ID, localFile("c.mov", 4))
-	if first.Name != selected.Name {
-		t.Fatal(first.Name)
+	if first.Name != "11月2日至7日·3天" {
+		t.Fatalf("read: %q", first.Name)
 	}
 	second := e.create(owner, "k2", localFile("d.mov", 2))
 	bobs := e.create("user:bob", "k2", localFile("d.mov", 2))
-	if second.Name != "新的旅行 2" || bobs.Name != "新的旅行 1" {
+	if second.Name != "11月2日" || bobs.Name != "11月2日" {
 		t.Fatalf("names = %q, %q", second.Name, bobs.Name)
 	}
 	current, err := e.store.GenerateVenus(ctx, owner, first.ID, "g")
@@ -222,20 +228,106 @@ func TestVenusProjectNameIsAssignedOnceAndRenamableWhileUploading(t *testing.T) 
 		}
 		return work
 	}
-	if got := rename("  新的旅行 1   "); !got.Updated.Equal(current.Updated) {
+	if got := rename("  11月2日至7日·3天   "); !got.Updated.Equal(current.Updated) {
 		t.Fatal("an unchanged name changed the edit time")
 	}
 	if got := rename(second.Name); got.Name != second.Name || !got.Updated.After(current.Updated) {
 		t.Fatalf("duplicate name or edit time: %+v", got)
 	}
 	rename("新的旅行 7")
-	if name := e.create(owner, "k3", localFile("f.mov", 2)).Name; name != "新的旅行 8" {
+	if name := e.create(owner, "k3", undatedFile("f.mov")).Name; name != "新的旅行 8" {
 		t.Fatal(name)
 	}
 	for _, name := range []string{"  ", strings.Repeat("雪", 61), "a\nb"} {
 		if _, err := e.store.SetVenusSettings(ctx, owner, first.ID, app.VenusSettingsChange{Name: &name}); !errors.Is(err, domain.ErrInvalid) {
 			t.Fatalf("%q: %v", name, err)
 		}
+	}
+}
+
+// Local files are read after their project is made: it takes its days once,
+// when all are read, and never in place of a name the member gave.
+func TestAVenusProjectIsNamedByItsDaysOnceItsFilesAreRead(t *testing.T) {
+	e := newVenusEnv(t)
+	const owner = "user:alice"
+	named := func(what string, project domain.VenusProject, want string) {
+		t.Helper()
+		if project.Name != want {
+			t.Fatalf("%s: %q, want %q", what, project.Name, want)
+		}
+	}
+	rename := func(id, name string) {
+		t.Helper()
+		if _, err := e.store.SetVenusSettings(t.Context(), owner, id, app.VenusSettingsChange{Name: &name}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	first := e.create(owner, "one", localFile("a.mov", 0), localFile("b.mov", 0))
+	named("made", first, "新的旅行 1")
+	named("one of two read", e.add(owner, first.ID, localFile("a.mov", 2)), "新的旅行 1")
+	named("all read", e.add(owner, first.ID, localFile("b.mov", 3)), "11月2日至3日·2天")
+	named("more added", e.add(owner, first.ID, localFile("c.mov", 9)), "11月2日至3日·2天")
+	changed, err := e.store.SelectVenusFiles(t.Context(), owner, first.ID, []app.VenusSelection{choose(first.Files[0].ID, no(), nil)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	named("one deselected", changed, "11月2日至3日·2天")
+
+	// The same days take a number; the create told again makes no other.
+	files := []domain.VenusLocalFile{localFile("a.mov", 2), localFile("b.mov", 3)}
+	second := e.create(owner, "two", files...)
+	named("the same days", second, "11月2日至3日·2天 2")
+	again, created, err := e.store.CreateVenusProject(t.Context(), owner, "two", files)
+	if err != nil || created || again.ID != second.ID {
+		t.Fatalf("again: %v %v %s", err, created, again.ID)
+	}
+	named("again", again, "11月2日至3日·2天 2")
+
+	// Renamed while importing, even to the name it had, it keeps that.
+	for i, name := range []string{"云南", "新的旅行 1"} {
+		project := e.create(owner, fmt.Sprint("renamed", i), localFile("a.mov", 0))
+		named("importing", project, "新的旅行 1")
+		rename(project.ID, name)
+		named("read after "+name, e.add(owner, project.ID, localFile("a.mov", 2)), name)
+	}
+
+	// Without a day it stays as it is, and a later video's does not name it.
+	undated := e.create(owner, "undated", undatedFile("a.mov"), failedFile("b.mov"))
+	named("undated", undated, "新的旅行 2")
+	named("a dated one added", e.add(owner, undated.ID, localFile("c.mov", 2)), "新的旅行 2")
+
+	// The page went away: the sweep settles it on what was read.
+	lapsed := e.create(owner, "lapsed", localFile("a.mov", 12), localFile("b.mov", 0))
+	named("importing", lapsed, "新的旅行 3")
+	e.sweepAfter(app.VenusReportTimeout + time.Second)
+	named("swept", e.project(owner, lapsed.ID), "11月12日")
+}
+
+func TestAFolderNamesItsVenusProjectForGood(t *testing.T) {
+	e := newVenusEnv(t)
+	project, _, err := e.store.CreateVenusProjectWithImport(t.Context(), "user:alice", "k", "", "云南", []domain.VenusLocalFile{localFile("a.mov", 0)})
+	if err != nil || project.Name != "云南" {
+		t.Fatalf("%v %q", err, project.Name)
+	}
+	if project = e.add("user:alice", project.ID, localFile("a.mov", 2)); project.Name != "云南" {
+		t.Fatalf("read: %q", project.Name)
+	}
+}
+
+// A NAS video's time comes in UTC: its day is the member's.
+func TestAVenusProjectIsNamedInTheMembersTimeZone(t *testing.T) {
+	e := newVenusEnv(t)
+	file := localFile("a.mov", 2)
+	file.TakenAt = "2026-11-06T22:30:00Z"
+	for zone, want := range map[string]string{"Asia/Shanghai": "11月7日", "America/New_York": "11月6日"} {
+		project, _, err := e.store.CreateVenusWithSources(t.Context(), "user:"+zone, "", "k", "", "", zone, []domain.VenusLocalFile{file})
+		if err != nil || project.Name != want {
+			t.Errorf("%s: %v %q, want %q", zone, err, project.Name, want)
+		}
+	}
+	if _, _, err := e.store.CreateVenusWithSources(t.Context(), "user:nowhere", "", "k", "", "", "../Nowhere", []domain.VenusLocalFile{file}); err != nil {
+		t.Errorf("an unknown zone refused the project: %v", err)
 	}
 }
 

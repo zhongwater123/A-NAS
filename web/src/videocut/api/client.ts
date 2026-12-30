@@ -67,10 +67,21 @@ export const getProject = (projectId: string, signal?: AbortSignal) =>
     }),
   );
 
+// A folder's name the server does not take as a project's (a line break or a
+// slash, which other systems allow): the import goes on without it.
+const usableName = (name?: string) => !!name?.trim() && !/[/\\\r\n\0]/.test(name);
+
 export const createProject = (files: LocalFile[], importDraftId?: string, key = requestKey(), folderName?: string) =>
   call(
     client.POST("/api/v1/videocut/projects", {
-      body: { requestKey: key, files, importDraftId, ...(folderName ? { folderName } : {}) },
+      body: {
+        requestKey: key,
+        files,
+        importDraftId,
+        ...(usableName(folderName) ? { folderName } : {}),
+        // The day of a NAS video, whose time comes in UTC, is the member's.
+        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      },
     }),
   );
 

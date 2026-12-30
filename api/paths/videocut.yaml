@@ -71,7 +71,8 @@
             required: [requestKey, files]
             properties:
               requestKey: { $ref: "../components/videocut.yaml#/schemas/VideoCutRequestKey" }
-              folderName: { type: string, minLength: 1, maxLength: 255, description: "Only the top-level folder name when importing one folder alone. Otherwise omit it for 新的旅行 N." }
+              folderName: { type: string, minLength: 1, maxLength: 255, description: "The folder's name when every video comes from one: the outermost folder imported from the computer, or the NAS folder that holds them all. Otherwise omit it: the project is named by the days its videos were shot, once all are read, or 新的旅行 N without any." }
+              timeZone: { type: string, maxLength: 64, description: "The browser's IANA time zone, for the day of a video whose time has no offset of its own. One the device does not know counts as omitted: the device's own is used." }
               importDraftId: { type: string, pattern: '^import:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$', description: "Browser import events already submitted for this draft belong to the new project." }
               files: { type: array, minItems: 1, description: "200 files at most in a project: more is too_many_files (422), not validation_failed, so the page can say why.", items: { $ref: "../components/videocut.yaml#/schemas/VideoCutLocalFile" } }
     responses:

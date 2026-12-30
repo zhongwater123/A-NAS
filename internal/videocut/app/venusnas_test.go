@@ -61,7 +61,7 @@ func TestVenusNASAdmissionChecksRevisionAndAccess(t *testing.T) {
 	ctx := t.Context()
 	f := nasClip(e.lib, "draft.mp4", "c")
 	create := func(key string) (domain.VenusProject, bool, error) {
-		return e.store.CreateVenusWithSources(ctx, nasAlice, "alice", key, "", "", []domain.VenusLocalFile{f})
+		return e.store.CreateVenusWithSources(ctx, nasAlice, "alice", key, "", "", "", []domain.VenusLocalFile{f})
 	}
 	f.Size++
 	if _, _, err := create("changed"); !errors.Is(err, domain.ErrAssetsRefused) {
@@ -108,7 +108,7 @@ func TestVenusNASGrantWithoutItsProjectIsRevoked(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.store.Exec(t, "CREATE TRIGGER fault BEFORE INSERT ON venus_projects BEGIN SELECT RAISE(ABORT, 'injected failure'); END")
-	if _, _, err := e.store.CreateVenusWithSources(ctx, nasAlice, "alice", "draft", "", "", []domain.VenusLocalFile{f}); err == nil {
+	if _, _, err := e.store.CreateVenusWithSources(ctx, nasAlice, "alice", "draft", "", "", "", []domain.VenusLocalFile{f}); err == nil {
 		t.Fatal("the project was kept")
 	}
 	e.store.Exec(t, "DROP TRIGGER fault")
@@ -211,7 +211,7 @@ func TestVenusNASRealFFmpegExport(t *testing.T) {
 		r.videos[asset.ID] = v
 		files = append(files, domain.VenusLocalFile{Name: name, Size: info.Size(), ModifiedAt: info.ModTime().Truncate(time.Millisecond), NASAssetID: asset.ID, Read: true})
 	}
-	draft, _, err := e.store.CreateVenusWithSources(ctx, nasAlice, "alice", "nas-only", "", "", files)
+	draft, _, err := e.store.CreateVenusWithSources(ctx, nasAlice, "alice", "nas-only", "", "", "", files)
 	if err != nil {
 		t.Fatal(err)
 	}

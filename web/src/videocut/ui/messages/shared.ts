@@ -30,8 +30,7 @@ export const shared = {
   loading: "正在读取…",
   tooManyRetries: "多次失败，请联系我们",
   queued: "排队中 · 上一条完成后自动开始",
-  // A clip without a day (lib/days.ts). The server names projects in the
-  // same words (domain.VenusName): change both.
+  // A clip without a day (lib/days.ts).
   unknownDay: "未知日期",
   // Why making the film failed (M5-3), and why an export did (M9-4).
   failure: {

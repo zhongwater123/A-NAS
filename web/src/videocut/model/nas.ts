@@ -173,19 +173,27 @@ export function nasPreviewQuery(client: QueryClient, asset?: string) {
 /**
  * createNasImport gives videos of the NAS to a project, or makes one of them
  * (work undefined). The same videos tried again keep their request key, so a
- * project is not made twice. NAS sources have already been probed: they
+ * project is not made twice. folderName is the folder that holds them all,
+ * which names the project. NAS sources have already been probed: they
  * never enter localImport's browser file pool, so a reopened NAS draft needs
  * no file selection. It answers the project, or undefined when the session
  * changed meanwhile.
  */
 export function createNasImport() {
   let pending: { selection: string; key: string } | undefined;
-  return async (client: QueryClient, work: Project | undefined, videos: NasVideo[]): Promise<Project | undefined> => {
+  return async (
+    client: QueryClient,
+    work: Project | undefined,
+    videos: NasVideo[],
+    folderName?: string,
+  ): Promise<Project | undefined> => {
     const session = currentSessionEpoch();
     const files = videos.map((v) => v.file);
-    const selection = JSON.stringify([session, files]);
+    const selection = JSON.stringify([session, files, folderName]);
     if (pending?.selection !== selection) pending = { selection, key: requestKey() };
-    const saved = work ? await addFiles(work.id, files) : await createProject(files, undefined, pending.key);
+    const saved = work
+      ? await addFiles(work.id, files)
+      : await createProject(files, undefined, pending.key, folderName);
     if (session !== currentSessionEpoch()) return undefined;
     const linked = new Map(saved.files.map((file) => [file.nasAssetId, file]));
     const taken = files.every((file) => {

@@ -88,6 +88,9 @@ type venusProject struct {
 	before string
 	// recovery is the input fingerprint when a failed work returned to prepare.
 	recovery string
+	// naming is the member's time zone while its name waits for its videos'
+	// days (nameByDays), "" once named for good.
+	naming string
 	// exportQueued says its export waits for another project's to render
 	// (#886, 排队中); read is when it was read, which the export's estimate
 	// counts from.
@@ -101,6 +104,7 @@ type venusSettingsKept struct {
 	domain.VenusSettings
 	Before   string `json:"before,omitempty"`
 	Recovery string `json:"recovery,omitempty"`
+	Naming   string `json:"naming,omitempty"`
 }
 
 func (p *venusProject) state() domain.VenusState { return domain.VenusState(p.row.State) }
@@ -421,7 +425,7 @@ func (s *Store) readVenus(ctx context.Context, q venusQueryer, owner, id string)
 	if err != nil {
 		return nil, err
 	}
-	project.settings, project.before, project.recovery = kept.VenusSettings, kept.Before, kept.Recovery
+	project.settings, project.before, project.recovery, project.naming = kept.VenusSettings, kept.Before, kept.Recovery, kept.Naming
 	// An imported song is read as its analysis stands now, a song of the
 	// catalog as the catalog installed now has it.
 	if err := s.importedSong(ctx, q, project); err != nil {
@@ -600,9 +604,9 @@ func (s *Store) changeVenusLocked(ctx context.Context, owner, id string, reporte
 	return answer, err
 }
 
-// keepVenus preserves the assigned name. Legacy automatic aspect projects
-// still follow selection until the member chooses an aspect, and so does an
-// automatic length (settleLength).
+// keepVenus preserves the assigned name, once nameByDays gave it. Legacy
+// automatic aspect projects still follow selection until the member chooses
+// an aspect, and so does an automatic length (settleLength).
 func (s *Store) keepVenus(ctx context.Context, tx *db.Tx, project *venusProject) error {
 	if state := project.state(); state == domain.VenusImporting || state == domain.VenusPending {
 		var sides [][2]int
@@ -620,10 +624,13 @@ func (s *Store) keepVenus(ctx context.Context, tx *db.Tx, project *venusProject)
 			project.settings.Aspect = domain.VenusAspect(sides)
 		}
 	}
+	if err := s.nameByDays(ctx, tx, project); err != nil {
+		return err
+	}
 	s.settleLength(project)
 	keeping := project.settings
 	keeping.Lengths = nil
-	settings, err := json.Marshal(venusSettingsKept{VenusSettings: keeping, Before: project.before, Recovery: project.recovery})
+	settings, err := json.Marshal(venusSettingsKept{VenusSettings: keeping, Before: project.before, Recovery: project.recovery, Naming: project.naming})
 	if err != nil {
 		return err
 	}
@@ -638,6 +645,43 @@ func (s *Store) keepVenus(ctx context.Context, tx *db.Tx, project *venusProject)
 		}
 	}
 	return s.recordVenusUploadChange(ctx, tx, project, project.previousState)
+}
+
+// nameByDays names project by the days its videos were shot, once: when the
+// list it was made of is read, which for local files is after it was made.
+// Without a day to go by it keeps 新的旅行 N. A folder's name and the member's
+// own are never replaced, nor is any name when files come or go later.
+func (s *Store) nameByDays(ctx context.Context, tx *db.Tx, project *venusProject) error {
+	if project.naming == "" || project.state() == domain.VenusImporting {
+		return nil
+	}
+	zone := venusZone(project.naming)
+	project.naming = ""
+	var takenAt []string
+	for _, file := range project.files {
+		if file.Read && !file.ReadFailed && file.TakenAt != "" {
+			takenAt = append(takenAt, file.TakenAt)
+		}
+	}
+	name := domain.VenusShotName(takenAt, zone, s.now())
+	if name == "" {
+		return nil
+	}
+	names, err := tx.VenusNames(ctx, project.row.Owner, s.reportCutoff())
+	if err != nil {
+		return err
+	}
+	project.row.Name = domain.VenusName(name, names)
+	return nil
+}
+
+// venusZone is the browser's time zone, or this device's when the page did
+// not tell one known here.
+func venusZone(name string) *time.Location {
+	if zone, err := time.LoadLocation(name); name != "" && err == nil {
+		return zone
+	}
+	return time.Local
 }
 
 // venusRequest is what a create asks for, by its files as the browser
@@ -708,12 +752,14 @@ func (s *Store) CreateVenusProject(ctx context.Context, owner, requestKey string
 
 // CreateVenusProjectWithImport also associates browser events already kept for a draft.
 func (s *Store) CreateVenusProjectWithImport(ctx context.Context, owner, requestKey, importDraftID, folderName string, files []domain.VenusLocalFile) (domain.VenusProject, bool, error) {
-	return s.CreateVenusWithSources(ctx, owner, "", requestKey, importDraftID, folderName, files)
+	return s.CreateVenusWithSources(ctx, owner, "", requestKey, importDraftID, folderName, "", files)
 }
 
 // CreateVenusWithSources grants selected NAS references with the current
 // session. Like a local draft it starts no analysis until GenerateVenus.
-func (s *Store) CreateVenusWithSources(ctx context.Context, owner, session, requestKey, importDraftID, folderName string, files []domain.VenusLocalFile) (domain.VenusProject, bool, error) {
+// Without a folder's name it is named by its videos' days (nameByDays), in
+// the member's timeZone.
+func (s *Store) CreateVenusWithSources(ctx context.Context, owner, session, requestKey, importDraftID, folderName, timeZone string, files []domain.VenusLocalFile) (domain.VenusProject, bool, error) {
 	if !printable(requestKey, MaxRequestKey) || importDraftID != "" && !venusImportDraftID.MatchString(importDraftID) {
 		return domain.VenusProject{}, false, domain.ErrInvalid
 	}
@@ -793,6 +839,9 @@ func (s *Store) CreateVenusWithSources(ctx context.Context, owner, session, requ
 			row:      db.VenusProjectRow{ID: projectID, Owner: owner, Name: domain.VenusName(strings.TrimSpace(folderName), names), State: string(domain.VenusImporting), Reported: now, Created: now, Updated: now},
 			settings: s.newVenusSettings(),
 			files:    []db.VenusFileRow{},
+		}
+		if folderName == "" {
+			project.naming = venusZone(timeZone).String()
 		}
 		if err := project.putSources(files, refs, s.now()); err != nil {
 			return err

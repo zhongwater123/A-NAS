@@ -80,8 +80,8 @@ export function useNasImport(work?: Project) {
   const client = useQueryClient();
   const nav = useNav();
   const [give] = useState(createNasImport);
-  return async (videos: NasVideo[]) => {
-    const saved = await give(client, work, videos);
+  return async (videos: NasVideo[], folderName?: string) => {
+    const saved = await give(client, work, videos, folderName);
     if (saved && !work) nav.openWork(saved.id);
   };
 }

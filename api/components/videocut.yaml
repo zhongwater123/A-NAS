@@ -275,7 +275,7 @@ schemas:
     required: [id, name, sample, state, createdAt, updatedAt, fileCount, filesRead, progress, settings, files]
     properties:
       id: { type: string, minLength: 1 }
-      name: { type: string, description: "Assigned from the folder name or 新的旅行 N on creation. Only a rename changes it." }
+      name: { type: string, description: "The folder's name, or the days the videos were shot (11月2日至7日·6天), or 新的旅行 N. A project without a folder's name is 新的旅行 N while importing and takes its days once, when all files are read; after that only a rename changes it." }
       sample: { type: boolean }
       state: { $ref: "#/schemas/VideoCutProjectState" }
       createdAt: { type: string, format: date-time }

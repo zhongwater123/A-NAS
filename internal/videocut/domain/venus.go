@@ -2,10 +2,16 @@ package domain
 
 import (
 	"errors"
+	"fmt"
+	"maps"
 	"math/big"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
+	// The device's own zone files come first; this keeps a member's day right
+	// where they are not installed.
+	_ "time/tzdata"
 	"unicode/utf8"
 )
 
@@ -356,15 +362,59 @@ type VenusProject struct {
 // MaxVenusProjectName counts Unicode code points, as OpenAPI maxLength does.
 const MaxVenusProjectName = 60
 
-// VenusName allocates a name once, from the member's current names. A folder
-// keeps its unnumbered name if free. Only exact decimal suffixes count,
-// including numbers a member entered by hand that exceed a machine integer.
-func VenusName(folder string, taken map[string]bool) string {
-	base := "新的旅行"
+// VenusShotName names a project by the days its videos were shot: 11月2日,
+// 11月2日至7日·6天, and with years when they are not all of this one. The
+// number is the days that have videos, as the prepare page groups them. It
+// is "" when no time can be trusted: a camera without its clock set writes
+// one of 2000 or before, or one still to come.
+//
+// A time with an offset is of the day where it was shot; one in UTC (…Z),
+// as the photo service keeps a NAS video's, of the member's day in zone.
+func VenusShotName(takenAt []string, zone *time.Location, now time.Time) string {
+	days := make(map[string]time.Time)
+	for _, text := range takenAt {
+		at, err := time.Parse(time.RFC3339Nano, text)
+		// A camera that writes its local time as UTC is up to 14 hours ahead.
+		if err != nil || at.Year() <= 2000 || at.After(now.Add(24*time.Hour)) {
+			continue
+		}
+		if strings.HasSuffix(text, "Z") {
+			at = at.In(zone)
+		}
+		days[at.Format(time.DateOnly)] = at
+	}
+	if len(days) == 0 {
+		return ""
+	}
+	order := slices.Sorted(maps.Keys(days))
+	first, last := days[order[0]], days[order[len(order)-1]]
+	from, to := "1月2日", "1月2日"
+	switch {
+	case first.Year() != last.Year():
+		from, to = "2006年1月2日", "2006年1月2日"
+	case first.Month() == last.Month():
+		to = "2日"
+	}
+	if first.Year() != now.In(zone).Year() {
+		from = "2006年1月2日"
+	}
+	if len(days) == 1 {
+		return first.Format(from)
+	}
+	return fmt.Sprintf("%s至%s·%d天", first.Format(from), last.Format(to), len(days))
+}
+
+// VenusName allocates a name from the member's current names: base, a
+// folder's name or VenusShotName's, unnumbered if free, or 新的旅行 N when it
+// is "". Only exact decimal suffixes count, including numbers a member
+// entered by hand that exceed a machine integer.
+func VenusName(base string, taken map[string]bool) string {
 	var highest big.Int
 	one := big.NewInt(1)
-	if folder != "" {
-		runes := []rune(folder)
+	if base == "" {
+		base = "新的旅行"
+	} else {
+		runes := []rune(base)
 		base = strings.TrimSpace(string(runes[:min(len(runes), MaxVenusProjectName)]))
 		if !taken[base] {
 			return base

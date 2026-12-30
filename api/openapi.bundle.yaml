@@ -5218,7 +5218,11 @@ paths:
                   type: string
                   minLength: 1
                   maxLength: 255
-                  description: Only the top-level folder name when importing one folder alone. Otherwise omit it for 新的旅行 N.
+                  description: 'The folder''s name when every video comes from one: the outermost folder imported from the computer, or the NAS folder that holds them all. Otherwise omit it: the project is named by the days its videos were shot, once all are read, or 新的旅行 N without any.'
+                timeZone:
+                  type: string
+                  maxLength: 64
+                  description: 'The browser''s IANA time zone, for the day of a video whose time has no offset of its own. One the device does not know counts as omitted: the device''s own is used.'
                 importDraftId:
                   type: string
                   pattern: ^import:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$
@@ -21038,7 +21042,7 @@ components:
           minLength: 1
         name:
           type: string
-          description: Assigned from the folder name or 新的旅行 N on creation. Only a rename changes it.
+          description: The folder's name, or the days the videos were shot (11月2日至7日·6天), or 新的旅行 N. A project without a folder's name is 新的旅行 N while importing and takes its days once, when all files are read; after that only a rename changes it.
         sample:
           type: boolean
         state:

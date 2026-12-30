@@ -4,7 +4,7 @@ import { HttpResponse, http as transport } from "msw";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { WindowFullscreenContext } from "../../../desktop/windowFullscreen";
-import { entry, filesHandlers, sharedSpace } from "../../../test/handlers/files";
+import { entry, filesHandlers, folder, sharedSpace } from "../../../test/handlers/files";
 import { http, server } from "../../../test/server";
 import { inspectBatch } from "../../app/shell";
 import { VenusFake } from "../../mocks/fake";
@@ -188,6 +188,23 @@ describe("v1.12 start", () => {
     expect(downloads).not.toHaveBeenCalled();
     expect(startUpload).not.toHaveBeenCalled();
   });
+  it("names a work after the NAS folder that holds its videos", async () => {
+    const clip = entry("a.mov", { parentId: "folder:云南" });
+    server.use(
+      http.post("/api/v1/photos/nas-videos", ({ response }) =>
+        response(200).json({ assetId: "ref:a", duration: 9, width: 1920, height: 1080 }),
+      ),
+      ...filesHandlers({ spaces: [sharedSpace], entries: [folder("云南"), clip] }),
+    );
+    await open();
+    await click("NAS 存储");
+    await click("共享空间");
+    await click("云南");
+    await click(clip.name);
+    await click("导入所选视频");
+    await waitFor(() => expect(fake.list().items[0].name).toBe("云南"));
+  });
+
   it("retries a lost NAS creation response without duplicating the work", async () => {
     const requests: unknown[] = [];
     server.use(

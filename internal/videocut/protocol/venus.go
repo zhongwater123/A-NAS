@@ -42,12 +42,13 @@ func (h *handler) createVenusProject(w http.ResponseWriter, r *http.Request, use
 		RequestKey    string                  `json:"requestKey"`
 		ImportDraftID string                  `json:"importDraftId,omitempty"`
 		FolderName    string                  `json:"folderName,omitempty"`
+		TimeZone      string                  `json:"timeZone,omitempty"`
 		Files         []domain.VenusLocalFile `json:"files"`
 	}
 	if !httpjson.Read(w, r, maxVenusListBytes, &request) {
 		return
 	}
-	project, created, err := h.store.CreateVenusWithSources(r.Context(), user.ID, accounts.SessionToken(r.Context()), request.RequestKey, request.ImportDraftID, request.FolderName, request.Files)
+	project, created, err := h.store.CreateVenusWithSources(r.Context(), user.ID, accounts.SessionToken(r.Context()), request.RequestKey, request.ImportDraftID, request.FolderName, request.TimeZone, request.Files)
 	if err != nil {
 		h.fail(w, r, err)
 		return

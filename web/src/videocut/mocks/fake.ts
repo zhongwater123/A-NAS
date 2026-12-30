@@ -31,6 +31,7 @@ import type {
   VideoCutTimeline,
 } from "../../api.generated";
 import { draftCoverFile } from "../lib/cover";
+import { dayOf } from "../lib/days";
 import { isUnsent } from "../lib/pages";
 import { tagNamed } from "../lib/tags";
 
@@ -267,6 +268,8 @@ export interface ProxyTurn {
 
 export class VenusFake {
   private readonly stored = new Map<string, Stored>();
+  // The projects to be named by their videos' days once these are read.
+  private readonly naming = new Set<string>();
   private readonly importDrafts = new Map<
     string,
     { projectId?: string; events?: VideoCutEvent[]; eventBatches?: Set<string> }
@@ -637,6 +640,7 @@ export class VenusFake {
       assets: [],
       reportedAt: this.clock,
     };
+    if (folderName === undefined) this.naming.add(project.id);
     this.putFiles(stored, files);
     this.stored.set(project.id, stored);
     if (importDraftId) {
@@ -697,6 +701,26 @@ export class VenusFake {
     project.filesRead = next.filter((file) => file.read).length;
     if (project.state === "importing" && isRead(next)) project.state = "pending";
     if (project.state === "importing" || project.state === "pending") this.settle(project);
+    if (project.state !== "importing" && this.naming.delete(project.id)) this.nameByDays(project);
+  }
+
+  // nameByDays names a project by its videos' days, as the server does once
+  // its list is read (domain.VenusShotName).
+  private nameByDays(project: VideoCutProject) {
+    const now = this.clock;
+    const read = project.files.filter((file) => !file.readFailed && file.takenAt);
+    const days = read
+      .filter((file) => Date.parse(file.takenAt ?? "") <= now + 86_400_000)
+      .flatMap((file) => dayOf(file.takenAt) ?? [])
+      .filter((day) => Number(day.slice(0, 4)) > 2000);
+    const order = [...new Set(days)].sort();
+    if (!order.length) return;
+    const [first, last] = [order[0], order[order.length - 1]].map((day) => day.split("-").map(Number));
+    const date = ([year, month, day]: number[], long: boolean) => `${long ? `${year}年` : ""}${month}月${day}日`;
+    const years = first[0] !== last[0];
+    const from = date(first, years || first[0] !== new Date(now).getFullYear());
+    const to = !years && first[1] === last[1] ? `${last[2]}日` : date(last, years);
+    project.name = this.projectName(order.length === 1 ? from : `${from}至${to}·${order.length}天`);
   }
 
   private projectName(folder?: string) {
@@ -853,7 +877,7 @@ export class VenusFake {
       if (Object.keys(change).length !== 1 || !name || [...change.name].length > 60 || /[\r\n\0]/.test(change.name)) {
         throw new FakeError(400, "validation_failed");
       }
-      if (project.name !== name) {
+      if (this.naming.delete(id) || project.name !== name) {
         project.name = name;
         this.touch(stored);
       }
