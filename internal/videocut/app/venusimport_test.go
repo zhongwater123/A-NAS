@@ -177,7 +177,11 @@ func TestAnImportedSongsChorusIsTheLoudOne(t *testing.T) {
 	if err := e.store.AnalyzeWaiting(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	project = e.project("user:alice", project.ID)
+	full := domain.VenusFull
+	project, err := e.store.SetVenusSettings(t.Context(), "user:alice", project.ID, app.VenusSettingsChange{Length: &full})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if highlight := project.Settings.Song.HighlightStart; highlight == nil || *highlight != 80 {
 		t.Fatalf("highlight = %v, want 80", highlight)
 	}
@@ -185,9 +189,11 @@ func TestAnImportedSongsChorusIsTheLoudOne(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// allin1's chorus, 40 to 80 s, is no longer where the full length ends.
-	if lengths := project.Settings.Lengths; len(lengths) != 3 || lengths[2].Seconds <= 80 || song.Song.Status != "ready" {
-		t.Fatalf("lengths = %+v of %+v", lengths, song.Song)
+	// Not to the end of allin1's chorus, 80 s: to the last bar line within
+	// the longest a film lasts.
+	if last := song.Parts[len(song.Parts)-1]; song.From != 0 || song.To != 148 || last.Section != domain.VenusChorus || last.Start != 80 ||
+		*project.Settings.FilmDuration != 148 {
+		t.Fatalf("the film is %g to %g, %+v; its settings say %g", song.From, song.To, song.Parts, *project.Settings.FilmDuration)
 	}
 }
 

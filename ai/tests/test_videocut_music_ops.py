@@ -72,17 +72,17 @@ class MusicTest(unittest.TestCase):
         # Venus has the rule in Go (internal/videocut/domain/venuschorus.go): both read these songs to the same answer.
         for case in json.loads(CHORUS.read_text(encoding="utf-8")):
             with self.subTest(case["name"]):
-                bar, found = case["bar"], case["sections"]
-                times = np.arange(int(found[-1]["end"] * 22050 / 512) + 1) * 512 / 22050
+                bar, end = case["bar"], case["sections"][-1]["end"]
+                times = np.arange(int(end * 22050 / 512) + 1) * 512 / 22050
                 rms = np.zeros(len(times), np.float32)
-                for s in found:
-                    rms[(times >= s["start"]) & (times < s["end"])] = s["loudness"]
-                st = {"downbeats": [bar * k for k in range(int(found[-1]["end"] / bar) + 1)], "segments": found}
-                segs, _ = music.sections(st, rms, times)
-                # One under two bars is part of the next here, and keeps a section of its own there.
-                for s in (s for s in found if s["end"] - s["start"] >= 2 * bar):
-                    middle = (s["start"] + s["end"]) / 2
-                    self.assertEqual(next(g["label"] for g in segs if g["start"] <= middle < g["end"]), s["want"])
+                for change in case["loudness"]:
+                    rms[times >= change["from"]] = change["level"]
+                bars = [bar * k for k in range(int(end / bar) + 1)]
+                segs, _ = music.sections({"downbeats": bars, "segments": case["sections"]}, rms, times)
+                # What is renamed is the same; Venus moves the edges to the bar lines later, as it cuts the film.
+                renamed = [(g["label"], g["start"]) for g in segs if g["label"] in ("chorus", "build")]
+                want = [(w["label"], min(bars, key=lambda t: abs(t - w["start"]))) for w in case["want"] if w["label"] in ("chorus", "build")]
+                self.assertEqual(renamed, want)
 
     def test_no_chorus_takes_the_loudest_section_and_asks_to_listen(self):
         layout = [("intro", 0, 8), ("verse", 8, 24), ("bridge", 24, 40), ("verse", 40, 56), ("inst", 56, 72), ("outro", 72, 100)]

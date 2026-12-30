@@ -20,9 +20,9 @@ const (
 // by the first version's rule (ai/anas_videocut/algo/music.py, sections;
 // testdata/venus-chorus.json holds the two to one answer): a section allin1
 // calls a chorus is a build when the one after it is venusBuildRise louder,
-// and that one is the chorus. Only labels change. loudness is linear, a
-// value every step seconds from the song's start; without any, structure is
-// as allin1 found it.
+// and that one is the chorus, with what of under two bars leads into it. The
+// other sections stay as they are. loudness is linear, a value every step
+// seconds from the song's start; without any, structure is as allin1 found it.
 func VenusByLoudness[T float32 | float64](structure videocutcompute.Structure, loudness []T, step float64) videocutcompute.Structure {
 	downbeats := sortedPositive(structure.Downbeats)
 	bar := medianStep(downbeats)
@@ -32,17 +32,18 @@ func VenusByLoudness[T float32 | float64](structure videocutcompute.Structure, l
 	// The sections compared: one shorter than two bars is part of the next,
 	// and each starts on the downbeat nearest it, within half a bar.
 	type stretch struct {
-		segments   []int // of structure; the last names it
-		start, end float64
+		first, last int // of structure's segments
+		label       string
+		start, end  float64
 	}
 	var stretches []stretch
 	for i, s := range structure.Segments {
 		if s.Label == "start" || s.Label == "end" || s.End-s.Start <= 1 {
 			continue
 		}
-		next := stretch{segments: []int{i}, start: s.Start, end: s.End}
+		next := stretch{first: i, last: i, label: s.Label, start: s.Start, end: s.End}
 		if n := len(stretches); n > 0 && stretches[n-1].end-stretches[n-1].start < 2*bar {
-			next.segments, next.start = append(stretches[n-1].segments, i), stretches[n-1].start
+			next.first, next.start = stretches[n-1].first, stretches[n-1].start
 			stretches = stretches[:n-1]
 		}
 		stretches = append(stretches, next)
@@ -60,22 +61,22 @@ func VenusByLoudness[T float32 | float64](structure videocutcompute.Structure, l
 		}
 		return sum / float64(max(n, 1))
 	}
-	structure.Segments = slices.Clone(structure.Segments)
 	rise := math.Pow(10, venusBuildRise/20)
+	renamed := make([]bool, len(stretches))
 	for i := 1; i < len(stretches); i++ {
-		before, after := stretches[i-1], stretches[i]
-		named := before.segments[len(before.segments)-1]
-		if loud := level(after); structure.Segments[named].Label != "chorus" || loud <= 0 || loud < level(before)*rise {
-			continue
-		}
-		for _, at := range before.segments {
-			if structure.Segments[at].Label == "chorus" {
-				structure.Segments[at].Label = "build"
-			}
-		}
-		for _, at := range after.segments {
-			structure.Segments[at].Label = "chorus"
+		before, after := &stretches[i-1], &stretches[i]
+		if loud := level(*after); before.label == "chorus" && loud > 0 && loud >= level(*before)*rise {
+			before.label, after.label = "build", "chorus"
+			renamed[i-1], renamed[i] = true, true
 		}
 	}
+	segments := slices.Clone(structure.Segments)
+	for i, s := range slices.Backward(stretches) {
+		if renamed[i] {
+			segments = slices.Replace(segments, s.first, s.last+1,
+				videocutcompute.Section{Start: segments[s.first].Start, End: segments[s.last].End, Label: s.label})
+		}
+	}
+	structure.Segments = segments
 	return structure
 }

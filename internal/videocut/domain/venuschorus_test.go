@@ -38,10 +38,11 @@ func TestTheChorusIsWhereTheSongGetsLoud(t *testing.T) {
 	var songs []struct {
 		Name     string
 		Bar      float64
-		Sections []struct {
-			videocutcompute.Section
-			Loudness float32
-			Want     string
+		Sections []videocutcompute.Section
+		Loudness []struct{ From, Level float64 }
+		Want     []struct {
+			Label string
+			Start float64
 		}
 	}
 	if err := json.Unmarshal(data, &songs); err != nil || len(songs) == 0 {
@@ -49,27 +50,30 @@ func TestTheChorusIsWhereTheSongGetsLoud(t *testing.T) {
 	}
 	for _, song := range songs {
 		t.Run(song.Name, func(t *testing.T) {
-			var structure videocutcompute.Structure
-			var want []string
+			structure := videocutcompute.Structure{Segments: slices.Clone(song.Sections)}
 			end := song.Sections[len(song.Sections)-1].End
 			for i := 0; float64(i)*song.Bar <= end; i++ {
 				structure.Downbeats = append(structure.Downbeats, float64(i)*song.Bar)
 			}
 			loudness := make([]float32, int(end/domain.LoudnessStep)+1)
-			for _, s := range song.Sections {
-				structure.Segments = append(structure.Segments, s.Section)
-				want = append(want, s.Want)
+			for _, l := range song.Loudness {
 				for i := range loudness {
-					if at := float64(i) * domain.LoudnessStep; at >= s.Start && at < s.End {
-						loudness[i] = s.Loudness
+					if float64(i)*domain.LoudnessStep >= l.From {
+						loudness[i] = float32(l.Level)
 					}
 				}
 			}
-			found := labels(structure)
-			if got := labels(domain.VenusByLoudness(structure, loudness, domain.LoudnessStep)); got != strings.Join(want, " ") {
-				t.Fatalf("sections = %s, want %s", got, strings.Join(want, " "))
+			var want []videocutcompute.Section // each to where the next starts
+			for i, w := range song.Want {
+				if i > 0 {
+					want[i-1].End = w.Start
+				}
+				want = append(want, videocutcompute.Section{Start: w.Start, End: end, Label: w.Label})
 			}
-			if labels(structure) != found {
+			if got := domain.VenusByLoudness(structure, loudness, domain.LoudnessStep).Segments; !slices.Equal(got, want) {
+				t.Fatalf("sections = %+v, want %+v", got, want)
+			}
+			if !slices.Equal(structure.Segments, song.Sections) {
 				t.Fatal("what allin1 found was changed")
 			}
 		})
@@ -106,6 +110,19 @@ func TestAFilmReachesTheChorusThatIsLoud(t *testing.T) {
 		if build.Label != "build" || build.Section != domain.VenusVerse || chorus.Section != domain.VenusChorus || length.Music.Span.Start+chorus.Start != 48 {
 			t.Errorf("%s ends with %+v, %+v", length.Length, build, chorus)
 		}
+	}
+}
+
+// A bar of break before the loud chorus is part of it: the film does not stop
+// after that bar, as it did with the two a chorus each.
+func TestAFilmTakesTheWholeChorusAfterABreak(t *testing.T) {
+	structure, _ := bars(120, "verse", 20, "chorus", 8, "break", 1, "chorus", 12, "outro", 4)
+	lengths := domain.VenusLengths(domain.VenusByLoudness(structure, loud(56, .2, 2, .1, 24, .6, 8, .1), .1))
+	if got, want := spans(lengths), "short 0-30: 15 | middle 36-82: 23 | full 0-82: 41"; got != want {
+		t.Fatalf("lengths = %s, want %s", got, want)
+	}
+	if parts := lengths[1].Music.Parts; len(parts) != 3 || parts[2].Section != domain.VenusChorus || parts[2].End-parts[2].Start != 26 {
+		t.Fatalf("the middle one's parts = %+v", parts)
 	}
 }
 

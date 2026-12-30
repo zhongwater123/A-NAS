@@ -135,7 +135,7 @@ func (m VenusMusic) WithStarSlots(required int) VenusMusic {
 func venusMusicForSpan(structure videocutcompute.Structure, span VenusSpan) VenusMusic {
 	downbeats := sortedPositive(structure.Downbeats)
 	beats := sortedPositive(structure.Beats)
-	music := VenusMusic{Span: span, Tempo: structure.BPM, Bar: medianStep(downbeats), Beats: []float64{}}
+	music := VenusMusic{Span: span, Tempo: structure.BPM, Bar: venusRound(medianStep(downbeats)), Beats: []float64{}}
 	for _, beat := range beats {
 		if beat >= span.Start-0.005 && beat <= span.End+0.005 {
 			music.Beats = append(music.Beats, venusRound(max(beat-span.Start, 0)))
@@ -325,7 +325,7 @@ func medianStep(times []float64) float64 {
 	slices.Sort(steps)
 	middle := len(steps) / 2
 	if len(steps)%2 == 1 {
-		return venusRound(steps[middle])
+		return steps[middle]
 	}
-	return venusRound((steps[middle-1] + steps[middle]) / 2)
+	return (steps[middle-1] + steps[middle]) / 2
 }
