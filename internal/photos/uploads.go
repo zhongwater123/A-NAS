@@ -2,6 +2,7 @@ package photos
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -32,7 +33,8 @@ const (
 	// uploadIdleRetention is how long an upload no part arrived for is kept.
 	uploadIdleRetention = 24 * time.Hour
 	// uploadResultRetention is how long a finished upload's result is kept.
-	uploadResultRetention = 7 * 24 * time.Hour
+	uploadResultRetention       = 7 * 24 * time.Hour
+	venusUploadReceiptRetention = 30 * 24 * time.Hour
 	// MaxAssetMatches bounds one MatchAssets call.
 	MaxAssetMatches = 200
 	// maxReceivingUploads is how many uploads one member may have receiving
@@ -70,6 +72,8 @@ type UploadRequest struct {
 	// bytes instead of adding another (the montage center's uploads). Without
 	// it an identical original becomes a duplicate, as any upload does.
 	Reuse bool
+	// VenusProjectID ties a resumable upload receipt to a single work.
+	VenusProjectID string
 }
 
 // Upload states: parts arrive while receiving; the import runs while
@@ -109,6 +113,7 @@ type UploadStatus struct {
 type uploadRow struct {
 	id, userID, libraryID, directoryID, name, state string
 	size, modifiedMS                                int64
+	venusProjectID                                  string
 	reuse, reused                                   bool
 	assetID, completed, errorCode, errorMessage     string
 }
@@ -131,15 +136,19 @@ func (s *Service) BeginUpload(ctx context.Context, p Principal, request UploadRe
 	if err := s.ensureCapacity(request.Size); err != nil {
 		return "", err
 	}
+	project := request.VenusProjectID
+	if len(project) > 128 || !strings.HasPrefix(project, "project:") {
+		project = ""
+	}
 	id := s.randomHex()
 	now := formatTime(s.now())
 	// The row comes first: ExpireUploads removes a part file without one.
 	// One statement counts and inserts, so concurrent requests cannot both
 	// pass the limit.
-	result, err := s.db.ExecContext(ctx, `INSERT INTO uploads(id, user_id, library_id, directory_id, name, size_bytes, modified_ms, reuse, state, created_at, updated_at)
-SELECT ?, ?, ?, NULLIF(?, ''), ?, ?, NULLIF(?, 0), ?, 'receiving', ?, ?
+	result, err := s.db.ExecContext(ctx, `INSERT INTO uploads(id, user_id, library_id, directory_id, name, size_bytes, modified_ms, reuse, state, created_at, updated_at, venus_project_id)
+SELECT ?, ?, ?, NULLIF(?, ''), ?, ?, NULLIF(?, 0), ?, 'receiving', ?, ?, ?
 WHERE (SELECT COUNT(*) FROM uploads WHERE user_id = ? AND state = 'receiving') < ?`,
-		id, p.UserID, lib.id, request.DirectoryID, name, request.Size, max(request.ModifiedMS, 0), request.Reuse, now, now,
+		id, p.UserID, lib.id, request.DirectoryID, name, request.Size, max(request.ModifiedMS, 0), request.Reuse, now, now, project,
 		p.UserID, maxReceivingUploads)
 	if err != nil {
 		return "", err
@@ -172,9 +181,9 @@ func (s *Service) uploadOf(ctx context.Context, p Principal, id string) (uploadR
 	var directoryID, assetID, completed, errorCode, errorMessage sql.NullString
 	var modified sql.NullInt64
 	err := s.db.QueryRowContext(ctx, `SELECT id, user_id, library_id, directory_id, name, size_bytes, modified_ms, reuse, state,
-asset_id, reused, completed, error_code, error_message FROM uploads WHERE id = ? AND user_id = ?`, id, p.UserID).Scan(
+asset_id, reused, completed, error_code, error_message, venus_project_id FROM uploads WHERE id = ? AND user_id = ?`, id, p.UserID).Scan(
 		&row.id, &row.userID, &row.libraryID, &directoryID, &row.name, &row.size, &modified, &row.reuse, &row.state,
-		&assetID, &row.reused, &completed, &errorCode, &errorMessage)
+		&assetID, &row.reused, &completed, &errorCode, &errorMessage, &row.venusProjectID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return uploadRow{}, ErrNotFound
 	}
@@ -254,6 +263,8 @@ func (s *Service) UploadStatus(ctx context.Context, p Principal, id string) (Upl
 // WriteUpload appends a part that starts at offset and returns how many of
 // its bytes were written.
 func (s *Service) WriteUpload(ctx context.Context, p Principal, id string, offset int64, part io.Reader) (int64, error) {
+	s.markWriting(id, 1)
+	defer s.markWriting(id, -1)
 	row, err := s.uploadOf(ctx, p, id)
 	if err != nil {
 		return 0, err
@@ -289,6 +300,18 @@ func (s *Service) WriteUpload(ctx context.Context, p Principal, id string, offse
 		}
 	}
 	return written, err
+}
+
+// markWriting counts a part of upload id starting (1) or ending (-1).
+func (s *Service) markWriting(id string, delta int) {
+	s.writingMu.Lock()
+	defer s.writingMu.Unlock()
+	if s.writing == nil {
+		s.writing = map[string]int{}
+	}
+	if s.writing[id] += delta; s.writing[id] <= 0 {
+		delete(s.writing, id)
+	}
 }
 
 // receive writes a part, keeping to the capacity reserve as it goes.
@@ -334,8 +357,86 @@ func (s *Service) FinishUpload(ctx context.Context, p Principal, id string) erro
 		return ErrUploadOffset
 	}
 	s.queueImport(p, id)
+	s.reclaimAbandoned(ctx, p, row)
 	return nil
 }
+
+// abandonedAfter is how long no part arrived for an upload before another
+// upload of the same file to the same place takes it as left behind: tus
+// closes a connection silent for a minute, so by then no request is sending
+// it.
+const abandonedAfter = 2 * time.Minute
+
+// reclaimAbandoned discards what earlier uploads of the file row's upload
+// sent whole left behind, as a page reloaded midway leaves its uploads: the
+// browser cannot find them again, and each would keep its part, up to the
+// video limit, and one of its member's maxReceivingUploads for a day (#719
+// review). It takes only the same member's uploads of the same file (name,
+// size and modification time) to the same place (library, directory and
+// VideoCut work) that are still receiving parts and no part reached for
+// abandonedAfter (reclaimUpload decides again); one with all its bytes waits
+// to import and stays. A paused upload looks left behind too, so the same
+// file sent to the same place again discards it (#1341 review). A failure is
+// logged: the upload sent whole is fine either way.
+func (s *Service) reclaimAbandoned(ctx context.Context, p Principal, row uploadRow) {
+	if row.modifiedMS <= 0 {
+		return
+	}
+	// Read whole before any is discarded: the Catalog has one connection.
+	cutoff := formatTime(s.now().Add(-abandonedAfter))
+	ids, err := s.strings(ctx, `SELECT id FROM uploads WHERE user_id = ? AND library_id = ?
+AND COALESCE(directory_id, '') = ? AND venus_project_id = ? AND name = ? AND size_bytes = ? AND modified_ms = ?
+AND state = 'receiving' AND id <> ? AND updated_at < ?`,
+		p.UserID, row.libraryID, row.directoryID, row.venusProjectID, row.name, row.size, row.modifiedMS, row.id, cutoff)
+	if err != nil {
+		s.logUploadError(row.id, err)
+		return
+	}
+	for _, id := range ids {
+		if afterReclaimQuery != nil {
+			afterReclaimQuery(id)
+		}
+		if received, err := s.received(id); err == nil && received == row.size {
+			continue
+		}
+		if err := s.reclaimUpload(ctx, id, cutoff); err != nil {
+			s.logUploadError(id, err)
+		}
+	}
+}
+
+// reclaimUpload discards upload id unless a part is being written or one
+// arrived since cutoff (it touched updated_at), as the member may have
+// resumed it since the query. writingMu keeps a part from starting until the
+// row is gone; one that starts after finds no upload, so the part file is
+// no one's by then.
+func (s *Service) reclaimUpload(ctx context.Context, id, cutoff string) error {
+	if gone, err := s.deleteIfLeft(ctx, id, cutoff); err != nil || !gone {
+		return err
+	}
+	if err := s.root.Remove(uploadPath(id)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+func (s *Service) deleteIfLeft(ctx context.Context, id, cutoff string) (bool, error) {
+	s.writingMu.Lock()
+	defer s.writingMu.Unlock()
+	if s.writing[id] > 0 {
+		return false, nil
+	}
+	deleted, err := s.db.ExecContext(ctx, "DELETE FROM uploads WHERE id = ? AND state = 'receiving' AND updated_at < ?", id, cutoff)
+	if err != nil {
+		return false, err
+	}
+	count, err := deleted.RowsAffected()
+	return count == 1, err
+}
+
+// afterReclaimQuery, when set, runs before reclaimAbandoned decides on each
+// upload it found. Tests set it.
+var afterReclaimQuery func(uploadID string)
 
 // importQueue lines up received uploads for importSlots, since each import
 // reads its whole original once more. An upload waiting in line stays
@@ -471,13 +572,37 @@ func (s *Service) importUpload(p Principal, row uploadRow) {
 		return
 	}
 	if result.Reused && result.Asset != nil {
-		if _, err := s.db.ExecContext(ctx, "UPDATE uploads SET state = 'done', asset_id = ?, reused = 1, updated_at = ? WHERE id = ? AND state = 'importing'",
-			result.Asset.ID, now, row.id); err != nil {
+		if err := s.withTx(ctx, func(tx *sql.Tx) error {
+			return recordUploadReceipt(ctx, tx, row, result.Asset.ID, true, now)
+		}); err != nil {
 			s.logUploadError(row.id, err)
 		}
 	}
 	s.pruneUploadResults(ctx, row.userID)
 }
+
+// The completed upload and its work receipt are committed together. The
+// scope uses the original basename's digest so receipt retention does not
+// retain another copy of the local filename.
+func recordUploadReceipt(ctx context.Context, tx *sql.Tx, row uploadRow, assetID string, reused bool, now string) error {
+	done, err := tx.ExecContext(ctx, "UPDATE uploads SET state = 'done', asset_id = ?, reused = ?, updated_at = ? WHERE id = ? AND state = 'importing'",
+		assetID, reused, now, row.id)
+	if err != nil || row.venusProjectID == "" {
+		return err
+	}
+	count, err := done.RowsAffected()
+	if err != nil || count == 0 {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO venus_upload_receipts(id, user_id, project_id, asset_id, filename_sha256,
+        size_bytes, modified_ms, completed_at)
+        SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM montage_grants
+            WHERE owner_user_id = ? AND project_id = ? AND revoked_at IS NOT NULL)`,
+		row.id, row.userID, row.venusProjectID, assetID, receiptFilename(row.name), row.size, row.modifiedMS, now, row.userID, row.venusProjectID)
+	return err
+}
+
+func receiptFilename(name string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(name))) }
 
 // afterUploadImport, when set, runs once an import returns and before its
 // result is recorded, as a stop there would cut it. Tests set it.
@@ -496,9 +621,7 @@ SELECT id FROM uploads WHERE user_id = ? AND state IN ('done', 'failed') ORDER B
 func (s *Service) importReceived(ctx context.Context, p Principal, row uploadRow) (UploadResult, error) {
 	request := ImportRequest{LibraryID: row.libraryID, DirectoryID: row.directoryID, Name: row.name, ModifiedMS: row.modifiedMS, reuse: row.reuse,
 		recorded: func(ctx context.Context, tx *sql.Tx, assetID string) error {
-			_, err := tx.ExecContext(ctx, "UPDATE uploads SET state = 'done', asset_id = ?, reused = 0, updated_at = ? WHERE id = ?",
-				assetID, formatTime(s.now()), row.id)
-			return err
+			return recordUploadReceipt(ctx, tx, row, assetID, false, formatTime(s.now()))
 		},
 		paired: func(ctx context.Context, tx *sql.Tx, stillIDs []string) error {
 			completed, err := json.Marshal(stillIDs)
@@ -622,6 +745,10 @@ func (s *Service) CancelUpload(ctx context.Context, p Principal, id string) erro
 // importing upload owns its part file until the import moves it to staging.
 func (s *Service) ExpireUploads(ctx context.Context) (int, error) {
 	now := s.now()
+	if _, err := s.db.ExecContext(ctx, "DELETE FROM venus_upload_receipts WHERE completed_at < ?",
+		formatTime(now.Add(-venusUploadReceiptRetention))); err != nil {
+		return 0, err
+	}
 	result, err := s.db.ExecContext(ctx, `DELETE FROM uploads WHERE (state = 'receiving' AND updated_at < ?)
 OR (state IN ('done', 'failed') AND updated_at < ?)`, formatTime(now.Add(-uploadIdleRetention)), formatTime(now.Add(-uploadResultRetention)))
 	if err != nil {

@@ -113,3 +113,10 @@ func SetAfterUploadImport(f func(uploadID string)) func() {
 	afterUploadImport = f
 	return func() { afterUploadImport = nil }
 }
+
+// SetAfterReclaimQuery runs f for each upload reclaimAbandoned found left
+// behind, before it decides, and returns a function that removes it.
+func SetAfterReclaimQuery(f func(uploadID string)) func() {
+	afterReclaimQuery = f
+	return func() { afterReclaimQuery = nil }
+}

@@ -291,3 +291,55 @@ func TestAResumableUploadLookupKeepsNotFoundForUploadsThatAreGone(t *testing.T) 
 		t.Fatalf("HEAD of an unknown upload = %d", response.Code)
 	}
 }
+
+// An upload the library no longer has is tusd's own 404, which the browser
+// sends again on its own; the photo API's not_found would tell it the
+// library is gone, failing every upload bound there. A store that fails
+// for a moment is no lost upload.
+func TestResumableUploadGoneIsTusNotFound(t *testing.T) {
+	handler, service := newAPI(t)
+	c := client{t: t, handler: handler, as: alice}
+	private, _ := librariesOf(c)
+	tus := func(method, path string, header map[string]string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(method, path, nil)
+		request.Header.Set("Tus-Resumable", "1.0.0")
+		for key, value := range header {
+			request.Header.Set(key, value)
+		}
+		request = request.WithContext(photosapi.WithPrincipal(request.Context(), alice))
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, request)
+		return recorder
+	}
+	open := func() string {
+		created := tus(http.MethodPost, photosapi.UploadsPath, map[string]string{
+			"Upload-Length":   "10",
+			"Upload-Metadata": tusMetadata(map[string]string{"filename": "a.png", "libraryId": private.ID}),
+		})
+		if created.Code != http.StatusCreated {
+			t.Fatalf("create = %d %s", created.Code, created.Body.String())
+		}
+		return created.Header().Get("Location")
+	}
+
+	canceled := open()
+	if response := tus(http.MethodDelete, canceled, nil); response.Code != http.StatusNoContent {
+		t.Fatalf("cancel = %d %s", response.Code, response.Body.String())
+	}
+	for _, method := range []string{http.MethodHead, http.MethodPatch} {
+		response := tus(method, canceled, map[string]string{
+			"Upload-Offset": "0", "Content-Type": "application/offset+octet-stream",
+		})
+		if response.Code != http.StatusNotFound || strings.Contains(response.Body.String(), `"not_found"`) {
+			t.Fatalf("%s of a canceled upload = %d %s, want tusd's own 404", method, response.Code, response.Body.String())
+		}
+	}
+
+	waiting := open()
+	if err := service.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if response := tus(http.MethodHead, waiting, nil); response.Code != http.StatusInternalServerError {
+		t.Fatalf("HEAD while the store fails = %d %s, want 500", response.Code, response.Body.String())
+	}
+}
