@@ -437,9 +437,15 @@ describe("desktop notices", () => {
   });
 
   it("change the board behind a record being written, which then shows on the timeline", async () => {
+    const saved = familyRecord({
+      authorId: "user:mom",
+      authorName: "mom",
+      text: "第一次自己吃饭",
+      occurredOn: "2026-10-12",
+    });
     serve(
       {},
-      http.post("/api/v1/family/babies/{babyId}/records", ({ response }) => response(201).json(familyRecord())),
+      http.post("/api/v1/family/babies/{babyId}/records", ({ response }) => response(201).json(saved)),
     );
     const { ask } = openFamily();
     const editor = await compose("日志");
