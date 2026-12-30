@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/go-audio/wav"
 
@@ -64,7 +65,9 @@ func (d *decoder) Audio(ctx context.Context, _ *os.File, request ffmpegworker.Au
 	}
 	var data bytes.Buffer
 	for n := range int(seconds * domain.StereoRate) {
-		_ = binary.Write(&data, binary.LittleEndian, decodedFrame(n))
+		for _, sample := range decodedFrame(n) {
+			data.Write(binary.LittleEndian.AppendUint32(data.AvailableBuffer(), math.Float32bits(sample)))
+		}
 	}
 	return io.NopCloser(&data), nil
 }
@@ -292,11 +295,12 @@ func TestACopyCutShortIsNotPlayed(t *testing.T) {
 		"shorter than it says":  {[]float64{24}, http.StatusOK, 24},
 		"cut, and shorter":      {[]float64{12, 24, 24}, http.StatusOK, 24},
 		"nothing":               {[]float64{0}, http.StatusUnprocessableEntity, 0},
-		"far longer than songs": {[]float64{2*app.MaxSongSeconds + 1}, http.StatusUnprocessableEntity, 0},
+		"far longer than songs": {[]float64{41}, http.StatusUnprocessableEntity, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newPlaybackEnv(t)
 			e.media.seconds = c.seconds
+			e.store.SetMaxPlayback(40)
 			project := e.imported("k", "a.mp3", songBytes(30, "a"))
 			heard := e.get(t.Context(), "alice", "/projects/"+project.ID+"/song/audio", nil)
 			if heard.Code != c.want {
@@ -371,6 +375,73 @@ func TestACopyIsMadeOnceForAllWhoWait(t *testing.T) {
 	waiting.Wait()
 	if slices.ContainsFunc(codes, func(code int) bool { return code != http.StatusOK }) || e.media.times() != 1 {
 		t.Fatalf("answers = %v, decoded %d times", codes, e.media.times())
+	}
+}
+
+// However many songs are asked for, few are decoded at once, whoever asks: the
+// FFmpeg Worker serves previews and films too. One whose browser leaves before
+// its turn is not decoded, and one that waits is.
+func TestFewCopiesAreMadeAtOnce(t *testing.T) {
+	e := newPlaybackEnv(t)
+	path := func(key string) string {
+		return "/projects/" + e.imported(key, key+".mp3", songBytes(30, key)).ID + "/song/audio"
+	}
+	started, hold := make(chan struct{}, 9), make(chan struct{})
+	e.media.set(func() { e.media.started, e.media.hold = started, hold })
+	var first, waiting sync.WaitGroup
+	codes := make([]int, app.PlaybacksAtOnce)
+	for i := range codes {
+		song := path(fmt.Sprint("first", i))
+		first.Go(func() { codes[i] = e.get(t.Context(), "alice", song, nil).Code })
+	}
+	for range codes {
+		<-started
+	}
+	leaving, leave := context.WithCancel(t.Context())
+	left, stays := path("left"), path("stays")
+	waiting.Go(func() { e.get(leaving, "alice", left, nil) })
+	stayed := make(chan int, 1)
+	go func() { stayed <- e.get(t.Context(), "alice", stays, nil).Code }()
+	select {
+	case <-started:
+		t.Errorf("more than %d songs are decoded at once", app.PlaybacksAtOnce)
+	case <-time.After(300 * time.Millisecond):
+	}
+	leave()
+	waiting.Wait()
+	close(hold)
+	first.Wait()
+	if code := <-stayed; code != http.StatusOK || slices.ContainsFunc(codes, func(code int) bool { return code != http.StatusOK }) {
+		t.Fatalf("answers = %v, and %d for the one that waited", codes, code)
+	}
+	if times := e.media.times(); times != app.PlaybacksAtOnce+1 {
+		t.Fatalf("decoded %d songs, want %d: not the one left", times, app.PlaybacksAtOnce+1)
+	}
+	if heard := e.get(t.Context(), "alice", left, nil); heard.Code != http.StatusOK {
+		t.Fatalf("the one left, asked for again = %d", heard.Code)
+	}
+}
+
+// A song replaced while its copy is made is not there to play, which is no
+// fault of the service; asked again, the next one is.
+func TestASongReplacedWhileItsCopyIsMade(t *testing.T) {
+	e := newPlaybackEnv(t)
+	project := e.imported("k", "a.mp3", songBytes(30, "a"))
+	path := "/projects/" + project.ID + "/song/audio"
+	started, hold := make(chan struct{}, 9), make(chan struct{})
+	e.media.set(func() { e.media.started, e.media.hold = started, hold })
+	replaced := make(chan int, 1)
+	go func() { replaced <- e.get(t.Context(), "alice", path, nil).Code }()
+	<-started
+	if _, err := e.put(project.ID, "next.mp3", songBytes(30, "next")); err != nil {
+		t.Fatal(err)
+	}
+	close(hold)
+	if code := <-replaced; code != http.StatusServiceUnavailable {
+		t.Fatalf("the song replaced = %d", code)
+	}
+	if heard := e.get(t.Context(), "alice", path, nil); heard.Code != http.StatusOK {
+		t.Fatalf("the next song = %d", heard.Code)
 	}
 }
 

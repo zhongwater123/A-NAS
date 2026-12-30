@@ -44,9 +44,14 @@ const (
 	// playbackDir, under the store's root, holds the catalog songs' copies:
 	// the catalog's own directory is replaced whole when one is installed.
 	playbackDir = "catalog-playback"
-	// playbackTimeout bounds making a copy, below what the Product Service
-	// waits for an answer (serviceproxy.ResponseHeaderTimeout, 2 minutes).
+	// playbackTimeout bounds a request's wait for a copy, its turn and the
+	// making, below what the Product Service waits for an answer
+	// (serviceproxy.ResponseHeaderTimeout, 2 minutes).
 	playbackTimeout = 100 * time.Second
+	// playbacksAtOnce is how many copies are made at once, for all members:
+	// two, so that one long song does not hold up the others, and four of the
+	// FFmpeg Worker's six slots for streams stay free.
+	playbacksAtOnce = 2
 	// playbackShort is how many seconds less than the song's length a copy
 	// may be without being decoded again (decodePlayback).
 	playbackShort = 0.5
@@ -100,10 +105,14 @@ func (s *Store) listen(ctx context.Context, original CatalogAudio) (CatalogAudio
 	}
 	file, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
-		if err := s.makePlayback(ctx, original, path); err != nil {
-			return CatalogAudio{}, err
+		if err = s.makePlayback(ctx, original, path); err == nil {
+			file, err = os.Open(path)
 		}
-		file, err = os.Open(path)
+		if errors.Is(err, os.ErrNotExist) {
+			// The song was replaced meanwhile, and its directory is gone:
+			// asked again, the one in its place is played.
+			err = fmt.Errorf("%w: %v", domain.ErrMediaUnavailable, err)
+		}
 	}
 	if err != nil {
 		return CatalogAudio{}, err
@@ -148,35 +157,68 @@ func catalogPlaybackName(tag string, info os.FileInfo) string {
 }
 
 // makePlayback makes the copy of song at path. Requests for the same copy
-// wait for the one being made, which goes on when they leave, as a browser
-// does and asks again.
+// wait for the one being made, and those for others for their turn: one that
+// leaves before its turn makes none. Once begun, a copy is made whole though
+// its browser leaves, as one does and asks again.
 func (s *Store) makePlayback(ctx context.Context, song CatalogAudio, path string) error {
-	made := s.playbacks.DoChan(path, func() (any, error) {
-		done := make(chan error, 1)
-		if !s.soon(func(ctx context.Context) { done <- s.writePlayback(ctx, song, path) }) {
-			return nil, fmt.Errorf("%w: the store is closing", domain.ErrMediaUnavailable)
-		}
-		return nil, <-done
-	})
+	deadline := time.Now().Add(playbackTimeout)
+	release, err := s.playbackTurn(ctx, deadline, path)
+	if release == nil {
+		return err
+	}
+	done := make(chan error, 1)
+	if !s.soon(func(ctx context.Context) {
+		defer release()
+		ctx, cancel := context.WithDeadline(ctx, deadline)
+		defer cancel()
+		done <- s.writePlayback(ctx, song, path)
+	}) {
+		release()
+		return fmt.Errorf("%w: the store is closing", domain.ErrMediaUnavailable)
+	}
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
-	case result := <-made:
-		return result.Err
+	case err := <-done:
+		return err
 	}
 }
 
-func (s *Store) writePlayback(ctx context.Context, song CatalogAudio, path string) error {
-	if _, err := os.Stat(path); err == nil {
-		// Made between this request finding none and its turn.
-		return nil
+// playbackTurn waits until the copy at path may be made, and answers what
+// ends the turn; nil without an error when it has been made meanwhile.
+func (s *Store) playbackTurn(ctx context.Context, deadline time.Time, path string) (func(), error) {
+	waiting, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	late := func(err error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("%w: other songs' copies are being made: %v", domain.ErrMediaUnavailable, err)
 	}
+	unlock, err := s.playbacks.Lock(waiting, path)
+	if err != nil {
+		return nil, late(err)
+	}
+	if _, err := os.Stat(path); err == nil {
+		unlock()
+		return nil, nil
+	}
+	if err := s.playbackTurns.Acquire(waiting, 1); err != nil {
+		unlock()
+		return nil, late(err)
+	}
+	return func() { s.playbackTurns.Release(1); unlock() }, nil
+}
+
+func (s *Store) writePlayback(ctx context.Context, song CatalogAudio, path string) error {
 	if s.media == nil {
 		return domain.ErrMediaUnavailable
 	}
-	// Someone waits to hear it, unlike an analysis, which decodes alike.
-	ctx, cancel := context.WithTimeout(ffmpegworker.WithPriority(ctx, ffmpegworker.Interactive), playbackTimeout)
-	defer cancel()
+	// As other music being played: someone waits to hear it, so not as an
+	// analysis, which decodes alike in the Background and may wait minutes for
+	// a proxy; nor as Interactive, which could take the slots kept for
+	// previews.
+	ctx = ffmpegworker.WithPriority(ctx, ffmpegworker.Streaming)
 	// Its own descriptor: the request's is closed when its browser leaves.
 	source, err := os.Open(song.File.Name())
 	if err != nil {
@@ -189,7 +231,7 @@ func (s *Store) writePlayback(ctx context.Context, song CatalogAudio, path strin
 			return err
 		}
 	}
-	bytes := int64(min(song.seconds, maxPlaybackSeconds)*domain.StereoRate) * playbackFrame
+	bytes := int64(min(song.seconds, float64(s.maxPlayback))*domain.StereoRate) * playbackFrame
 	if ok, err := s.admits(dir, bytes); err != nil {
 		return err
 	} else if !ok {
@@ -260,7 +302,7 @@ func (s *Store) decodeWAV(ctx context.Context, source *os.File, out io.WriteSeek
 				samples = append(samples, sample16(math.Float32frombits(binary.LittleEndian.Uint32(raw[at+4*channel:]))))
 			}
 		}
-		if frames += len(samples) / playbackChannels; frames > maxPlaybackSeconds*domain.StereoRate {
+		if frames += len(samples) / playbackChannels; frames > s.maxPlayback*domain.StereoRate {
 			return 0, fmt.Errorf("%w: it is longer than a song", domain.ErrNotAudio)
 		}
 		if len(samples) > 0 {

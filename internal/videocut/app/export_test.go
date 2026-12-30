@@ -84,6 +84,12 @@ func ShortenRefineSearch(t interface{ Cleanup(func()) }, d time.Duration) {
 	t.Cleanup(func() { refineSearchTimeout = was })
 }
 
+// PlaybacksAtOnce is how many songs' copies to play are made at once.
+const PlaybacksAtOnce = playbacksAtOnce
+
+// SetMaxPlayback makes seconds the longest copy to play.
+func (s *Store) SetMaxPlayback(seconds int) { s.maxPlayback = seconds }
+
 // SetRoom makes the store see room, or none, for what it writes.
 func (s *Store) SetRoom(room bool) {
 	s.admits = func(string, int64) (bool, error) { return room, nil }

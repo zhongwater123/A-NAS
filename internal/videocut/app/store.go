@@ -15,7 +15,7 @@ import (
 	"time"
 
 	lru "github.com/hashicorp/golang-lru/v2"
-	"golang.org/x/sync/singleflight"
+	"golang.org/x/sync/semaphore"
 
 	"github.com/zhongwater123/A-NAS/internal/capacity"
 	"github.com/zhongwater123/A-NAS/internal/keylock"
@@ -38,9 +38,12 @@ type Store struct {
 	// songs serialises the song copies: a copy arriving and the copies
 	// no row names any more being removed.
 	songs sync.Mutex
-	// playbacks makes each song's copy to play once at a time, by its path
-	// (venusplayback.go).
-	playbacks singleflight.Group
+	// playbacks makes each song's copy to play once at a time, by its path,
+	// and playbackTurns at most playbacksAtOnce of them; maxPlayback is the
+	// longest there is, in seconds (venusplayback.go).
+	playbacks     keylock.Map[string]
+	playbackTurns *semaphore.Weighted
+	maxPlayback   int
 	// wake tells AnalyzeSongs a song arrived.
 	wake chan struct{}
 	// filmRender names how this release renders films (venusFilmRenderOf).
@@ -226,7 +229,8 @@ func Open(ctx context.Context, root string, options Options) (*Store, error) {
 		jobCompute: options.JobCompute, editing: options.Editing, planner: options.Planner, search: options.WindowSearch, thumbnails: make(chan struct{}, MaxThumbnails),
 		jobWake: make(chan struct{}, 1), exportWake: make(chan struct{}, 1), proxyWake: make(chan struct{}, 1), proxyMaker: options.ProxyMaker,
 		place: newBackgroundPlace(), wants: proxyWants{videos: map[string]time.Time{}, projects: map[string]time.Time{}}, running: map[string]context.CancelCauseFunc{}, beat: heartbeat,
-		admits: capacity.Admits, markers: options.Markers, plans: options.Plans, proxies: options.Proxies, freeMemory: options.FreeMemory}
+		admits: capacity.Admits, markers: options.Markers, plans: options.Plans, proxies: options.Proxies, freeMemory: options.FreeMemory,
+		playbackTurns: semaphore.NewWeighted(playbacksAtOnce), maxPlayback: maxPlaybackSeconds}
 	if store.plans == 0 {
 		store.plans = DefaultPlans
 	}
