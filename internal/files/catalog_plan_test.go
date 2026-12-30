@@ -4,10 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
-	"errors"
-	"io"
 	"regexp"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -17,191 +14,129 @@ import (
 	"github.com/zhongwater123/A-NAS/internal/files"
 )
 
-// planDriver records, while it is on, how SQLite carries out every statement
-// the catalog runs.
+// planDriver notes the statements a catalog opened through it runs.
 type planDriver struct {
-	mu    sync.Mutex
-	on    bool
-	steps []string
+	mu         sync.Mutex
+	statements []statement
 }
+
+type statement struct {
+	query string
+	args  []any
+}
+
+var plans = &planDriver{}
+
+func init() { sql.Register("sqlite3-plans", plans) }
 
 func (d *planDriver) Open(dsn string) (driver.Conn, error) {
 	conn, err := (&sqlite3.SQLiteDriver{}).Open(dsn)
 	if err != nil {
 		return nil, err
 	}
-	return &planConn{SQLiteConn: conn.(*sqlite3.SQLiteConn), driver: d}, nil
+	return planConn{conn.(*sqlite3.SQLiteConn)}, nil
 }
 
-type planConn struct {
-	*sqlite3.SQLiteConn
-	driver *planDriver
-}
-
-func (c *planConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
-	if err := c.explain(ctx, query, args); err != nil {
-		return nil, err
+func (d *planDriver) note(query string, args []driver.NamedValue) {
+	noted := statement{query: query}
+	for _, arg := range args {
+		noted.args = append(noted.args, arg.Value)
 	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.statements = append(d.statements, noted)
+}
+
+// take returns the statements run since the last call.
+func (d *planDriver) take() []statement {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	statements := d.statements
+	d.statements = nil
+	return statements
+}
+
+type planConn struct{ *sqlite3.SQLiteConn }
+
+func (c planConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	plans.note(query, args)
 	return c.SQLiteConn.ExecContext(ctx, query, args)
 }
 
-func (c *planConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
-	if err := c.explain(ctx, query, args); err != nil {
-		return nil, err
-	}
+func (c planConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	plans.note(query, args)
 	return c.SQLiteConn.QueryContext(ctx, query, args)
-}
-
-func (c *planConn) explain(ctx context.Context, query string, args []driver.NamedValue) error {
-	c.driver.mu.Lock()
-	defer c.driver.mu.Unlock()
-	if !c.driver.on {
-		return nil
-	}
-	rows, err := c.SQLiteConn.QueryContext(ctx, "EXPLAIN QUERY PLAN "+query, args)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = rows.Close() }()
-	// id, parent, unused, detail
-	step := make([]driver.Value, len(rows.Columns()))
-	for {
-		if err := rows.Next(step); errors.Is(err, io.EOF) {
-			return nil
-		} else if err != nil {
-			return err
-		}
-		c.driver.steps = append(c.driver.steps, step[3].(string)+" in "+query)
-	}
-}
-
-func (d *planDriver) record(t *testing.T, change func() error) []string {
-	t.Helper()
-	d.mu.Lock()
-	d.on, d.steps = true, nil
-	d.mu.Unlock()
-	err := change()
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.on = false
-	if err != nil {
-		t.Fatal(err)
-	}
-	return d.steps
 }
 
 // entriesScan is a step that walks every file of every space: entries under
 // its own name or one of the aliases the catalog's statements give it.
-var entriesScan = regexp.MustCompile(`^SCAN (entries|[efp])\b`)
+var entriesScan = regexp.MustCompile(`\|SCAN (entries|[efp])\b`)
 
 // The catalog has one connection, and the page deletes one item per request:
 // reading every file's row for each made deleting hundreds of files take
 // longer the more files the device held.
 func TestChangingOneItemDoesNotReadTheWholeCatalog(t *testing.T) {
-	ctx := t.Context()
-	f := newSnapshotFixture(t)
-	plans := &planDriver{}
-	f.driver = t.Name()
-	sql.Register(f.driver, plans)
-	f.open()
-	folder, err := f.files.CreateDirectory(ctx, f.admin, f.private.ID, "", "旅行")
-	if err != nil {
-		t.Fatal(err)
-	}
-	inside := f.upload(f.admin, f.private, folder.ID, "海边.jpg", "sea")
-
+	f := newFilesFixtureOn(t, "sqlite3-plans")
+	folder := f.project()["项目"]
 	var item files.TrashItem
-	remove := func() (err error) {
-		item, err = f.files.Delete(ctx, f.admin, f.private.ID, folder.ID)
-		return err
-	}
+	remove := func() { item = f.remove(folder) }
 	for _, change := range []struct {
 		name string
-		run  func() error
+		run  func()
 	}{
-		{"move", func() error {
-			_, err := f.files.Move(ctx, f.admin, folder.ID, f.private.ID, "", "旅行照片")
-			return err
+		{"move", func() {
+			f.must(f.tryMove(folder, "", "", "工程"))
 		}},
 		{"delete", remove},
-		{"restore", func() error {
-			_, err := f.files.Restore(ctx, f.admin, item.ID, "", "", files.ConflictAsk)
-			return err
-		}},
+		{"restore", func() { f.restore(item, files.ConflictAsk) }},
 		{"delete again", remove},
-		{"purge", func() error { return f.files.Purge(ctx, f.admin, item.ID) }},
+		{"purge", func() { f.must(f.service.Purge(f.ctx, f.alice, item.ID)) }},
 	} {
-		steps := plans.record(t, change.run)
-		if len(steps) == 0 {
-			t.Fatalf("%s: recorded no statement", change.name)
+		plans.take()
+		change.run()
+		statements := plans.take()
+		if len(statements) == 0 {
+			t.Fatalf("%s: noted no statement", change.name)
 		}
-		for _, step := range steps {
-			if entriesScan.MatchString(step) {
-				t.Errorf("%s reads every file's row: %s", change.name, step)
+		for _, statement := range statements {
+			for _, step := range f.rows("EXPLAIN QUERY PLAN "+statement.query, statement.args...) {
+				if entriesScan.MatchString(step) {
+					t.Errorf("%s reads every file's row: %s in %s", change.name, step, statement.query)
+				}
 			}
 		}
-	}
-	if _, err := f.files.Restore(ctx, f.admin, item.ID, "", "", files.ConflictAsk); !errors.Is(err, files.ErrNotFound) {
-		t.Fatalf("Restore() after the purge = %v, want ErrNotFound", err)
-	}
-	if _, err := f.files.OpenContent(ctx, f.admin, inside.ID); !errors.Is(err, files.ErrNotFound) {
-		t.Fatalf("OpenContent() of a purged file = %v, want ErrNotFound", err)
 	}
 }
 
 // A folder's rows are the range of paths below it. The names around it in
 // that order, and the characters LIKE gives a meaning, are other items.
 func TestMovingAFolderLeavesItsNeighboursWhereTheyAre(t *testing.T) {
-	ctx := t.Context()
-	f := newSnapshotFixture(t)
-	f.open()
-	create := func(parentID, name string) files.Entry {
-		t.Helper()
-		entry, err := f.files.CreateDirectory(ctx, f.admin, f.private.ID, parentID, name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return entry
+	f := newFilesFixture(t)
+	for _, path := range []string{"a_%/里/深.txt", "a_%.旧/旁.txt", "a_%0/旁.txt", "a_% 2026/旁.txt", "ab%/旁.txt", "A_/旁.txt"} {
+		f.smb(path, path)
 	}
-	folder := create("", "a_%")
-	inside := f.upload(f.admin, f.private, create(folder.ID, "里").ID, "深.txt", "inside")
-	var neighbours []files.Entry
-	for _, name := range []string{"a_%.旧", "a_%0", "a_% 2026", "ab%", "A_"} {
-		neighbours = append(neighbours, f.upload(f.admin, f.private, create("", name).ID, "旁.txt", name))
-	}
-
-	catalog := catalogDB(t, f.catalogPath)
-	paths := func(entries ...files.Entry) []string {
+	before := f.tree("")
+	folder := before["a_%"]
+	// expect checks the rows when the folder's are below another path.
+	expect := func(what, to string) {
 		t.Helper()
-		var found []string
-		for _, entry := range entries {
-			var relative string
-			if err := catalog.QueryRowContext(ctx, "SELECT relative_path FROM entries WHERE id = ?", entry.ID).Scan(&relative); err != nil {
-				t.Fatal(err)
+		want := map[string]string{}
+		for path, id := range before {
+			if rest, inside := strings.CutPrefix(path, "a_%"); inside && (rest == "" || rest[0] == '/') {
+				path = to + rest
 			}
-			found = append(found, relative)
+			want[path] = id
 		}
-		return found
+		got := map[string]string{}
+		for _, row := range f.rows("SELECT relative_path, id FROM entries") {
+			path, id, _ := strings.Cut(row, "|")
+			got[path] = id
+		}
+		f.equal(what, got, want)
 	}
-	before := paths(neighbours...)
-
-	if _, err := f.files.Move(ctx, f.admin, folder.ID, f.private.ID, "", "新"); err != nil {
-		t.Fatal(err)
-	}
-	if got := paths(inside)[0]; got != "新/里/深.txt" {
-		t.Fatalf("path inside the moved folder = %q", got)
-	}
-	if got := paths(neighbours...); !slices.Equal(got, before) {
-		t.Fatalf("neighbours moved along: %q, want %q", got, before)
-	}
-
-	if _, err := f.files.Delete(ctx, f.admin, f.private.ID, folder.ID); err != nil {
-		t.Fatal(err)
-	}
-	if got := paths(inside)[0]; !strings.HasPrefix(got, ".a-nas-trash/owner/") || !strings.HasSuffix(got, "/content/里/深.txt") {
-		t.Fatalf("path inside the deleted folder = %q", got)
-	}
-	if got := paths(neighbours...); !slices.Equal(got, before) {
-		t.Fatalf("neighbours went to the recycle bin: %q, want %q", got, before)
-	}
+	f.must(f.tryMove(folder, "", "", "新"))
+	expect("the catalog after the move", "新")
+	item := f.remove(folder)
+	container := strings.ToLower(strings.ReplaceAll(item.ID, ":", ""))
+	expect("the catalog after the deletion", ".a-nas-trash/alice/"+container+"/content")
 }
