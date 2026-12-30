@@ -57,6 +57,17 @@
      {"label": "outro", "start": 83, "end": 96}],
    "loudness": [{"from": 0, "level": 0.2}, {"from": 56, "level": 0.1}, {"from": 59, "level": 0.6}, {"from": 83, "level": 0.1}],
    "want": [{"label": "verse", "start": 0}, {"label": "build", "start": 40}, {"label": "chorus", "start": 56}, {"label": "outro", "start": 83}]},
+  {"name": "two in a row, each with what leads into it", "bar": 2.0,
+   "sections": [
+     {"label": "break", "start": 0, "end": 3},
+     {"label": "chorus", "start": 3, "end": 19},
+     {"label": "break", "start": 19, "end": 22},
+     {"label": "inst", "start": 22, "end": 38},
+     {"label": "inst", "start": 38, "end": 41},
+     {"label": "chorus", "start": 41, "end": 65},
+     {"label": "outro", "start": 65, "end": 80}],
+   "loudness": [{"from": 0, "level": 0.1}, {"from": 3, "level": 0.2}, {"from": 19, "level": 0.1}, {"from": 22, "level": 0.35}, {"from": 38, "level": 0.3}, {"from": 41, "level": 0.7}, {"from": 65, "level": 0.1}],
+   "want": [{"label": "build", "start": 0}, {"label": "build", "start": 19}, {"label": "chorus", "start": 38}, {"label": "outro", "start": 65}]},
   {"name": "a short section elsewhere stays", "bar": 2.0,
    "sections": [
      {"label": "inst", "start": 0, "end": 3},

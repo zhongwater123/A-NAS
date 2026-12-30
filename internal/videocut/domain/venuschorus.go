@@ -20,8 +20,8 @@ const (
 // by the first version's rule (ai/anas_videocut/algo/music.py, sections;
 // testdata/venus-chorus.json holds the two to one answer): a section allin1
 // calls a chorus is a build when the one after it is venusBuildRise louder,
-// and that one is the chorus, with what of under two bars leads into it. The
-// other sections stay as they are. loudness is linear, a value every step
+// and that one is the chorus, each with what of under two bars leads into it.
+// The other sections stay as they are. loudness is linear, a value every step
 // seconds from the song's start; without any, structure is as allin1 found it.
 func VenusByLoudness[T float32 | float64](structure videocutcompute.Structure, loudness []T, step float64) videocutcompute.Structure {
 	downbeats := sortedPositive(structure.Downbeats)
