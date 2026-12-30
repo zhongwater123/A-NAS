@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -31,6 +32,9 @@ type aiRunner struct {
 	// Worker.
 	lanes    int
 	encoding turns
+	// searching counts the searches of windows waiting for the Worker's text
+	// encoder; a description makes way for them.
+	searching atomic.Int64
 
 	mu sync.Mutex
 	// model, detector, faces, animals and reader are the Worker's models
@@ -593,6 +597,34 @@ func (r *aiRunner) detect(ctx context.Context, m models, gate Gate, info Embedde
 		err = errors.Join(err, r.lib.finishPets(ctx, *petsJob, petModel, pets, petVectors, petErr, input.file))
 	}
 	return carryOn(err)
+}
+
+// search records that a search of windows waits for the Worker until done is
+// called: a card's description then makes way (descriptionGate).
+func (r *aiRunner) search() (done func()) {
+	r.searching.Add(1)
+	return func() { r.searching.Add(-1) }
+}
+
+// descriptionGate is the gate of a card's description, which also closes for
+// a member's search of windows. The Worker answers one request at a time, and
+// a description takes over a minute, longer than a search is waited for. A
+// film that waits for its descriptions waits a little longer for them; its
+// windows, cards and quality do not make way.
+type descriptionGate struct {
+	Gate
+	runner *aiRunner
+}
+
+// searchReason is why a description made way for a search. Unlike the gate's
+// own reasons it unloads nothing: the description goes on soon after.
+const searchReason = "search"
+
+func (g descriptionGate) Continue(ctx context.Context, need uint64) (bool, string) {
+	if g.runner.searching.Load() > 0 {
+		return false, searchReason
+	}
+	return continuing(g.Gate)(ctx, need)
 }
 
 // watchGate cancels running work when check, a Gate's Open or a

@@ -7,17 +7,18 @@ import {
   useCallback,
   useContext,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
 
-import { watchSession } from "../api/client";
+import { APIError, watchSession } from "../api/client";
 import { readInTime } from "../api/readInTime";
+import { afterFailedWrite, refusalReason, rereadLabel, type WriteFailure } from "../api/unanswered";
 import type { FileEntry, Space, Volume } from "../api.generated";
 import { BackupCenterIcon } from "../desktop/AppIconArtwork";
 import { listSpaces } from "../files/api";
+import { onRestored } from "../files/changes";
 import type { FileLocationIntent } from "../files/model";
 import { spaceLabel } from "../lib/spaces";
 import { listVolumes } from "../settings/api";
@@ -31,10 +32,8 @@ import {
   isVolumeOffline,
   listSnapshots,
   messageOf,
-  refused,
   type Snapshot,
   type SnapshotSchedule,
-  statedReason,
 } from "./api";
 import styles from "./backup.module.css";
 import { ExternalPage } from "./ExternalPage";
@@ -51,7 +50,6 @@ import {
 } from "./RestoreDialog";
 import { SchedulesPage } from "./SchedulesPage";
 import { SnapshotsPage } from "./SnapshotsPage";
-import { useSnapshotManagement } from "./useSnapshotManagement";
 
 export type Page = "overview" | "snapshots" | "find" | "schedules" | "external";
 
@@ -63,6 +61,9 @@ export interface SpaceData {
   offline?: boolean;
   snapshotsTimedOut?: boolean;
   scheduleError?: string;
+  // What to say while saving waits for a reading of the schedule: a save got
+  // no answer, and the schedule could not be read after it.
+  saveHeld?: string;
 }
 
 // Cached snapshots and schedules remain useful to their own views, but a
@@ -81,9 +82,9 @@ const scheduleKey = (user: string, space: string) => [...spaceKey(user, space), 
 const pairKey = (user: string, space: string) => [...spaceKey(user, space), "pair"] as const;
 const pollKey = (user: string, space: string) => [...spaceKey(user, space), "poll"] as const;
 type DetailState = SpaceData & { round: number };
-// Round 0 has only one half so far. The other two are the rounds of a later
-// read or save of one half, which an older pair keeps.
-type PairState = DetailState & { snapshotsReadAt?: number; scheduleSavedAt?: number };
+// Round 0 has only the schedule so far. scheduleSavedAt is the round of a later
+// save, which an older pair keeps.
+type PairState = DetailState & { scheduleSavedAt?: number };
 
 function snapshotRead(snapshots: Snapshot[]): SpaceData {
   return { snapshots, error: undefined, offline: false, snapshotsTimedOut: false };
@@ -95,7 +96,7 @@ function snapshotFailure(error: unknown): SpaceData {
 }
 
 function scheduleRead(schedule: SnapshotSchedule): SpaceData {
-  return { schedule, scheduleError: undefined };
+  return { schedule, scheduleError: undefined, saveHeld: undefined };
 }
 
 interface Backup {
@@ -116,10 +117,12 @@ interface Backup {
   // A finished restore invalidates live comparisons in its destination space.
   restoredBySpace: ReadonlyMap<string, number>;
   navigate: (page: Page, options?: { spaceId?: string; focus?: string }) => void;
-  refresh: (spaceId?: string) => Promise<void>;
-  snapshotManagement: ReturnType<typeof useSnapshotManagement>;
+  refresh: (spaceId: string) => Promise<void>;
+  // explainFailure says how a write that failed left a space, once it has
+  // read the space again.
+  explainFailure: (error: unknown, spaceId: string, changed: "snapshots" | "schedule") => Promise<WriteFailure>;
   setSchedule: (schedule: SnapshotSchedule) => void;
-  checkSchedule: (spaceId: string) => Promise<boolean>;
+  holdSaving: (spaceId: string, text: string) => void;
   canManage: (space: Space) => boolean;
   createSnapshot: (space: Space) => void;
   restore: (request: RestoreRequest) => void;
@@ -178,12 +181,6 @@ function spaceReadError(error: unknown) {
   return readTimedOut(error) ? "读取超时。" : messageOf(error);
 }
 
-interface SnapshotCreateVisit {
-  key: number;
-  userId: string;
-  space: Space;
-}
-
 interface RestoreJob {
   key: number;
   request: RestoreRequest;
@@ -222,20 +219,11 @@ export function BackupCenter({
   const [failure, setFailure] = useState("");
   const [spaceId, setSpaceId] = useState("");
   const [focus, setFocus] = useState<string>();
-  const [createVisit, setCreateVisit] = useState<SnapshotCreateVisit>();
-  const [unconfirmedCreates, setUnconfirmedCreates] = useState<Record<string, string | undefined>>({});
-  const createKey = useRef(0);
-  const creating = createVisit?.userId === userId ? createVisit : undefined;
-  const createScope = creating ? JSON.stringify([userId, creating.space.id]) : "";
-  const openCreate = useCallback(
-    (space: Space) => {
-      const next = { key: ++createKey.current, userId, space };
-      // Tab can reach the underlying page. Never retire a same-user dialog
-      // (or its unresolved submission) just by activating another opener.
-      setCreateVisit((current) => (current?.userId === userId ? current : next));
-    },
-    [userId],
-  );
+  const [creating, setCreating] = useState<Space>();
+  // The name of a snapshot asked for without an answer, by space.
+  const [unanswered, setUnanswered] = useState<Record<string, string | undefined>>({});
+  // Tab reaches the page under the dialog, whose buttons leave an open one alone.
+  const openCreate = useCallback((space: Space) => setCreating((current) => current ?? space), []);
   const [restores, setRestores] = useState<RestoreJob[]>([]);
   const [restoredBySpace, setRestoredBySpace] = useState<ReadonlyMap<string, number>>(() => new Map());
   const [width, setWidth] = useState(1000);
@@ -245,7 +233,14 @@ export function BackupCenter({
   const client = useLocalQueryClient();
   const readRound = useRef(0);
   const restoreKey = useRef(0);
-  const { toast, element: toasts } = useToasts();
+  const { toast: showToast, element: toasts } = useToasts();
+  // The answer to a write can come after the window closed.
+  const toast = useCallback<typeof showToast>(
+    (...args) => {
+      if (root.current) showToast(...args);
+    },
+    [showToast],
+  );
   const narrow = width < narrowWidth;
 
   useEffect(() => {
@@ -255,6 +250,13 @@ export function BackupCenter({
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
+
+  // A restore into a space makes what was compared with it stale, whether made
+  // here, in 回收站 or in 历史版本.
+  useEffect(
+    () => onRestored((id) => setRestoredBySpace((before) => new Map(before).set(id, (before.get(id) ?? 0) + 1))),
+    [],
+  );
 
   // Viewing another member's space is for browsing files, not for managing
   // its snapshots, so the backup center shows only the user's own spaces.
@@ -276,44 +278,6 @@ export function BackupCenter({
   }, [spaceAttempt]);
 
   const visible = useCallback(() => !!root.current && appWindowShown(root.current), []);
-  const patchPair = useCallback(
-    (id: string, patch: Partial<PairState>) => {
-      client.setQueryData<PairState>(pairKey(userId, id), (known) => ({ round: 0, ...known, ...patch }));
-    },
-    [client, userId],
-  );
-
-  // A receipt check reads only the strict snapshot list of one space, without
-  // waiting for the schedule. The Overview takes the new list into the pair it
-  // already has; alone, the list does not complete a first pair.
-  const readManagedSnapshot = useCallback(
-    async (id: string) => {
-      if (!shown || !visible()) return;
-      const signedIn = watchSession();
-      const round = ++readRound.current;
-      const key = snapshotsKey(userId, id);
-      const owns = () => signedIn() && visible() && (client.getQueryData<DetailState>(key)?.round ?? 0) <= round;
-      try {
-        const snapshots = await client.fetchQuery({
-          queryKey: [...key, round],
-          queryFn: ({ signal }) => readInTime((child) => listSnapshots(id, child, true), signal, spaceReadLimit),
-        });
-        if (!owns()) return;
-        const patch = snapshotRead(snapshots);
-        client.setQueryData<DetailState>(key, (known) => ({ ...known, ...patch, round }));
-        patchPair(id, { ...patch, snapshotsReadAt: round });
-        return snapshots;
-      } catch (error) {
-        if (owns()) {
-          client.setQueryData<DetailState>(key, (known) => ({ ...known, ...snapshotFailure(error), round }));
-        }
-      }
-    },
-    [client, patchPair, shown, userId, visible],
-  );
-  const snapshotManagement = useSnapshotManagement(userId, readManagedSnapshot, toast);
-  const settleSnapshots = snapshotManagement.settle;
-
   const loadPair = useCallback(
     async (id: string, round: number, signal: AbortSignal): Promise<SpaceData> => {
       const signedIn = watchSession();
@@ -347,10 +311,7 @@ export function BackupCenter({
               queryFn: ({ signal: detail }) => readInTime((child) => listSnapshots(id, child), detail, spaceReadLimit),
             })
             .then(
-              (items) => {
-                settleSnapshots(id, items);
-                return publish(snapshotReadKey, snapshotRead(items));
-              },
+              (items) => publish(snapshotReadKey, snapshotRead(items)),
               (error: unknown) => publish(snapshotReadKey, snapshotFailure(error)),
             ),
           client
@@ -364,21 +325,21 @@ export function BackupCenter({
             ),
         ]);
         if (!owns()) return {};
-        const paired = client.setQueryData<PairState>(pairKey(userId, id), (known) => {
+        client.setQueryData<PairState>(pairKey(userId, id), (known) => {
           if (known && known.round > round) return known;
           return {
             ...known,
-            ...((known?.snapshotsReadAt ?? 0) > round ? {} : snapshots),
+            ...snapshots,
             ...((known?.scheduleSavedAt ?? 0) > round ? {} : schedule),
             round,
           };
         });
-        return paired ?? {};
+        return { ...snapshots, ...schedule };
       } finally {
         signal.removeEventListener("abort", cancel);
       }
     },
-    [client, settleSnapshots, userId, visible],
+    [client, userId, visible],
   );
 
   useQueries(
@@ -446,21 +407,32 @@ export function BackupCenter({
     (spaces ?? []).map((space, index) => [space.id, { ...snapshots[index].data, ...schedules[index].data }]),
   );
 
-  const refresh = useCallback(
-    async (id?: string) => {
-      if (!shown || !visible()) return;
-      const targets = id ? [id] : (spaces ?? []).map((space) => space.id);
-      await Promise.allSettled(
-        targets.map((target) => {
-          const round = ++readRound.current;
-          return client.fetchQuery({
-            queryKey: [...spaceKey(userId, target), "refresh", round],
-            queryFn: ({ signal }) => loadPair(target, round, signal),
-          });
-        }),
-      );
+  const readSpace = useCallback(
+    (id: string) => {
+      const round = ++readRound.current;
+      return client.fetchQuery({
+        queryKey: [...spaceKey(userId, id), "refresh", round],
+        queryFn: ({ signal }) => loadPair(id, round, signal),
+      });
     },
-    [client, loadPair, shown, spaces, userId, visible],
+    [client, loadPair, userId],
+  );
+  const refresh = useCallback(
+    async (id: string) => {
+      await readSpace(id).catch(() => undefined);
+    },
+    [readSpace],
+  );
+  const explainFailure = useCallback<Backup["explainFailure"]>(
+    (error, id, changed) =>
+      afterFailedWrite(
+        error,
+        async () => {
+          if (!(await readSpace(id))[changed]) throw new Error(`the ${changed} could not be read`);
+        },
+        { domain: "backup", shown: changed === "schedule" ? "设置" : undefined },
+      ),
+    [readSpace],
   );
 
   // A volume that could not be read again is not known to be whole any
@@ -494,39 +466,27 @@ export function BackupCenter({
       data[space.id]?.schedule?.canManage ?? (space.kind === "shared" ? isAdmin : space.ownerUserId === userId),
     [data, isAdmin, userId],
   );
-  // A confirmed save or an explicit check carries a schedule newer than any
-  // pair read that started before it; such reads keep it (loadPair).
-  const publishSchedule = useCallback(
-    (schedule: SnapshotSchedule, round: number) => {
-      const patch = scheduleRead(schedule);
-      client.setQueryData<DetailState>(scheduleKey(userId, schedule.spaceId), { ...patch, round });
-      patchPair(schedule.spaceId, { ...patch, scheduleSavedAt: round });
-    },
-    [client, patchPair, userId],
-  );
+  // A confirmed save carries a schedule newer than any pair read that
+  // started before it; such reads keep it (loadPair).
   const setSchedule = useCallback(
-    (schedule: SnapshotSchedule) => publishSchedule(schedule, ++readRound.current),
-    [publishSchedule],
-  );
-  // checkSchedule reads one space's schedule after a save whose result is
-  // unknown. It answers true only when this read is the newest the editor
-  // has: a later read or a confirmed save makes it stale.
-  const checkSchedule = useCallback(
-    async (id: string) => {
-      if (!shown || !visible()) return false;
-      const signedIn = watchSession();
+    (schedule: SnapshotSchedule) => {
+      const patch = scheduleRead(schedule);
       const round = ++readRound.current;
-      const schedule = await client.fetchQuery({
-        queryKey: [...scheduleKey(userId, id), round],
-        queryFn: ({ signal }) => readInTime((child) => getSchedule(id, child), signal, spaceReadLimit),
-      });
-      if (!signedIn() || !visible()) return false;
-      const known = client.getQueryData<DetailState>(scheduleKey(userId, id));
-      if (known && known.round > round) return false;
-      publishSchedule(schedule, round);
-      return true;
+      client.setQueryData<DetailState>(scheduleKey(userId, schedule.spaceId), { ...patch, round });
+      client.setQueryData<PairState>(pairKey(userId, schedule.spaceId), (known) => ({
+        round: 0,
+        ...known,
+        ...patch,
+        scheduleSavedAt: round,
+      }));
     },
-    [client, publishSchedule, shown, userId, visible],
+    [client, userId],
+  );
+  const holdSaving = useCallback(
+    (id: string, text: string) => {
+      client.setQueryData<DetailState>(scheduleKey(userId, id), (known) => known && { ...known, saveHeld: text });
+    },
+    [client, userId],
   );
   const restore = useCallback((request: RestoreRequest) => {
     setRestores((current) => [...current, { key: ++restoreKey.current, request, background: false }]);
@@ -560,9 +520,9 @@ export function BackupCenter({
       restoredBySpace,
       navigate,
       refresh,
-      snapshotManagement,
+      explainFailure,
       setSchedule,
-      checkSchedule,
+      holdSaving,
       canManage,
       createSnapshot: openCreate,
       restore,
@@ -585,9 +545,9 @@ export function BackupCenter({
       restoredBySpace,
       navigate,
       refresh,
-      snapshotManagement,
+      explainFailure,
       setSchedule,
-      checkSchedule,
+      holdSaving,
       canManage,
       openCreate,
       restore,
@@ -732,17 +692,17 @@ export function BackupCenter({
         </main>
         {creating && (
           <CreateSnapshotDialog
-            key={creating.key}
-            space={creating.space}
-            unconfirmed={unconfirmedCreates[createScope]}
-            onUnconfirmed={(name) => setUnconfirmedCreates((current) => ({ ...current, [createScope]: name }))}
-            onClose={() => setCreateVisit((current) => (current === creating ? undefined : current))}
-            onCreated={(snapshot) => {
-              setCreateVisit((current) => (current === creating ? undefined : current));
-              void refresh(snapshot.spaceId);
-              toast(`已创建快照“${snapshot.name}”`, "success", {
+            space={creating}
+            unanswered={unanswered[creating.id]}
+            onUnanswered={(name) => setUnanswered((names) => ({ ...names, [creating.id]: name }))}
+            onClose={() => setCreating(undefined)}
+            onCreated={(name, id) => {
+              setCreating(undefined);
+              setUnanswered((names) => ({ ...names, [creating.id]: undefined }));
+              void refresh(creating.id);
+              toast(id ? `已创建快照“${name}”` : `快照“${name}”已在列表中，没有重复创建`, "success", {
                 label: "查看",
-                run: () => navigate("snapshots", { spaceId: snapshot.spaceId, focus: snapshot.id }),
+                run: () => navigate("snapshots", { spaceId: creating.id, focus: id }),
               });
             }}
           />
@@ -761,10 +721,6 @@ export function BackupCenter({
               }
               onRestored={(entry: FileEntry, location: string, folders: Crumb[]) => {
                 finishRestore(job.key);
-                setRestoredBySpace((before) => {
-                  const spaceId = job.request.space.id;
-                  return new Map(before).set(spaceId, (before.get(spaceId) ?? 0) + 1);
-                });
                 toast(
                   `已恢复“${entry.name}”到 ${location}`,
                   "success",
@@ -823,189 +779,92 @@ function SidebarStatus({ spaces, data }: { spaces: Space[]; data: Record<string,
   );
 }
 
-// Only the existing create endpoint's explicit refusals are safe to correct
-// directly; an unrecognizable error is not proof the snapshot was not taken.
-const snapshotCreateRefusals = {
-  403: ["forbidden"],
-  404: ["not_found"],
-  409: ["name_conflict"],
-  422: ["validation_failed"],
-  423: ["volume_unavailable"],
-};
-
 function CreateSnapshotDialog({
   space,
-  unconfirmed,
-  onUnconfirmed,
+  unanswered,
+  onUnanswered,
   onClose,
   onCreated,
 }: {
   space: Space;
-  unconfirmed?: string;
-  onUnconfirmed: (name: string | undefined) => void;
+  unanswered?: string;
+  onUnanswered: (name?: string) => void;
   onClose: () => void;
-  onCreated: (snapshot: Snapshot) => void;
+  // Without an id, the snapshot of that name was already there.
+  onCreated: (name: string, id?: string) => void;
 }) {
-  const [offered, setOffered] = useState(defaultSnapshotName);
-  const [name, setName] = useState(unconfirmed ?? offered);
-  const [creatingAnother, setCreatingAnother] = useState(false);
-  const nameInput = useRef<HTMLInputElement>(null);
-  useLayoutEffect(() => {
-    // The recovery button is removed when the new draft is shown.
-    if (creatingAnother) nameInput.current?.focus();
-  }, [creatingAnother]);
-  const checkingName = creatingAnother ? undefined : unconfirmed;
-  const [busy, setBusy] = useState<"creating" | "checking">();
-  const checkButton = useRef<HTMLButtonElement>(null);
-  const previousCheckingName = useRef(checkingName);
-  useLayoutEffect(() => {
-    if (busy) return;
-    const previous = previousCheckingName.current;
-    previousCheckingName.current = checkingName;
-    const button = checkButton.current;
-    if (!checkingName || previous === checkingName || !button) return;
-    const doc = button.ownerDocument;
-    // The submit button disappeared. Keep keyboard access if focus was on
-    // that button or the now read-only name, without overriding new focus.
-    if (doc.activeElement === doc.body || doc.activeElement === nameInput.current) button.focus();
-  }, [busy, checkingName]);
-  const [error, setError] = useState("");
-  const [reason, setReason] = useState("");
-  const [listed, setListed] = useState<boolean>();
-  const active = useRef<AbortController | null>(null);
-  const inFlight = useRef(false);
-  useLayoutEffect(() => {
-    const control = new AbortController();
-    active.current = control;
-    return () => control.abort();
-  }, []);
+  const { detailData, explainFailure } = useBackup();
+  // A name left as offered names the snapshot after the minute it is first
+  // sent. It then stays: under a new name, a second try would make a second
+  // snapshot when the first had only lost its answer.
+  const [offered] = useState(defaultSnapshotName);
+  const [sent, setSent] = useState(Boolean(unanswered));
+  const [name, setName] = useState(unanswered ?? offered);
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<WriteFailure & { error: unknown }>();
 
-  const begin = (operation: NonNullable<typeof busy>) => {
-    const signal = active.current?.signal;
-    if (!signal || signal.aborted || inFlight.current) return;
-    inFlight.current = true;
-    setBusy(operation);
-    setError("");
-    const sessionCurrent = watchSession();
-    return {
-      signal,
-      isCurrent: () => !signal.aborted && sessionCurrent(),
-      finish: () => {
-        inFlight.current = false;
-        if (!signal.aborted) setBusy(undefined);
-      },
-    };
+  const explain = async (error: unknown) => {
+    setBusy(true);
+    const { text, stale } = await explainFailure(error, space.id, "snapshots");
+    setFailure({ text: text.replace("目标位置已有同名项目", "这个空间已有同名快照"), stale, error });
+    setBusy(false);
+  };
+
+  // Once the list was read again the member can see what became of the first
+  // try: a dialog opened later is for another snapshot.
+  const close = () => {
+    if (failure && !failure.stale) onUnanswered();
+    onClose();
   };
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (checkingName || !name.trim()) return;
-    // A name left as offered names the snapshot after the minute it is taken,
-    // not the minute the dialog opened.
-    const asOffered = name === offered;
-    const chosen = asOffered ? defaultSnapshotName() : name.trim();
-    if (chosen === unconfirmed) {
-      setError("请为新的快照使用不同的名称。");
-      return;
-    }
-    const operation = begin("creating");
-    if (!operation) return;
-    if (asOffered) setOffered(chosen);
+    if (busy || !name.trim()) return;
+    const chosen = !sent && name === offered ? defaultSnapshotName() : name.trim();
+    // A snapshot listed before the first try is not the one asked for.
+    const listed = detailData[space.id]?.snapshots?.some((snapshot) => snapshot.name === chosen);
+    setSent(true);
     setName(chosen);
+    setFailure(undefined);
+    setBusy(true);
     try {
-      // The POST may already have made a snapshot when the dialog closes.
-      // We only retire its reply; changing dialogs cannot cancel that write.
-      const snapshot = await createSnapshot(space.id, chosen);
-      if (operation.isCurrent()) {
-        if (unconfirmed) onUnconfirmed(undefined);
-        onCreated(snapshot);
+      onCreated(chosen, (await createSnapshot(space.id, chosen)).id);
+    } catch (error) {
+      if (chosen === unanswered && error instanceof APIError && error.code === "name_conflict") {
+        onCreated(chosen);
+        return;
       }
-    } catch (caught) {
-      if (!operation.isCurrent()) return;
-      if (refused(caught, snapshotCreateRefusals)) {
-        setError(messageOf(caught).replace("目标位置已有同名项目", "这个空间已有同名快照"));
-      } else {
-        setCreatingAnother(false);
-        setReason(statedReason(caught));
-        onUnconfirmed(chosen);
-      }
-    } finally {
-      operation.finish();
+      if (!listed && !refusalReason(error, "backup")) onUnanswered(chosen);
+      await explain(error);
     }
-  };
-
-  const check = async () => {
-    if (!checkingName) return;
-    const operation = begin("checking");
-    if (!operation) return;
-    setListed(undefined);
-    try {
-      const items = await readInTime((child) => listSnapshots(space.id, child, true), operation.signal, spaceReadLimit);
-      if (!operation.isCurrent()) return;
-      setListed(items.some((item) => item.name === checkingName));
-    } catch {
-      if (operation.isCurrent()) setError("未能读取快照列表，请稍后再核对。");
-    } finally {
-      operation.finish();
-    }
-  };
-
-  const startAnother = () => {
-    if (!checkingName || listed === undefined || inFlight.current) return;
-    const draft = defaultSnapshotName();
-    setCreatingAnother(true);
-    setOffered(draft);
-    setName(draft === checkingName ? "" : draft);
-    setListed(undefined);
-    setError("");
   };
 
   return (
     <Dialog
       title="创建快照"
       icon={<Camera />}
-      busy={Boolean(busy)}
-      onClose={onClose}
+      busy={busy}
+      onClose={close}
       footer={
         <>
-          <button type="button" className={workspaceStyles.bkSecondary} disabled={Boolean(busy)} onClick={onClose}>
-            {checkingName ? "稍后核对" : "取消"}
+          <button type="button" className={workspaceStyles.bkSecondary} disabled={busy} onClick={close}>
+            取消
           </button>
-          {checkingName ? (
-            <>
-              <button
-                ref={checkButton}
-                type="button"
-                data-autofocus
-                className={listed === undefined ? workspaceStyles.bkPrimary : workspaceStyles.bkSecondary}
-                disabled={Boolean(busy)}
-                onClick={() => void check()}
-              >
-                {busy === "checking" ? "正在核对…" : "核对快照"}
-              </button>
-              {listed !== undefined && (
-                <button type="button" className={workspaceStyles.bkPrimary} onClick={startAnother}>
-                  另建一份快照
-                </button>
-              )}
-            </>
-          ) : (
-            <button
-              type="submit"
-              form="bk-create-form"
-              className={workspaceStyles.bkPrimary}
-              disabled={Boolean(busy) || !name.trim()}
-            >
-              {busy ? (
-                <>
-                  <Spinner small />
-                  正在创建…
-                </>
-              ) : (
-                "创建快照"
-              )}
-            </button>
-          )}
+          <button
+            type="submit"
+            form="bk-create-form"
+            className={workspaceStyles.bkPrimary}
+            disabled={busy || !name.trim()}
+          >
+            {busy && !failure ? (
+              <>
+                <Spinner small />
+                正在创建…
+              </>
+            ) : (
+              "创建快照"
+            )}
+          </button>
         </>
       }
     >
@@ -1020,29 +879,27 @@ function CreateSnapshotDialog({
         <label className={workspaceStyles.bkField}>
           <span className={workspaceStyles.bkFieldLabel}>快照名称</span>
           <input
-            ref={nameInput}
             data-autofocus
             value={name}
-            readOnly={Boolean(checkingName)}
-            disabled={Boolean(busy)}
+            disabled={busy}
             maxLength={80}
             onChange={(event) => setName(event.target.value)}
             aria-label="快照名称"
           />
         </label>
-        {checkingName && (
+        {failure && (
           <div className={workspaceStyles.bkInlineError} role="alert">
-            <span>
-              “{checkingName}”的创建结果未确认。{reason && `${reason}。`}这一步不会重发。
-            </span>
-          </div>
-        )}
-        {listed !== undefined && (
-          <p role="status">{listed ? "列表中已有同名快照" : "列表中未列出同名快照"}，仍无法确认上次创建的结果。</p>
-        )}
-        {error && (
-          <div className={workspaceStyles.bkInlineError} role={checkingName ? "status" : "alert"}>
-            <span>{error}</span>
+            <span>{failure.text}</span>
+            {failure.stale && (
+              <button
+                type="button"
+                className={workspaceStyles.bkLink}
+                disabled={busy}
+                onClick={() => void explain(failure.error)}
+              >
+                {rereadLabel}
+              </button>
+            )}
           </div>
         )}
         <ul className={styles.bkFacts}>

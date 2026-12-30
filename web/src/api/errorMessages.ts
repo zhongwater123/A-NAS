@@ -26,6 +26,7 @@ const messages: Record<string, string> = {
   not_allowed_for_vnas: "没有允许 VNAS 这一步，什么都没有改",
   request_failed: "请求失败，请稍后重试",
   file_unreadable: "无法读取本地文件，可能已被修改、移动或删除",
+  destination_changed: "复制期间目标内容已变化，请核对目标文件夹后重试",
 };
 const domains = {
   phoneHotspot: {
@@ -130,7 +131,7 @@ const domains = {
     docker_runtime_outdated: "Docker 或 Docker Compose 版本过旧，无法把应用限制在它的文件夹内，请先升级",
     apps_unavailable: "无法连接容器代理",
   },
-  music: { not_found: "内容已不存在" },
+  music: { not_found: "内容已不存在", playlist_changed: "歌单已更改，请核对后再操作" },
   nasVideo: {
     validation_failed: "文件名不符合要求，请重新选择视频原片",
     not_found: "原片已移动、已删除或当前无法访问，请重新选择",
@@ -173,6 +174,7 @@ const domains = {
     workspace_unavailable: "共享工作区暂时不可用（数据盘未就绪），请稍后再试",
     workspace_forbidden: "管理员没有让你使用共享工作区",
     page_changed: "页面在你打开之后有了新版本",
+    deleted_again: "页面恢复后又被删除过，请核对回收站",
     not_found: "页面或版本已不存在",
     forbidden: "只有上传这个页面的人和管理员能删除它",
     validation_failed: "要上传 UTF-8 编码的 HTML 文件，标题最多 200 个字",

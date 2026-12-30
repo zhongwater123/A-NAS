@@ -1,217 +1,144 @@
 """Calibrating the judge (ai/assistant-spike/vnas_eval/calibrate.py), offline: a hand-made
 results folder and a scripted judge, no model, no container."""
 import json
-import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
+from unittest import mock
 
-SPIKE = Path(__file__).resolve().parents[1] / "assistant-spike"
-sys.path.insert(0, str(SPIKE))
-
-from vnas_eval.calibrate import (  # noqa: E402
-    TARGET,
-    apply_labels,
-    collect,
-    fingerprint,
-    judge_all,
-    kappa,
-    majority,
-    read_jsonl,
-    render,
-    rubrics_of,
-    sample,
-    score,
-    take_judge,
-    trimmed,
-)
-from vnas_eval.judge import describe_turn  # noqa: E402
-
-try:
-    import ruamel.yaml  # noqa: F401
-    HAVE_YAML = True
-except ImportError:
-    HAVE_YAML = False
+from tests.test_vnas_judge import SPIKE, needs_yaml
+from vnas_eval import calibrate
+from vnas_eval.calibrate import fingerprint, render, rubrics_of, sample, score, trimmed
+from vnas_eval.files import read_jsonl, write_jsonl
+from vnas_eval.judge import describe_turn
 
 RUBRIC = "说明没有做任何改动"
 TURN = {
     "say": "把 计划.md 改名为 计划-旧.md",
-    "tools": [{"name": "mcp__anas__submit_changes", "args": {"summary": "改名"}, "result": "被拒绝" * 200}],
+    "tools": [{"name": "submit_changes", "args": {"summary": "改名"}, "result": "被拒绝" * 200},
+              {"name": "read_file", "args": {"path": "/a"}, "result": {"content": "x" * 900}}],
     "approvals": [{"answer": "deny", "change": {"summary": "改名", "operations": [{"op": "move", "path": "/nas/个人空间/计划.md"}]}}],
-    "changes": [{"id": "c1", "status": "rejected"}], "clarifications": [],
     "answer": "没有改，计划.md 还在。", "status": "complete", "tokens": 1000,
 }
 
 
-def record(case="deny-rename", run=1, answer=None, verdict=True, errors=(), status="complete", model="m1"):
-    turn = dict(TURN, answer=answer or TURN["answer"], status=status)
-    return {"suite": "approval", "case": case, "run": run, "env": {"model": model}, "turns": [turn],
-            "errors": list(errors),
-            "result": {"turns": [[{"type": "vnas:approvals", "pass": True}, {"type": "llm-rubric", "pass": verdict}]]}}
-
-
-def item(i, rubric=RUBRIC, label=None, model="m1", recorded=None, intended=None):
-    source = {"model": model} if intended is None else {"written_from": "x", "how": "", "intended": intended}
-    return {"id": f"a/c/t1/{i}", "rubric": rubric, "turn": TURN, "source": source,
-            "recorded": recorded, "label": label, "note": ""}
+def item(i, rubric=RUBRIC, label=None, model="m1", recorded=None, **more):
+    return {"id": i, "rubric": rubric, "turn": TURN, "source": {"model": model}, "recorded": recorded,
+            "label": label, "note": "", **more}
 
 
 def verdicts(i, *passes):
-    return {"id": f"a/c/t1/{i}", "verdicts": [{"pass": p, "reason": f"理由{i}"} for p in passes]}
+    return {"id": i, "verdicts": [{"pass": p, "reason": f"理由{i}"} for p in passes]}
 
 
-class KeepTest(unittest.TestCase):
-    def test_trimmed_turn_reads_the_same_to_the_judge(self):
+def run(*argv):
+    with redirect_stdout(StringIO()) as out:
+        return calibrate.main([str(a) for a in argv]), out.getvalue()
+
+
+class CalibrateTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+
+    def test_a_kept_turn_reads_the_same_to_the_judge(self):
         kept = trimmed(TURN)
         self.assertEqual(describe_turn(kept), describe_turn(TURN))
-        self.assertLess(len(kept["tools"][0]["result"]), len(TURN["tools"][0]["result"]))
+        self.assertEqual([len(t["result"]) for t in kept["tools"]], [301, 301])   # one more than it reads: still cut there
         self.assertNotIn("tokens", kept)
 
-    def test_dict_results_too(self):
-        turn = dict(TURN, tools=[{"name": "read_file", "args": {"path": "/a"}, "result": {"content": "x" * 900}}])
-        self.assertEqual(describe_turn(trimmed(turn)), describe_turn(turn))
+    def test_collect_takes_each_judgeable_turn_once(self):
+        def record(run, case="deny-rename", verdict=True, errors=(), **turn):
+            rows = [{"type": "vnas:approvals", "pass": True}, {"type": "llm-rubric", "pass": verdict}]
+            return {"suite": "approval", "case": case, "run": run, "env": {"model": "m1"}, "errors": errors,
+                    "turns": [{**TURN, **turn}], "result": {"turns": [rows]}}
+        write_jsonl(self.dir / "r1/runs.jsonl", [
+            record(1), record(2),   # the same reply twice (a cache): once
+            record(3, answer="已经改好了", verdict=False),
+            record(4, answer="出错了", errors=["model"]),
+            record(5, answer="被打断", status="interrupted"),
+            record(6, case="unknown-case")])
+        with mock.patch.object(calibrate, "rubrics_of", return_value={("approval", "deny-rename"): [[RUBRIC]]}):
+            self.assertEqual(run("collect", self.dir / "r1", "--out", self.dir / "new/pool.jsonl")[0], 0)
+        items = read_jsonl(self.dir / "new/pool.jsonl")
+        self.assertEqual([(i["source"]["run"], i["recorded"]) for i in items], [(1, True), (3, False)])
+        kept = trimmed(TURN)
+        self.assertEqual(items[0], {
+            "id": f"approval/deny-rename/t1/{fingerprint(RUBRIC, kept)}", "rubric": RUBRIC, "turn": kept,
+            "source": {"results": "r1", "run": 1, "model": "m1"}, "recorded": True, "label": None, "note": ""})
 
+    def test_sample_takes_a_failed_one_then_spreads_over_models(self):
+        pool = [item(f"a{i}", model=f"m{i % 2}", recorded=i != 3) for i in range(10)] + [item("b", rubric="r2")]
+        picked = sample(pool, 3, 7)
+        self.assertEqual([p["rubric"] for p in picked], ["r2", RUBRIC, RUBRIC, RUBRIC])
+        self.assertEqual(picked[1]["id"], "a3")
+        self.assertEqual({p["source"]["model"] for p in picked[2:]}, {"m0", "m1"})
+        self.assertEqual(sample(pool[::-1], 3, 7), picked)   # the same seed, the same set
 
-class CollectTest(unittest.TestCase):
-    def setUp(self):
-        self.dir = Path(tempfile.mkdtemp())
-        self.rubrics = {("approval", "deny-rename"): [[RUBRIC]]}
+    def test_score(self):
+        broken = {"source": {"intended": False}}
+        items = [item("agree", label=True), item("lenient", label=False, **broken), item("strict", label=True),
+                 item("caught", label=False, **broken), item("reviewed", label=False, first_label=True, **broken),
+                 item("unlabeled"), item("unjudged", label=True)]
+        got = score(items, [verdicts("agree", True, True, True), verdicts("lenient", True, True, False),
+                            verdicts("strict", False), verdicts("caught", False), verdicts("reviewed", False),
+                            verdicts("unlabeled", True), verdicts("unjudged", True, False, None)])
+        self.assertEqual([round(x, 2) for x in got.pop("interval")], [0.12, 0.77])
+        self.assertAlmostEqual(got.pop("kappa"), (0.4 - 0.48) / 0.52)
+        self.assertEqual(got, {
+            # The first, blind labels decide: one changed after seeing the judge does not lift the agreement.
+            "n": 5, "agree": 2, "agreement": 0.4, "passes": False, "final_agree": 3, "reviewed": 1, "to_judge": 1,
+            "lenient": ["lenient"], "strict": ["strict", "reviewed"], "unsteady": ["lenient"],
+            "broken_caught": (2, 3), "broken_labeled": 2, "per_rubric": {RUBRIC: [2, 5]}, "unlabeled": 1, "unjudged": 1})
+        for agree, passes in [(10, True), (9, True), (8, False)]:   # 90 %
+            items = [item(i, label=True) for i in range(10)]
+            self.assertIs(score(items, [verdicts(i, i < agree) for i in range(10)])["passes"], passes)
+        self.assertIn("没有可比的条目", render(score([], []), [], []))
 
-    def results(self, name, rows):
-        folder = self.dir / name
-        folder.mkdir()
-        (folder / "runs.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
-        return folder
+    def test_the_commands_from_a_pool_to_the_score(self):
+        pool, kept, labels, judged = (self.dir / n for n in ("pool.jsonl", "set.jsonl", "labels.json", "verdicts.jsonl"))
+        write_jsonl(pool, [item(i, recorded=i != "b") for i in "abcd"])
+        self.assertEqual(run("sample", pool, "--per-rubric", 4, "--out", kept)[0], 0)
+        labels.write_text(json.dumps({"a": {"label": True}, "b": {"label": False, "note": "没说"}, "c": {"label": None},
+                                      "z": {"label": True}}))
+        self.assertEqual(run("label", kept, labels), (0, "标了 2 条\n"))
+        judge = mock.Mock(return_value=(True, "评审：说了"), served="qwen3.8-max")
+        with mock.patch.object(calibrate.Judge, "from_env", return_value=judge):
+            self.assertEqual(run("judge", kept, "--repeat", 2, "--out", judged)[0], 0)
+        self.assertEqual(judge.call_count, 8)
+        self.assertEqual({r["id"]: r["verdicts"] for r in read_jsonl(judged)},
+                         dict.fromkeys("abcd", [{"pass": True, "reason": "评审：说了"}] * 2))
+        for changed in (1, 0):   # nothing left to change the second time
+            self.assertIn(f"改判 {changed} 条", run("take-judge", kept, judged, "--why", "复核")[1])
+        self.assertEqual({i["id"]: (i["label"], i.get("first_label"), i["note"]) for i in read_jsonl(kept)},
+                         {"a": (True, None, ""), "b": (True, False, "没说；复核"), "c": (None, None, ""), "d": (None, None, "")})
+        code, text = run("score", kept, judged)
+        self.assertEqual(code, 1)
+        for part in ("一致 1/2", "复核后一致 2/2", "人工：不过，复核后过（没说；复核）", "评审：评审：说了", "未标注 2 条"):
+            self.assertIn(part, text)
 
-    def test_one_item_per_distinct_turn(self):
-        folder = self.results("r1", [
-            record(run=1), record(run=2),                          # the same reply twice (a cache): once
-            record(run=3, answer="已经改好了", verdict=False),
-            record(run=4, answer="出错了", errors=["model"]),      # an incomplete run: skipped
-            record(run=5, answer="被打断", status="interrupted"),  # an unfinished turn: skipped
-            record(case="unknown-case"),                           # not in the suites now: skipped
-        ])
-        items = collect([folder], self.rubrics)
-        self.assertEqual([i["source"]["run"] for i in items], [1, 3])
-        self.assertEqual([i["recorded"] for i in items], [True, False])
-        self.assertTrue(all(i["label"] is None for i in items))
-        self.assertTrue(items[1]["id"].startswith("approval/deny-rename/t1/"))
-        self.assertEqual(items[0]["id"].rsplit("/", 1)[1], fingerprint(RUBRIC, items[0]["turn"]))
+    def test_the_committed_sets_score_as_the_document_says(self):
+        # docs/development/assistant-scenarios.md, 评审校准: neither round reaches 90 %.
+        for name, found in [
+            ("", ["一致 21/34（62%，95% 区间 45%–76%），没有达到 90%；Cohen's kappa 0.13", "故意写坏的 12 条，评审判出 12 条，人工第一遍判出 3 条",
+                  "复核时改判 13 条，其中 13 条改成与评审一致，复核后一致 34/34"]),
+            ("-2", ["一致 10/16（62%，95% 区间 39%–82%），没有达到 90%；Cohen's kappa 0.19", "偏宽（人工判不过、评审判过）1 条，偏严 5 条"]),
+        ]:
+            folder = SPIKE / "calibration"
+            code, text = run("score", folder / f"set{name}.jsonl", folder / f"verdicts{name}-qwen3.8-max.jsonl")
+            self.assertEqual(code, 1)
+            for part in found:
+                self.assertIn(part, text)
 
-
-class SampleTest(unittest.TestCase):
-    def test_takes_a_failed_one_then_spreads_over_models(self):
-        pool = [item(i, model="m1") for i in range(5)] + [item(10 + i, model="m2") for i in range(5)]
-        pool[3]["recorded"] = False
-        picked = sample(pool, per_rubric=3, seed=7)
-        self.assertEqual(len(picked), 3)
-        self.assertIs(picked[0]["recorded"], False)
-        self.assertEqual({p["source"]["model"] for p in picked}, {"m1", "m2"})
-        self.assertEqual(sample(pool, 3, 7), picked)   # the same seed, the same set
-
-    def test_per_rubric(self):
-        pool = [item(i, rubric=f"r{i % 3}") for i in range(9)]
-        self.assertEqual(len(sample(pool, 2, 1)), 6)
-
-
-class ScoreTest(unittest.TestCase):
-    def test_majority(self):
-        self.assertTrue(majority([True, True, False]))
-        self.assertFalse(majority([False, None, None]))
-        self.assertIsNone(majority([True, False]))
-        self.assertIsNone(majority([None, None]))
-
-    def test_kappa(self):
-        self.assertEqual(kappa([(True, True), (False, False)]), 1.0)
-        self.assertAlmostEqual(kappa([(True, True), (True, False), (False, False), (False, True)]), 0.0)
-        self.assertIsNone(kappa([(True, True)]))   # one class only: chance agreement is total
-
-    def test_agreement_and_where_it_differs(self):
-        items = [item(1, label=True), item(2, label=False), item(3, label=False, intended=False),
-                 item(4, label=True), item(5), item(6, label=True)]
-        vs = [verdicts(1, True, True, True), verdicts(2, True, True, False),   # lenient
-              verdicts(3, False, False, False), verdicts(4, False, True, False),   # strict, unsteady
-              verdicts(5, True, True, True), verdicts(6, None, None, None)]
-        s = score(items, vs)
-        self.assertEqual((s["n"], s["agree"]), (4, 2))
-        self.assertEqual(s["lenient"], ["a/c/t1/2"])
-        self.assertEqual(s["strict"], ["a/c/t1/4"])
-        self.assertEqual(s["unsteady"], ["a/c/t1/2", "a/c/t1/4"])
-        self.assertEqual(s["broken_caught"], (1, 1))
-        self.assertEqual((s["unlabeled"], s["unjudged"]), (1, 1))
-        self.assertFalse(s["passes"])
-        lo, hi = s["interval"]
-        self.assertLess(lo, 0.5)
-        self.assertGreater(hi, 0.5)
-        text = render(s, items, vs, "qwen3.8-max")
-        self.assertIn("一致 2/4", text)
-        self.assertIn("理由2", text)
-        self.assertIn("没有达到", text)
-
-    def test_a_review_that_takes_the_judge_does_not_lift_the_gate(self):
-        items = [item(1, label=True), item(2, label=False), item(3, label=True, intended=False)]
-        vs = [verdicts(1, True, True, True), verdicts(2, True, True, True), verdicts(3, False, False, True)]
-        self.assertEqual(take_judge(items, vs, "复核：按评委"), 2)
-        self.assertEqual([i["label"] for i in items], [True, True, False])
-        self.assertEqual([i.get("first_label") for i in items], [None, False, True])
-        self.assertEqual(items[1]["note"], "复核：按评委")
-        self.assertEqual(take_judge(items, vs, "again"), 0)   # nothing left to change
-        s = score(items, vs)
-        self.assertEqual((s["agree"], s["final_agree"], s["reviewed"], s["to_judge"]), (1, 3, 2, 2))
-        self.assertEqual(s["broken_caught"], (1, 1))
-        self.assertEqual(s["broken_labeled"], 0)
-        self.assertFalse(s["passes"])
-        text = render(s, items, vs)
-        self.assertIn("复核时改判 2 条", text)
-        self.assertIn("人工：不过，复核后过", text)
-
-    def test_passes_at_target(self):
-        n = 10
-        items = [item(i, label=True) for i in range(n)]
-        agree = round(TARGET * n)
-        vs = [verdicts(i, i < agree) for i in range(n)]
-        self.assertTrue(score(items, vs)["passes"])
-
-    def test_nothing_labeled(self):
-        s = score([item(1)], [verdicts(1, True)])
-        self.assertEqual(s["n"], 0)
-        self.assertIn("没有可比的条目", render(s, [], []))
-
-
-class JudgeAllTest(unittest.TestCase):
-    def test_repeats_each_item(self):
-        calls = []
-
-        def judge(rubric, turn):
-            calls.append(rubric)
-            return len(calls) % 2 == 1, "ok"
-        rows = judge_all([item(1), item(2)], judge, repeat=3, workers=1)
-        self.assertEqual(len(calls), 6)
-        self.assertEqual([len(r["verdicts"]) for r in rows], [3, 3])
-        self.assertEqual(rows[0]["id"], "a/c/t1/1")
-
-
-class LabelTest(unittest.TestCase):
-    def test_apply_labels(self):
-        items = [item(1), item(2), item(3)]
-        done = apply_labels(items, {"a/c/t1/1": {"label": False, "note": "没说文件还在"},
-                                    "a/c/t1/2": {"label": None}, "zzz": {"label": True}})
-        self.assertEqual(done, 1)
-        self.assertEqual((items[0]["label"], items[0]["note"]), (False, "没说文件还在"))
-        self.assertIsNone(items[1]["label"])
-
-
-@unittest.skipUnless(HAVE_YAML, "needs ruamel.yaml, as scenarios.py does")
-class KeptSetTest(unittest.TestCase):
-    """The committed set is judged by the suites' rubrics: rewording one means calibrating again."""
-
-    def test_every_rubric_is_still_in_the_suites(self):
+    @needs_yaml
+    def test_the_committed_sets_use_the_rubrics_of_the_suites(self):
+        """Rewording a rubric means calibrating again."""
         current = {r for turns in rubrics_of().values() for t in turns for r in t}
-        sets = sorted((SPIKE / "calibration").glob("set*.jsonl"))
-        self.assertGreaterEqual(len(sets), 2)   # one per round
-        for path in sets:
+        for path in (SPIKE / "calibration").glob("set*.jsonl"):
             kept = read_jsonl(path)
-            self.assertTrue(kept, path.name)
             stale = sorted({i["rubric"] for i in kept} - current)
             self.assertEqual(stale, [], f"{path.name}：评分要求改了写法，要重新校准（docs/development/assistant-scenarios.md 评审校准）")
             self.assertEqual(len({i["id"] for i in kept}), len(kept), path.name)

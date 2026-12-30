@@ -544,7 +544,7 @@ func TestEmptyTrashOnlyPurgesWhatTheCallerMay(t *testing.T) {
 		}
 	}
 
-	if purged, err := service.EmptyTrash(ctx, bob, shared.ID); err != nil || purged != 1 {
+	if purged, err := service.EmptyTrash(ctx, bob, shared.ID, c.Now()); err != nil || purged != 1 {
 		t.Fatalf("member EmptyTrash(shared) = %d, %v; want only their own", purged, err)
 	}
 	if _, err := service.Get(ctx, alice, aliceShared.ID); err != nil {
@@ -554,15 +554,28 @@ func TestEmptyTrashOnlyPurgesWhatTheCallerMay(t *testing.T) {
 		{OwnerUserID: alice.UserID, ExpiresAt: c.Now().Add(time.Hour)},
 	}}
 	for _, p := range []photos.Principal{admin, viewer} {
-		if purged, _ := service.EmptyTrash(ctx, p, alicePrivate.ID); purged != 0 {
+		if purged, _ := service.EmptyTrash(ctx, p, alicePrivate.ID, c.Now()); purged != 0 {
 			t.Fatalf("administrator emptied a member's private trash")
 		}
 	}
 	if _, err := service.Get(ctx, alice, private.ID); err != nil {
 		t.Fatalf("private trash changed: %v", err)
 	}
-	if purged, err := service.EmptyTrash(ctx, admin, shared.ID); err != nil || purged != 1 {
+	// Bob deletes another photo after the administrator read the list.
+	listed, err := service.ListTrash(ctx, admin, shared.ID)
+	if err != nil || len(listed) != 1 {
+		t.Fatalf("admin ListTrash(shared) = %+v, %v", listed, err)
+	}
+	c.Advance(time.Nanosecond)
+	later := importPhoto(t, service, bob, shared.ID, "", "later.png", encodePNG(13))
+	if _, err := service.Trash(ctx, bob, later.ID); err != nil {
+		t.Fatal(err)
+	}
+	if purged, err := service.EmptyTrash(ctx, admin, shared.ID, listed[0].Trash.TrashedAt); err != nil || purged != 1 {
 		t.Fatalf("admin EmptyTrash(shared) = %d, %v", purged, err)
+	}
+	if left, err := service.ListTrash(ctx, admin, shared.ID); err != nil || len(left) != 1 || left[0].ID != later.ID {
+		t.Fatalf("trash after emptying it = %+v, %v; want the photo trashed since", left, err)
 	}
 }
 

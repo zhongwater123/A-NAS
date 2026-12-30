@@ -45,6 +45,9 @@ const (
 var (
 	ErrNotFound  = errors.New("not found")
 	ErrForbidden = errors.New("not allowed")
+	// ErrDeletedAgain refuses to purge a page that was restored and deleted
+	// again after the deletion the caller saw.
+	ErrDeletedAgain = errors.New("the page was deleted again since")
 	// ErrInvalid wraps what a request got wrong; its message says what.
 	ErrInvalid = errors.New("invalid request")
 	// ErrTooLarge reports a page over MaxPageBytes.

@@ -302,7 +302,12 @@ export function Toolbar({
             </button>
           )}
           {place.kind === "trash" && (
-            <button type="button" className={`${styles.phButton} ${styles.danger}`} onClick={() => void emptyTrash()}>
+            <button
+              type="button"
+              className={`${styles.phButton} ${styles.danger}`}
+              disabled={!actions.canEmptyTrash}
+              onClick={() => void emptyTrash()}
+            >
               <Trash2 />
               清空
             </button>

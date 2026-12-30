@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -758,10 +759,11 @@ func (s *Service) Purge(ctx context.Context, p Principal, assetID string) error 
 	return err
 }
 
-// EmptyTrash permanently deletes every trashed asset of a library that p may
-// purge. An administrator can never empty a member's private trash, and an
-// assistant can never empty any.
-func (s *Service) EmptyTrash(ctx context.Context, p Principal, libraryID string) (int, error) {
+// EmptyTrash permanently deletes the trashed assets of a library that p may
+// purge, up to the newest deletion p saw listed: an asset trashed later stays.
+// An administrator can never empty a member's private trash, and an assistant
+// can never empty any.
+func (s *Service) EmptyTrash(ctx context.Context, p Principal, libraryID string, until time.Time) (int, error) {
 	if p.Assistant {
 		return 0, ErrForbidden
 	}
@@ -771,6 +773,7 @@ func (s *Service) EmptyTrash(ctx context.Context, p Principal, libraryID string)
 	if err != nil {
 		return 0, err
 	}
+	records = slices.DeleteFunc(records, func(record assetRecord) bool { return record.Trash.TrashedAt.After(until) })
 	return s.purge(ctx, p.UserID, "photo.purged", records)
 }
 
@@ -865,8 +868,7 @@ func forgetUnusedObjects(ctx context.Context, tx *sql.Tx, objectIDs []string) (u
 }
 
 // removeObjectFiles removes the files of objects forgetUnusedObjects took out
-// of the catalog. A file left behind by a failure here has no catalog row;
-// Reconcile removes it.
+// of the catalog. Reconcile reports any leftover original on the next open.
 func (s *Service) removeObjectFiles(unused unusedObjects) error {
 	s.detected.forget(unused.ids)
 	var removeErr error

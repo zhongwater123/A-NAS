@@ -27,17 +27,9 @@ import {
   WifiOff,
   X,
 } from "lucide-react";
-import {
-  type ReactNode,
-  useEffect,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  useTransition,
-} from "react";
+import { type ReactNode, useEffect, useId, useMemo, useRef, useState, useTransition } from "react";
 
+import { rereadLabel } from "../api/unanswered";
 import { formatBytes, formatRate } from "../lib/bytes";
 import { isAudioFile, isPreviewableImage, isVideoFile } from "../lib/fileTypes";
 import { useWindowShown } from "../ui/useWindowShown";
@@ -62,14 +54,9 @@ import {
 } from "./model";
 import notices from "./notices.module.css";
 import {
-  abandon,
   cancelServer,
-  checkDismissal,
-  checkServerCancel,
   clearFinished,
   dismiss,
-  dismissHistoryClear,
-  dismissServerCancelUnavailable,
   historyClearBlock,
   historyClearHeld,
   reattach,
@@ -103,13 +90,17 @@ export function TransferCenter({
   const root = useRef<HTMLDivElement>(null);
   const shown = useWindowShown(root);
   useEffect(() => (shown ? transferStore.watch() : undefined), [shown]);
+  // What went wrong while the window was closed is no news any more.
+  useEffect(() => tell(), []);
   const [view, setView] = useState<View>("current");
   const [filter, setFilter] = useState<HistoryFilter>("all");
-  const [notice, setNotice] = useState("");
+  const { notice } = snapshot;
   const items = useMemo(() => transferItems(snapshot), [snapshot]);
   const totals = useMemo(() => transferTotals(items, snapshot.rates), [items, snapshot.rates]);
   const current = items.filter(isCurrent);
-  const history = items.filter((item) => !isCurrent(item));
+  const history = groupItems(items)
+    .filter((group) => !group.items.some(isCurrent))
+    .flatMap((group) => group.items);
   const listReady = snapshot.loaded && !snapshot.listError;
   const clearBlocked = historyClearBlock(snapshot);
   const historyHintID = useId();
@@ -235,51 +226,12 @@ export function TransferCenter({
         </header>
 
         <div className={styles.tcScroll}>
-          {snapshot.listError && <ListReadFailure stale={snapshot.loaded} />}
-          {/* In every view: a failed upload is removed from the running ones. */}
-          {[...(snapshot.dismissals?.values() ?? [])].map((attempt) => (
-            <div key={attempt.id} role="status">
-              <span>
-                {attempt.name}：
-                {attempt.state === "pending"
-                  ? "正在清除…"
-                  : attempt.state === "checking"
-                    ? "正在核对…"
-                    : "清除结果未确认。"}
-              </span>
-              {attempt.state === "unknown" && (
-                <button
-                  type="button"
-                  aria-label={`核对单条清除结果：${attempt.name}`}
-                  onClick={async () => {
-                    if (await checkDismissal(transferStore, attempt.id))
-                      setNotice(`“${attempt.name}”的记录仍在，可以再次移除。`);
-                  }}
-                >
-                  核对单条清除结果
-                </button>
-              )}
-            </div>
-          ))}
-          {view === "history" && snapshot.historyClear === "unknown" && (
-            <Notice
-              text="无法确认清除记录的结果。已尝试刷新记录，没有重发清除请求。"
-              onClose={() => dismissHistoryClear(transferStore)}
-            />
-          )}
-          {view === "history" && snapshot.historyClear === "confirmed_stale" && (
-            <p role="status">清除已确认，暂时无法刷新传输记录。</p>
+          {(snapshot.listError || notice?.stale) && (
+            <ListReadFailure stale={snapshot.loaded} unanswered={notice?.stale ? notice.text : undefined} />
           )}
           {view !== "history" && snapshot.holds.map((hold) => <HoldBanner key={hold} hold={hold} />)}
-          {view !== "history" && view !== "downloads" && leftBehind.length > 0 && (
-            <LeftBehind offers={leftBehind} onResult={setNotice} />
-          )}
-          {(notice || snapshot.serverCancelUnavailable) && (
-            <Notice
-              text={notice || "当前查不到这条记录，无法确认是否取消"}
-              onClose={() => (notice ? setNotice("") : dismissServerCancelUnavailable(transferStore))}
-            />
-          )}
+          {view !== "history" && view !== "downloads" && leftBehind.length > 0 && <LeftBehind offers={leftBehind} />}
+          {notice && !notice.stale && <Notice text={notice.text} />}
           {view === "history" && history.length > 0 && (
             <div className={styles.tcFilters} role="radiogroup" aria-label="筛选传输记录">
               {(
@@ -391,7 +343,9 @@ function Overview({
   );
 }
 
-function ListReadFailure({ stale }: { stale: boolean }) {
+// ListReadFailure offers to read the list again. unanswered says that it could
+// not be read after a write without an answer.
+function ListReadFailure({ stale, unanswered }: { stale: boolean; unanswered?: string }) {
   const [retrying, startRetry] = useTransition();
   return (
     <div className={`${styles.tcBanner} ${styles.warning} ${notices.warning}`}>
@@ -399,7 +353,7 @@ function ListReadFailure({ stale }: { stale: boolean }) {
         <CircleAlert />
       </span>
       <div role="status">
-        <strong>{stale ? "无法刷新 NAS 传输列表" : "无法读取 NAS 传输列表"}</strong>
+        <strong>{unanswered ?? (stale ? "无法刷新 NAS 传输列表" : "无法读取 NAS 传输列表")}</strong>
         <span>{stale ? "现有记录可能不是最新状态。" : "仍可查看本机已知的任务。"}</span>
       </div>
       <button
@@ -409,7 +363,7 @@ function ListReadFailure({ stale }: { stale: boolean }) {
         onClick={() => startRetry(() => transferStore.retryList())}
       >
         <RotateCcw />
-        {retrying ? "正在重试…" : "重试读取"}
+        {retrying ? "正在重试…" : unanswered ? rereadLabel : "重试读取"}
       </button>
     </div>
   );
@@ -475,7 +429,7 @@ function HoldBanner({ hold }: { hold: Hold }) {
 
 // LeftBehind offers to continue uploads that a closed or reloaded page
 // stopped: picking the same files again resumes them where they stopped.
-function LeftBehind({ offers, onResult }: { offers: Transfer[]; onResult: (message: string) => void }) {
+function LeftBehind({ offers }: { offers: Transfer[] }) {
   const opened = useRef<Transfer[] | undefined>(undefined);
   const input = useRef<HTMLInputElement>(null);
   return (
@@ -498,12 +452,9 @@ function LeftBehind({ offers, onResult }: { offers: Transfer[]; onResult: (messa
       <button
         type="button"
         className={`${styles.tcButton} ${notices.tcButton}`}
-        onClick={() =>
-          abandon(
-            transferStore,
-            offers.map((item) => item.id),
-          )
-        }
+        onClick={() => {
+          for (const { id } of offers) void cancelServer(transferStore, id);
+        }}
       >
         全部放弃
       </button>
@@ -524,7 +475,7 @@ function LeftBehind({ offers, onResult }: { offers: Transfer[]; onResult: (messa
           if (matched) notes.push(`已继续 ${matched} 个上传。`);
           if (ambiguous) notes.push(`${ambiguous} 个文件无法与中断的上传一一对应，未继续，已有进度仍保留。`);
           if (unmatched) notes.push(`${unmatched} 个文件与中断的上传不匹配，请检查名称、大小和修改时间。`);
-          onResult(notes.join(""));
+          tell(notes.join(""));
         }}
       />
     </div>
@@ -766,16 +717,6 @@ function ConflictBar({
 const replacedText = "原文件已移到回收站";
 
 function RowDetail({ item }: { item: TransferItem }) {
-  if (item.serverCancel)
-    return (
-      <span className={`${styles.warning} ${notices.warning}`}>
-        {item.serverCancel === "unknown"
-          ? "取消结果未确认"
-          : item.serverCancel === "checking"
-            ? "正在查询状态…"
-            : "正在取消…"}
-      </span>
-    );
   if (item.status === "running") {
     return (
       <>
@@ -808,8 +749,6 @@ function RowDetail({ item }: { item: TransferItem }) {
     return <span className={`${styles.warning} ${notices.warning}`}>{holdText[item.hold].title}</span>;
   if (item.status === "conflict")
     return <span className={`${styles.warning} ${notices.warning}`}>目标位置已有同名文件</span>;
-  if (item.status === "canceling" && item.local?.cancelUnconfirmed)
-    return <span className={`${styles.warning} ${notices.warning}`}>取消结果未确认</span>;
   if (item.status === "interrupted" && item.direction === "upload" && !item.local)
     return <span className={`${styles.warning} ${notices.warning}`}>在其他页面中断，可选择文件继续</span>;
   if (item.status === "interrupted")
@@ -820,7 +759,10 @@ function RowDetail({ item }: { item: TransferItem }) {
   return null;
 }
 
-function Notice({ text, onClose }: { text: string; onClose: () => void }) {
+// tell sets the window's message line, or empties it.
+const tell = (text?: string) => transferStore.set({ notice: text ? { text, stale: false } : undefined });
+
+function Notice({ text }: { text: string }) {
   return (
     <div className={`${styles.tcBanner} ${styles.info}`} role="status">
       <span className={styles.tcBannerIcon}>
@@ -829,7 +771,7 @@ function Notice({ text, onClose }: { text: string; onClose: () => void }) {
       <div>
         <span>{text}</span>
       </div>
-      <button type="button" className={styles.tcIconButton} aria-label="关闭提示" onClick={onClose}>
+      <button type="button" className={styles.tcIconButton} aria-label="关闭提示" onClick={() => tell()}>
         <X />
       </button>
     </div>
@@ -837,12 +779,7 @@ function Notice({ text, onClose }: { text: string; onClose: () => void }) {
 }
 
 function RowActions({ item }: { item: TransferItem }) {
-  const dismissal = useSyncExternalStore(transferStore.subscribe, () => {
-    const id = item.local?.transferId ?? item.server?.id;
-    return id ? transferStore.getSnapshot().dismissals?.get(id)?.state : undefined;
-  });
-  if (dismissal && !isCurrent(item)) return null;
-  const local = item.local;
+  const { local, busy } = item;
   if (item.external)
     return item.status !== "running" ? (
       <IconButton label="从列表移除" onClick={() => dismiss(transferStore, item.id)}>
@@ -871,7 +808,7 @@ function RowActions({ item }: { item: TransferItem }) {
           </IconButton>
         )}
         {item.status === "failed" && !local.refused?.lasting && (
-          <IconButton label="重试" onClick={() => transferStore.retry(local.key)}>
+          <IconButton label="重试" disabled={busy} onClick={() => transferStore.retry(local.key)}>
             <RotateCcw />
           </IconButton>
         )}
@@ -881,22 +818,13 @@ function RowActions({ item }: { item: TransferItem }) {
               <X />
             </IconButton>
           )}
-        {item.status === "canceling" && local.cancelUnconfirmed && (
-          <IconButton label="查询取消结果" onClick={() => void transferStore.checkCancellation(local.key)}>
-            <RotateCcw />
-          </IconButton>
-        )}
-        {item.status === "canceling" && local.cancelUnconfirmed === "active" && (
-          <IconButton
-            label="再次请求取消"
-            danger
-            onClick={() => void transferStore.checkCancellation(local.key, "cancel")}
-          >
+        {item.status === "canceling" && !busy && (
+          <IconButton label="再次取消" danger onClick={() => transferStore.cancel(local.key)}>
             <X />
           </IconButton>
         )}
-        {!dismissal && (hasFailedReceipt(local) || ["completed", "canceled", "skipped"].includes(item.status)) && (
-          <IconButton label="从列表移除" onClick={() => dismiss(transferStore, item.id)}>
+        {(hasFailedReceipt(local) || ["completed", "canceled", "skipped"].includes(item.status)) && (
+          <IconButton label="从列表移除" disabled={busy} onClick={() => dismiss(transferStore, item.id)}>
             <X />
           </IconButton>
         )}
@@ -904,26 +832,21 @@ function RowActions({ item }: { item: TransferItem }) {
     );
   }
   const server = item.server!;
-  if (item.serverCancel)
-    return item.serverCancel === "unknown" ? (
-      <IconButton label="查询取消结果" onClick={() => void checkServerCancel(transferStore, server.id)}>
-        <RotateCcw />
-      </IconButton>
-    ) : null;
   return (
     <>
-      {server.direction === "download" && ["interrupted", "failed", "canceled", "completed"].includes(server.state) && (
-        <IconButton label="重新下载" onClick={() => transferStore.retryDownload(server)}>
+      {/* The NAS never starts a canceled download again. */}
+      {server.direction === "download" && ["interrupted", "failed", "completed"].includes(server.state) && (
+        <IconButton label="重新下载" disabled={busy} onClick={() => transferStore.retryDownload(server)}>
           <RotateCcw />
         </IconButton>
       )}
       {!server.finishedAt && (
-        <IconButton label="取消" danger onClick={() => void cancelServer(transferStore, server.id)}>
+        <IconButton label="取消" danger disabled={busy} onClick={() => void cancelServer(transferStore, server.id)}>
           <X />
         </IconButton>
       )}
       {server.finishedAt && (
-        <IconButton label="从列表移除" onClick={() => dismiss(transferStore, server.id)}>
+        <IconButton label="从列表移除" disabled={busy} onClick={() => dismiss(transferStore, server.id)}>
           <X />
         </IconButton>
       )}
@@ -1162,11 +1085,13 @@ function StatusChip({ status, label }: { status: ItemStatus; label?: string }) {
 function IconButton({
   label,
   danger,
+  disabled,
   onClick,
   children,
 }: {
   label: string;
   danger?: boolean;
+  disabled?: boolean;
   onClick: () => void;
   children: ReactNode;
 }) {
@@ -1176,6 +1101,7 @@ function IconButton({
       className={`${styles.tcIconButton} ${danger ? `${styles.danger} ${notices.danger}` : ""}`}
       aria-label={label}
       title={label}
+      disabled={disabled}
       onClick={onClick}
     >
       {children}

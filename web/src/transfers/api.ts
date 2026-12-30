@@ -1,4 +1,5 @@
 import { APIError, call, client } from "../api/client";
+import { receipt } from "../api/receipt";
 import type { Transfer, TransferLocation } from "../api.generated";
 
 export type { Transfer, TransferFailure, TransferLocation } from "../api.generated";
@@ -27,7 +28,12 @@ export const createDownload = (entryIds: string[]) =>
   );
 export const pauseTransfer = (transferId: string) =>
   call(client.POST("/api/v1/transfers/{transferId}/pause", transfer(transferId)));
-export const cancelTransfer = (transferId: string) =>
-  call(client.POST("/api/v1/transfers/{transferId}/cancel", transfer(transferId)));
-export const removeTransfer = (transferId: string) =>
-  call(client.DELETE("/api/v1/transfers/{transferId}", transfer(transferId)));
+// A cancel answers how the transfer ended: it may have completed before.
+export const cancelTransfer = (transferId: string, signal?: AbortSignal) =>
+  receipt(
+    client.POST("/api/v1/transfers/{transferId}/cancel", { ...transfer(transferId), signal }),
+    200,
+    (data) => data?.id === transferId && ["canceled", "completed", "failed"].includes(data.state),
+  );
+export const removeTransfer = (transferId: string, signal?: AbortSignal) =>
+  receipt(client.DELETE("/api/v1/transfers/{transferId}", { ...transfer(transferId), signal }), 204);

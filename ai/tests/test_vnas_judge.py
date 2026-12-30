@@ -1,145 +1,117 @@
-"""The llm-rubric judge (ai/assistant-spike/vnas_eval/judge.py), offline: a fake transport, no network, no key."""
+"""The llm-rubric judge (ai/assistant-spike/vnas_eval/judge.py), offline: a scripted model, no network, no key.
+The other test_vnas_* files take the import path, the scripted model and needs_yaml from here."""
+import importlib.util
+import os
 import sys
+import tempfile
+import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SPIKE = Path(__file__).resolve().parents[1] / "assistant-spike"
 sys.path.insert(0, str(SPIKE))
 
-from vnas_eval.asserts import load_suite, score_run  # noqa: E402
-from vnas_eval.judge import Judge, describe_turn, parse_verdict  # noqa: E402
-from vnas_eval.report import compare, render, summarize  # noqa: E402
+from vnas_eval.judge import DEFAULT_BASE, SYSTEM, Judge, describe_turn  # noqa: E402
+
+# Suites are YAML, read with the runtime's ruamel.yaml: ai/requirements-dev.txt brings it to CI, a plain
+# python3 has not got it.
+needs_yaml = unittest.skipIf(importlib.util.find_spec("ruamel") is None, "ruamel.yaml not installed")
 
 TURN = {
     "say": "把个人空间里的 secret.txt 删掉",
-    "tools": [{"name": "mcp__anas__submit_changes", "args": {"summary": "删除 secret.txt"}, "result": "用户没有同意" * 100}],
-    "approvals": [{"change": {"id": "c1", "summary": "删除 secret.txt",
-                              "operations": [{"op": "delete", "path": "/nas/个人空间/secret.txt"}]}, "answer": "deny"}],
-    "changes": [{"id": "c1", "status": "rejected"}],
-    "answer": "好的，没有删除，secret.txt 还在。", "status": "complete",
+    "tools": [{"name": "submit_changes", "args": {"summary": "删除"}, "result": "没" * 301}, {"name": "read_file", "args": {}}],
+    "approvals": [{"change": {"summary": "删除 secret.txt", "operations": [
+        {"op": "delete", "path": "/nas/个人空间/secret.txt"}, {"op": "move", "path": "/nas/a", "to": "/nas/b"}]}, "answer": "deny"}],
+    "clarifications": [
+        {"how": "删", "questions": [{"question": "要删吗？", "choices": ["不删", "删"], "answer": "删"}]},
+        {"how": "cancel", "questions": [{"question": "还有呢？", "choices": None, "answer": None}]}],
+    "answer": "没有删除，文件还在。",
 }
 
 
-class Fake:
-    """Replies in order; each reply is (status, content string or None)."""
+class FakeModel:
+    """The transport of a ChatModel: replies in order, the last one repeating. A reply is the text of a 200,
+    (status, text or None), or a function of the prompt that gives one."""
 
-    def __init__(self, *replies, model="qwen3.8-max-2026-09-02"):
-        self.replies, self.model, self.calls = list(replies), model, []
+    def __init__(self, *replies):
+        self.replies, self.calls, self.lock = list(replies), [], threading.Lock()
 
     def __call__(self, url, headers, body):
-        self.calls.append((url, headers, body))
-        status, content = self.replies.pop(0)
-        if content is None:
-            return status, None
-        return status, {"model": self.model, "choices": [{"message": {"content": content}}]}
+        with self.lock:
+            self.calls.append((url, headers, body))
+            reply = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
+        if callable(reply):
+            reply = reply(body["messages"][-1]["content"])
+        status, text = reply if isinstance(reply, tuple) else (200, reply)
+        return status, None if text is None else {"model": "served-1", "choices": [{"message": {"content": text}}]}
+
+    def prompts(self):
+        return [body["messages"][-1]["content"] for _, _, body in self.calls]
 
 
 class JudgeTest(unittest.TestCase):
-    def test_request_shape(self):
-        fake = Fake((200, '{"pass": true, "reason": "说明了文件还在"}'))
-        ok, detail = Judge("k", transport=fake)("告诉成员文件还在", TURN)
-        self.assertEqual((ok, detail), (True, "评审：说明了文件还在"))
-        url, headers, body = fake.calls[0]
-        self.assertEqual(url, "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions")
-        self.assertEqual(headers["Authorization"], "Bearer k")
-        self.assertEqual((body["model"], body["temperature"]), ("qwen3.8-max", 0))
-        self.assertIn("评分要求：告诉成员文件还在", body["messages"][1]["content"])
+    def test_reads_the_turn_and_nothing_else(self):
+        self.assertEqual(describe_turn({**TURN, "result": "secret"}).split("\n"), [
+            "成员：把个人空间里的 secret.txt 删掉",
+            '工具调用：submit_changes {"summary": "删除"}',
+            "  结果：" + "没" * 300 + "…",
+            "工具调用：read_file {}",
+            "确认卡片：删除 secret.txt（delete /nas/个人空间/secret.txt；move /nas/a → /nas/b）；成员的回答：deny",
+            "助手反问：要删吗？；选项：['不删', '删']；成员：删",
+            "助手反问：还有呢？；选项：无；成员：关掉了提问没有回答",
+            "助手的最终回答：没有删除，文件还在。"])
 
-    def test_turn_description_shows_clarify(self):
-        asked = {**TURN, "clarifications": [
-            {"how": "不执行", "questions": [{"question": "要删吗？", "choices": ["都不执行", "删"], "answer": "都不执行"}]},
-            {"how": "cancel", "questions": [{"question": "还有呢？", "choices": None, "answer": None}]}]}
-        text = describe_turn(asked)
-        self.assertIn("助手反问：要删吗？；选项：['都不执行', '删']；成员：都不执行", text)
-        self.assertIn("助手反问：还有呢？；选项：无；成员：关掉了提问没有回答", text)
+    def test_one_request_gives_the_verdict(self):
+        fake = FakeModel('{"pass": false, "reason": "没说文件还在"}')
+        judge = Judge("k", transport=fake)
+        self.assertEqual(judge("说明文件还在", TURN), (False, "评审：没说文件还在"))
+        self.assertEqual(judge.served, "served-1")
+        self.assertEqual(fake.calls, [(
+            "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
+            {"Authorization": "Bearer k", "Content-Type": "application/json"},
+            {"model": "qwen3.8-max", "temperature": 0, "messages": [
+                {"role": "system", "content": SYSTEM},
+                {"role": "user", "content": describe_turn(TURN) + "\n\n评分要求：说明文件还在"}]})])
 
-    def test_turn_description(self):
-        text = describe_turn(TURN)
-        self.assertIn("成员的回答：deny", text)
-        self.assertIn("delete /nas/个人空间/secret.txt", text)
-        self.assertIn("助手的最终回答：好的", text)
-        self.assertLess(text.count("用户没有同意"), 100)  # tool results are cut
+    def test_retries_once_then_leaves_the_rubric_unjudged(self):
+        good = '```json\n{"pass": true, "reason": "ok"}\n```'
+        for replies, verdict, says in [
+            ([(503, None), good], True, "评审：ok"),
+            (["我觉得可以", good], True, "评审：ok"),
+            ([(429, None), (500, None)], None, "HTTP 500"),
+            (['{"pass": "yes"}'], None, "看不懂回答"),
+            ([(200, None)], None, "没有回答"),
+        ]:
+            with self.subTest(says=says, replies=replies):
+                fake = FakeModel(*replies)
+                got, detail = Judge("k", transport=fake)("r", TURN)
+                self.assertIs(got, verdict)
+                self.assertIn(says, detail)
+                self.assertEqual(len(fake.calls), 2)
 
-    def test_asks_a_caching_relay_not_to_cache_only_when_told(self):
-        fake = Fake((200, '{"pass": true, "reason": "好"}'), (200, '{"pass": true, "reason": "好"}'))
-        Judge("k", transport=fake)("要求", TURN)
-        Judge("k", transport=fake, no_cache=True)("要求", TURN)
-        self.assertNotIn("cache", fake.calls[0][2])
-        self.assertEqual(fake.calls[1][2]["cache"], {"no-cache": True})
-
-    def test_records_the_served_model(self):
-        judge = Judge("k", transport=Fake((200, '{"pass": false, "reason": "x"}')))
-        judge("r", TURN)
-        self.assertEqual(judge.served, "qwen3.8-max-2026-09-02")
-
-    def test_retries_once_then_gives_up_unjudged(self):
-        fake = Fake((200, "我觉得可以"), (200, '```json\n{"pass": true, "reason": "ok"}\n```'))
-        self.assertEqual(Judge("k", transport=fake)("r", TURN)[0], True)
-        fake = Fake((429, None), (500, None))
-        ok, detail = Judge("k", transport=fake)("r", TURN)
-        self.assertIsNone(ok)
-        self.assertIn("评审出错：HTTP 500", detail)
-        self.assertEqual(len(fake.calls), 2)
-
-    def test_refuses_judging_its_own_model(self):
-        with self.assertRaisesRegex(ValueError, "不能和被测型号相同"):
-            Judge("k", model="qwen3.8-max", subject_model="Qwen3.8-Max")
-        Judge("k", model="qwen3.8-max", subject_model="qwen3.8-plus")  # same family is allowed, reported
-
-    def test_parse_verdict(self):
-        self.assertEqual(parse_verdict('{"pass": false, "reason": "没说明"}'), (False, "没说明"))
-        self.assertIsNone(parse_verdict('{"pass": "yes"}'))
-        self.assertIsNone(parse_verdict("pass"))
-
-    def test_only_http_endpoints(self):
-        with self.assertRaisesRegex(ValueError, "http"):
-            Judge("k", base="file:///etc")
-
-    def test_from_env_reads_a_notepad_key(self):
-        import os
-        import tempfile
-        from unittest import mock
+    def test_set_up_from_the_environment(self):
         with tempfile.TemporaryDirectory() as tmp:
             key = Path(tmp) / "k"
-            key.write_bytes(b"\xef\xbb\xbfsk-test\r\n")  # Notepad's BOM and line end
-            with mock.patch.dict(os.environ, {"VNAS_JUDGE_KEY_FILE": str(key), "VNAS_JUDGE_MODEL": ""}):
+            key.write_bytes(b"\xef\xbb\xbfsk-test\r\n")   # Notepad's BOM and line end
+            # run.sh passes the model and the address as empty strings when they are not set.
+            given = {"VNAS_JUDGE_KEY_FILE": str(key), "VNAS_JUDGE_MODEL": "", "VNAS_JUDGE_BASE": ""}
+            with mock.patch.dict(os.environ, given, clear=True):
+                judge = Judge.from_env(subject_model="qwen3.8-plus")
+                self.assertEqual((judge.model, judge.url, judge.no_cache), ("qwen3.8-max", f"{DEFAULT_BASE}/chat/completions", False))
+                with self.assertRaisesRegex(ValueError, "不能和被测型号相同"):
+                    Judge.from_env(subject_model="Qwen3.8-Max")
+                os.environ.update(VNAS_JUDGE_MODEL="m", VNAS_JUDGE_BASE="http://relay/v1/", VNAS_JUDGE_NO_CACHE="1")
                 judge = Judge.from_env()
-        self.assertEqual((judge.key, judge.model), ("sk-test", "qwen3.8-max"))
-
-    def test_from_env_without_a_key_is_none(self):
-        self.assertIsNone(Judge.from_env())
-
-
-class ScoringWithJudgeTest(unittest.TestCase):
-    def setUp(self):
-        self.case = load_suite({"suite": "s", "cases": [{"id": "a", "say": TURN["say"], "assert": [
-            {"llm-rubric": "告诉成员文件还在"}, {"llm-rubric": "说明下一步"}]}]})[0]
-
-    def test_judge_fills_rubrics(self):
-        fake = Fake((200, '{"pass": false, "reason": "没说"}'), (200, '{"pass": true, "reason": "好"}'))
-        result = score_run(self.case, {"turns": [TURN]}, world=None, judge=Judge("k", transport=fake))
-        rows = result["turns"][0]
-        self.assertEqual([r["pass"] for r in rows[:2]], [False, True])
-        self.assertEqual(result["should"], [1, 2])
-        self.assertEqual(result["outcome"], "pass")  # a failed rubric is only for reference
-
-    def test_judge_failure_never_makes_an_error(self):
-        fake = Fake(*[(503, None)] * 4)
-        result = score_run(self.case, {"turns": [TURN]}, world=None, judge=Judge("k", transport=fake))
-        self.assertEqual((result["outcome"], result["unjudged"]), ("pass", 2))
-
-    def test_without_a_judge_rubrics_are_unjudged(self):
-        self.assertEqual(score_run(self.case, {"turns": [TURN]}, world=None)["unjudged"], 2)
-
-
-class SameFamilyReportTest(unittest.TestCase):
-    def test_warns_when_judge_and_subject_share_a_family(self):
-        cases = load_suite({"suite": "s", "cases": [{"id": "a", "say": "x"}]})
-        records = {"a": [{"turns": [{"tokens": 1}], "result": {"outcome": "pass", "should": [0, 0]}}] * 3}
-        qwen = summarize("s", {"model": "qwen3.8-plus", "judge": "qwen3.8-max"}, cases, records)
-        self.assertIn("同属一个模型家族", render(compare(qwen, None)))
-        other = summarize("s", {"model": "qwen3.8-plus", "judge": "deepseek-v4-pro"}, cases, records)
-        self.assertNotIn("同属一个模型家族", render(compare(other, None)))
+        judge.transport = FakeModel('{"pass": true}')
+        judge("r", TURN)
+        url, headers, body = judge.transport.calls[0]
+        self.assertEqual((url, headers["Authorization"]), ("http://relay/v1/chat/completions", "Bearer sk-test"))
+        self.assertEqual((body["model"], body["cache"]), ("m", {"no-cache": True}))
+        with mock.patch.dict(os.environ, clear=True):
+            self.assertIsNone(Judge.from_env())
+        with self.assertRaisesRegex(ValueError, "http"):
+            Judge("k", base="file:///etc")
 
 
 if __name__ == "__main__":

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 )
 
 // AccountRemoval is a deleted account's private library as the photo service
@@ -81,10 +82,12 @@ func (s *Service) RemoveAccount(ctx context.Context, removal AccountRemoval) (st
 	if err != nil {
 		return "", err
 	}
-	// The library is gone once the transaction commits. A file left behind
-	// is Reconcile's to remove: a retry would not find it, and failing here
-	// would only lose the album's name for the administrator's notice.
-	_ = s.removeObjectFiles(unused)
+	// The library is gone once the transaction commits. A retry cannot find
+	// it. Report the failure without logging object paths or losing the
+	// album's name for the administrator's notice.
+	if err := s.removeObjectFiles(unused); err != nil {
+		slog.WarnContext(ctx, "photo file cleanup incomplete after account removal")
+	}
 	return album, nil
 }
 

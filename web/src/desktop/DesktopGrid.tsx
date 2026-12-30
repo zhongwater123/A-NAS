@@ -124,7 +124,7 @@ export function DesktopGrid({ apps, phone }: { apps: DesktopApp[]; phone: boolea
 
   // Capture the current cells immediately before reordering: a resize may
   // have moved the icons since the last drag or key press.
-  const reorder = (next: Parameters<typeof setOrder>[0]) => {
+  const reorder = (next: string[]) => {
     positions.current.clear();
     slots.current.forEach((slot, id) => {
       positions.current.set(id, { left: slot.offsetLeft, top: slot.offsetTop });
@@ -214,7 +214,7 @@ export function DesktopGrid({ apps, phone }: { apps: DesktopApp[]; phone: boolea
         moveEvent.clientY,
       );
       if (target !== orderRef.current.indexOf(state.id)) {
-        reorder((current) => moveItem(current, state.id, target));
+        reorder(moveItem(orderRef.current, state.id, target));
       } else {
         placePreview();
       }

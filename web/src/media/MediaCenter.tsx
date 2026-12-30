@@ -399,7 +399,6 @@ export function MediaCenter({ userId, isAdmin }: { userId: string; isAdmin: bool
   };
 
   const libraryOf = (id: string) => libraries?.find((library) => library.id === id);
-  const detail = place.kind === "video" || place.kind === "show";
   // Every page takes files dropped on it, so a video dropped anywhere is
   // uploaded rather than opened by the browser in place of the NAS. A
   // category page offers the libraries whose titles it lists.
@@ -666,7 +665,7 @@ export function MediaCenter({ userId, isAdmin }: { userId: string; isAdmin: bool
     <ActionsContext.Provider value={actions}>
       <div
         ref={root}
-        className={`${styles.mcApp} ${narrow ? "narrow" : ""} ${sidebarOpen ? "with-sidebar" : ""}`}
+        className={styles.mcApp}
         data-user={userId}
         onDragOver={(event) => {
           if (hasFiles(event)) {
@@ -697,7 +696,7 @@ export function MediaCenter({ userId, isAdmin }: { userId: string; isAdmin: bool
         )}
         {narrow && drawer && <div className={styles.mcScrim} onPointerDown={() => setDrawer(false)} />}
         <main
-          className={`${styles.mcMain} ${detail ? "detail" : ""}`}
+          className={styles.mcMain}
           onDragEnter={(event) => {
             if (hasFiles(event) && !uploading) {
               event.preventDefault();

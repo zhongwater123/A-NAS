@@ -488,7 +488,6 @@ function TrackRow({
             className={favorite ? styles.on : ""}
             aria-label={favorite ? "取消收藏" : "收藏"}
             aria-pressed={favorite}
-            disabled={music.favoriteLocked?.has(track.id)}
             onClick={(event) => {
               event.stopPropagation();
               music.toggleFavorite(track.id);

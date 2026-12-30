@@ -321,7 +321,21 @@ FROM snapshot_entries WHERE snapshot_id = ? AND parent_id = ? ORDER BY kind, nam
 		}
 		entries = append(entries, entry)
 	}
-	return entries, rows.Err()
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	if len(entries) == 0 {
+		// Deleting the snapshot cascades to all its entries. Between
+		// folders that looks just like an empty folder, even at the root.
+		var present bool
+		if err := s.store.db.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM snapshots WHERE id = ?)", snapshotID).Scan(&present); err != nil {
+			return nil, err
+		}
+		if !present {
+			return nil, ErrNotFound
+		}
+	}
+	return entries, nil
 }
 
 func (s *Service) snapshotEntry(ctx context.Context, snapshotID, entryID string) (storedSnapshotEntry, error) {
@@ -413,16 +427,13 @@ func (s *Service) RestoreSnapshot(ctx context.Context, actor accounts.User, snap
 // replaces, then moves that file to the recycle bin and puts the restored
 // one in its place, as an upload that replaces does.
 func (s *Service) replaceWithSnapshotFile(ctx context.Context, actor accounts.User, snapshot Snapshot, entry storedSnapshotEntry, targetParentID, targetName string) (Entry, error) {
-	reader, object, err := s.snapshots.Open(ctx, snapshot.ID, entry.backendKey)
+	reader, err := s.openSnapshotFile(ctx, entry)
 	if err != nil {
 		return Entry{}, err
 	}
 	defer reader.Close()
-	if object.Kind != EntryKindFile {
-		return Entry{}, ErrUnsupportedType
-	}
 	upload, err := s.BeginUpload(ctx, actor, UploadRequest{
-		SpaceID: snapshot.SpaceID, ParentID: targetParentID, Name: targetName, Size: object.SizeBytes, Conflict: ConflictReplace,
+		SpaceID: snapshot.SpaceID, ParentID: targetParentID, Name: targetName, Size: entry.SizeBytes, Conflict: ConflictReplace,
 		ModTime: entry.ModifiedAt,
 	})
 	if err != nil {
@@ -435,6 +446,11 @@ func (s *Service) replaceWithSnapshotFile(ctx context.Context, actor accounts.Us
 		}
 	}()
 	if _, err := s.WriteUpload(ctx, upload, 0, reader); err != nil {
+		return Entry{}, err
+	}
+	// WriteUpload stops at the requested size, even for a zero-byte file.
+	// Let the checked reader reject any extra data before moving the live file.
+	if _, err := io.Copy(io.Discard, reader); err != nil {
 		return Entry{}, err
 	}
 	result, err := s.CommitUpload(ctx, actor, upload)
@@ -479,14 +495,11 @@ func (s *Service) restoreSnapshotChildren(ctx context.Context, actor accounts.Us
 // restoreSnapshotFile copies a snapshot file out with the modification time
 // it was saved with.
 func (s *Service) restoreSnapshotFile(ctx context.Context, actor accounts.User, snapshot Snapshot, entry storedSnapshotEntry, targetParentID, targetName string, naming naming) (Entry, error) {
-	reader, object, err := s.snapshots.Open(ctx, snapshot.ID, entry.backendKey)
+	reader, err := s.openSnapshotFile(ctx, entry)
 	if err != nil {
 		return Entry{}, err
 	}
 	defer reader.Close()
-	if object.Kind != EntryKindFile {
-		return Entry{}, ErrUnsupportedType
-	}
 	return s.upload(ctx, actor, snapshot.SpaceID, targetParentID, targetName, reader, naming, entry.ModifiedAt)
 }
 
@@ -502,15 +515,47 @@ func (s *Service) OpenSnapshotContent(ctx context.Context, actor accounts.User, 
 	if entry.Kind != EntryKindFile {
 		return SnapshotContent{}, ErrUnsupportedType
 	}
-	reader, object, err := s.snapshots.Open(ctx, snapshotID, entry.backendKey)
+	reader, err := s.openSnapshotFile(ctx, entry)
 	if err != nil {
 		return SnapshotContent{}, err
 	}
+	return SnapshotContent{Name: entry.Name, SizeBytes: entry.SizeBytes, ModifiedAt: entry.ModifiedAt, Reader: reader}, nil
+}
+
+// The immutable snapshot's listing fixes the file size. Check both the
+// metadata at open and the stream: a backend read failure can reach us as
+// a clean EOF after only part of the file.
+func (s *Service) openSnapshotFile(ctx context.Context, entry storedSnapshotEntry) (io.ReadCloser, error) {
+	reader, object, err := s.snapshots.Open(ctx, entry.SnapshotID, entry.backendKey)
+	if err != nil {
+		return nil, err
+	}
 	if object.Kind != EntryKindFile {
 		_ = reader.Close()
-		return SnapshotContent{}, ErrUnsupportedType
+		return nil, ErrUnsupportedType
 	}
-	return SnapshotContent{Name: entry.Name, SizeBytes: object.SizeBytes, ModifiedAt: entry.ModifiedAt, Reader: reader}, nil
+	if object.Name != entry.Name || entry.SizeBytes < 0 || object.SizeBytes != entry.SizeBytes {
+		_ = reader.Close()
+		return nil, errors.New("snapshot file differs from its listing")
+	}
+	return &snapshotFileReader{ReadCloser: reader, remaining: entry.SizeBytes}, nil
+}
+
+type snapshotFileReader struct {
+	io.ReadCloser
+	remaining int64
+}
+
+func (r *snapshotFileReader) Read(p []byte) (int, error) {
+	n, err := r.ReadCloser.Read(p)
+	if int64(n) > r.remaining {
+		return 0, errors.New("snapshot file exceeds its listed size")
+	}
+	r.remaining -= int64(n)
+	if errors.Is(err, io.EOF) && r.remaining > 0 {
+		return n, io.ErrUnexpectedEOF
+	}
+	return n, err
 }
 
 // SearchSnapshots finds files and folders whose name contains query in any

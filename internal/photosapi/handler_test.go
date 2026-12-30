@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/photos"
 	"github.com/zhongwater123/A-NAS/internal/photosapi"
@@ -229,11 +230,14 @@ func TestOrganiseTrashAndCopy(t *testing.T) {
 		t.Fatalf("trash = %+v", trash)
 	}
 	owner.json(http.MethodPost, "/api/v1/photos/assets/"+asset.ID+"/restore", nil, http.StatusOK, &asset)
-	owner.json(http.MethodDelete, "/api/v1/photos/assets/"+asset.ID, nil, http.StatusOK, nil)
+	owner.json(http.MethodDelete, "/api/v1/photos/assets/"+asset.ID, nil, http.StatusOK, &asset)
 	var emptied struct {
 		Purged int `json:"purged"`
 	}
-	owner.json(http.MethodDelete, "/api/v1/photos/libraries/"+private.ID+"/trash", nil, http.StatusOK, &emptied)
+	// A page from before the parameter deletes nothing.
+	emptyURL := "/api/v1/photos/libraries/" + private.ID + "/trash"
+	owner.json(http.MethodDelete, emptyURL, nil, http.StatusBadRequest, nil)
+	owner.json(http.MethodDelete, emptyURL+"?trashedUntil="+asset.Trash.TrashedAt.Format(time.RFC3339Nano), nil, http.StatusOK, &emptied)
 	if emptied.Purged != 1 {
 		t.Fatalf("empty trash purged %d", emptied.Purged)
 	}

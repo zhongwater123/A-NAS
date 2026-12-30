@@ -140,9 +140,12 @@ func TestAssistantChangesNothing(t *testing.T) {
 			return err
 		},
 		"delete-directory": func() error { return service.DeleteDirectory(ctx, assistant, directory.ID) },
-		"empty-trash":      func() error { _, err := service.EmptyTrash(ctx, assistant, alicePrivate.ID); return err },
-		"open":             func() error { _, err := service.Open(ctx, assistant, own.ID); return err },
-		"thumbnail":        func() error { _, err := service.Thumbnail(ctx, assistant, own.ID); return err },
+		"empty-trash": func() error {
+			_, err := service.EmptyTrash(ctx, assistant, alicePrivate.ID, time.Now())
+			return err
+		},
+		"open":      func() error { _, err := service.Open(ctx, assistant, own.ID); return err },
+		"thumbnail": func() error { _, err := service.Thumbnail(ctx, assistant, own.ID); return err },
 	}
 	for name, write := range writes {
 		if err := write(); !errors.Is(err, photos.ErrForbidden) {

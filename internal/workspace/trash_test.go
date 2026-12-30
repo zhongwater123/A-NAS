@@ -86,7 +86,7 @@ func TestADeletedPageWaitsInTheTrashWithAllItsVersions(t *testing.T) {
 	if trash, _ := f.store.Trash(ctx); len(trash) != 0 {
 		t.Fatalf("the trash after restoring = %+v", trash)
 	}
-	if err := f.store.PurgePage(ctx, f.admin, page.ID); !errors.Is(err, workspace.ErrNotFound) {
+	if err := f.store.PurgePage(ctx, f.admin, page.ID, deletedAt); !errors.Is(err, workspace.ErrNotFound) {
 		t.Fatalf("purging a page in the list: %v", err)
 	}
 	actions := func(actor workspace.Actor) []string {
@@ -124,15 +124,26 @@ func TestATrashedPageGoesForGoodWhenPurgedOrAfterThirtyDays(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	seen := *f.now
 	*f.now = f.now.AddDate(0, 0, 10)
 	if err := f.store.DeletePage(ctx, f.alice, recent); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := f.store.PurgePage(ctx, f.bob, purged); !errors.Is(err, workspace.ErrForbidden) {
+	if err := f.store.PurgePage(ctx, f.bob, purged, seen); !errors.Is(err, workspace.ErrForbidden) {
 		t.Fatalf("another member purged the page: %v", err)
 	}
-	if err := f.store.PurgePage(ctx, f.alice, purged); err != nil {
+	// Restored and deleted again: not the deletion alice saw.
+	if _, err := f.store.RestorePage(ctx, f.admin, purged); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.DeletePage(ctx, f.admin, purged); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.PurgePage(ctx, f.alice, purged, seen); !errors.Is(err, workspace.ErrDeletedAgain) {
+		t.Fatalf("purging a page deleted again since: %v", err)
+	}
+	if err := f.store.PurgePage(ctx, f.alice, purged, *f.now); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.store.RestorePage(ctx, f.alice, purged); !errors.Is(err, workspace.ErrNotFound) {

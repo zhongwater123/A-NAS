@@ -132,3 +132,6 @@ func SetAfterReclaimQuery(f func(uploadID string)) func() {
 	afterReclaimQuery = f
 	return func() { afterReclaimQuery = nil }
 }
+
+// UseEmbedder makes searches ask embedder.
+func UseEmbedder(s *Service, embedder Embedder) { s.embedder = embedder }

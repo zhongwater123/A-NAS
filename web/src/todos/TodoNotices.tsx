@@ -48,9 +48,6 @@ export function TodoNotices({
   );
 
   const showing = reminders.filter((reminder) => !hidden.has(reminder.key));
-  // Nothing to show takes the notice away, so a pointer that was over it,
-  // and gets no pointerleave, does not hold the next one up.
-  if (!showing.length) return null;
   const hide = () => setHidden((current) => new Set([...current, ...showing.map((reminder) => reminder.key)]));
   const { lines, privateCount } = reminderLines(showing, shared);
   const shown = lines.slice(0, SHOWN);

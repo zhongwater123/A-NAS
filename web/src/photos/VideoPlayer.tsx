@@ -360,7 +360,7 @@ export const VideoPlayer = forwardRef<VideoControls, Props>(function VideoPlayer
   const quiet = muted || volume === 0;
   const resting = paused && !waiting && !failure;
   return (
-    <div className={`${styles.phVideo}${paused ? ` ${styles.paused}` : ""}${started ? " started" : ""}`}>
+    <div className={`${styles.phVideo}${paused ? ` ${styles.paused}` : ""}`}>
       <video
         ref={video}
         className={styles.phVideoMedia}

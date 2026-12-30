@@ -17,31 +17,25 @@ import {
 import { accessLost, forgetWhen } from "../api/access";
 import { APIError, watchSession } from "../api/client";
 import { errorText } from "../api/errorMessages";
+import { afterFailedWrite, alreadyGone, refusalReason, rereadLabel } from "../api/unanswered";
 import type { RestoredEntry, Space, TrashItem } from "../api.generated";
 import { formatShortDay } from "../backup/format";
 import { listEntries, listSpaces } from "../files/api";
-import { announceRestored, onTrashed } from "../files/changes";
+import { onTrashed } from "../files/changes";
 import { formatBytes } from "../lib/bytes";
 import { spaceLabel } from "../lib/spaces";
 import type { TransferLocation } from "../transfers/api";
-import { validateRestoredEntry } from "../trash-restore.validators.generated";
 import { useWindowShown } from "../ui/useWindowShown";
 import { useToasts } from "../ui/workspace";
 import workspaceStyles from "../ui/workspace.module.css";
 import { listTrash as listPageTrash, purgePage, restorePage } from "../workspace/api";
-import {
-  listTrash,
-  purgeTrash,
-  type RestoreConflict,
-  type RestoreReceipt,
-  restoreTrash,
-  restoreTrashReceipt,
-} from "./api";
+import { listTrash, purgeTrash, type RestoreConflict, restoreTrash } from "./api";
 import { ConflictDialog, PurgeDialog, TakenDialog } from "./dialogs";
 import {
   type BatchOutcome,
   type BinItem,
   binPages,
+  domainOf,
   emptyOutcome,
   expiryOf,
   groupItems,
@@ -70,16 +64,6 @@ const split = (items: BinItem[]) => [
 ];
 const typing = (target: EventTarget) => target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;
 
-const purgeRefusals: Readonly<Record<string, number>> = {
-  authentication_required: 401,
-  csrf_failed: 403,
-  forbidden: 403,
-  not_allowed_for_vnas: 403,
-  workspace_forbidden: 403,
-  name_conflict: 409,
-  volume_unavailable: 423,
-};
-
 const listKeys = (userId: string) => ({
   root: ["trash", userId] as const,
   files: ["trash", userId, "files"] as const,
@@ -103,21 +87,10 @@ interface TrashPanelProps {
 }
 
 export function TrashPanel(props: TrashPanelProps) {
-  const visit = useMemo(() => ({ userId: props.userId }), [props.userId]);
-  const latest = useRef(visit);
-  useLayoutEffect(() => {
-    latest.current = visit;
-  }, [visit]);
-  return <AccountTrashPanel key={visit.userId} {...props} sameAccount={() => latest.current === visit} />;
+  return <AccountTrashPanel key={props.userId} {...props} />;
 }
 
-function AccountTrashPanel({
-  workspace,
-  userId,
-  onShowInFiles,
-  onOpenWorkspace,
-  sameAccount,
-}: TrashPanelProps & { sameAccount: () => boolean }) {
+function AccountTrashPanel({ workspace, userId, onShowInFiles, onOpenWorkspace }: TrashPanelProps) {
   // The list is a query (TanStack Query, #271) that lasts as long as this
   // window. The NAS's own screen reads it with the network cable out too.
   const [client] = useState(
@@ -240,7 +213,7 @@ function AccountTrashPanel({
   // transient failure retains the draft without making it actionable.
   const sourceOf = (item: BinItem) => client.getQueryState<BinItem[]>(item.kind === "page" ? pagesKey : filesKey);
   // rereading accepts a list that is being read again but is not known to
-  // have changed: the window was shown again, or a receipt was lost.
+  // have changed: the window was shown again, or a write failed.
   const sourceReady = (
     state: ReturnType<typeof sourceOf>,
     rereading = false,
@@ -331,15 +304,14 @@ function AccountTrashPanel({
 
   // forget takes what was restored or deleted for good off the list, and reads
   // the list again only when that does not settle it, since the NAS goes
-  // through the deleted files on every read: when the source of an item in
-  // reread may have changed otherwise (a restore replaced a file, a receipt was
-  // lost), a read is under way that may list the items still, the last read
-  // failed, or an item is listed for another deletion than the one undone.
-  const forget = async (gone: BinItem[], reread: BinItem[] = []) => {
+  // through the deleted files on every read: when a restore put a file it
+  // replaced into the bin, a read is under way that may list the items still,
+  // the last read failed, or an item is listed for another deletion than the
+  // one undone.
+  const forget = async (gone: BinItem[], replaced = false) => {
     if (!isCurrent()) return;
     const removed = new Map(gone.map((item) => [item.id, item.deletedAt]));
-    const settle = async (queryKey: typeof filesKey | typeof pagesKey, affected: boolean, again: boolean) => {
-      if (!affected && !again) return;
+    const settle = async (queryKey: typeof filesKey | typeof pagesKey, again: boolean) => {
       const filter = { queryKey };
       const state = client.getQueryState<BinItem[]>(queryKey);
       const unsettled =
@@ -358,12 +330,20 @@ function AccountTrashPanel({
       if (again || unsettled) await client.refetchQueries(filter);
     };
     const [goneFiles, gonePages] = split(gone);
-    const [againFiles, againPages] = split(reread);
-    await Promise.all([
-      settle(filesKey, goneFiles.length > 0, againFiles.length > 0),
-      settle(pagesKey, gonePages.length > 0, againPages.length > 0),
-    ]);
+    await Promise.all([goneFiles.length && settle(filesKey, replaced), gonePages.length && settle(pagesKey, false)]);
   };
+  // afterFailure reads again what the items are listed in, and says what to tell.
+  const afterFailure = (caught: unknown, items: BinItem[]) =>
+    afterFailedWrite(
+      caught,
+      () => {
+        const keys = [filesKey, pagesKey].filter((_, at) => split(items)[at].length > 0);
+        return Promise.all(keys.map((queryKey) => client.refetchQueries({ queryKey }, { throwOnError: true })));
+      },
+      { domain: domainOf(items[0]) },
+    );
+  const failed = (text: string, stale = false) =>
+    toast(text, "error", stale ? { label: rereadLabel, run: refresh } : undefined);
   // toggle picks or drops an item; with Shift, it picks every item from the
   // one picked last to this one.
   const toggle = (item: BinItem, range = false) => {
@@ -448,43 +428,15 @@ function AccountTrashPanel({
     onShowInFiles({ spaceId: space.id, spaceKind: space.kind, folders });
   };
 
-  const restoredOne = (
-    item: TrashItem,
-    { entry: restored, status }: RestoreReceipt,
-    asked: string,
-    choice: RestoreConflict,
-  ) => {
-    if (!sameAccount() || !sameSession()) return;
-    const confirmed =
-      status === 200 &&
-      restored &&
-      validateRestoredEntry(restored) &&
-      restored.name &&
-      restored.id &&
-      restored.id === item.entryId &&
-      restored.spaceId === item.spaceId &&
-      restored.kind === item.kind
-        ? restored
-        : undefined;
-
-    // The matching Files window must refresh even if Trash closed while
-    // the restore was in progress, but only in the same account/session.
-    if (confirmed) announceRestored(confirmed.spaceId);
+  const restoredOne = (item: TrashItem, restored: RestoredEntry, asked: string, choice: RestoreConflict) => {
     if (!isCurrent()) return;
-    if (!confirmed) {
-      // A damaged or unrelated receipt doesn't establish the destination.
-      // Re-read the bin without repeating the write.
-      void forget([item], [item]);
-      toast("恢复结果未确认，请核对回收站", "error");
-      return;
-    }
-    void forget([item], confirmed.replaced ? [item] : []);
-    const space = restoreSpace(confirmed.spaceId);
+    void forget([item], restored.replaced);
+    const space = restoreSpace(restored.spaceId);
     // The spaces may still be on their way; the button looks this one up then.
-    const location = space ? spaceLabel(space) + (confirmed.parentId ? "" : "根目录") : "";
-    toast(restoredText(confirmed, asked, location, choice), "success", {
+    const location = space ? spaceLabel(space) + (restored.parentId ? "" : "根目录") : "";
+    toast(restoredText(restored, asked, location, choice), "success", {
       label: "打开恢复目录",
-      run: () => void showRestored(confirmed, item.originalPath),
+      run: () => void showRestored(restored, item.originalPath),
     });
   };
 
@@ -500,13 +452,13 @@ function AccountTrashPanel({
         if (!isCurrent()) return;
         void forget([item]);
         toast(`已恢复“${item.name}”到 ${workspaceName}`, "success", { label: "打开共享工作区", run: openWorkspace });
-      } else restoredOne(item, await restoreTrashReceipt(item.id, item.name, "ask"), item.name, "ask");
+      } else restoredOne(item, await restoreTrash(item, item.name, "ask"), item.name, "ask");
     } catch (caught) {
       if (!isCurrent()) return;
       if (item.kind !== "page" && isCode(caught, "name_conflict")) setTaken(item);
       else {
-        if (isCode(caught, "not_found")) void forget([item]);
-        toast(messageOf(caught, item), "error");
+        const { text, stale } = await afterFailure(caught, [item]);
+        if (isCurrent()) failed(`恢复“${item.name}”：${text}`, stale);
       }
     } finally {
       if (isCurrent()) setRestoring((current) => new Set([...current].filter((id) => id !== item.id)));
@@ -522,7 +474,9 @@ function AccountTrashPanel({
     for (const [index, item] of batch.entries()) {
       if (!sameSession()) break;
       if (!stillVerified(index)) {
-        outcome.failed.push(...batch.slice(index).map((pending) => `未恢复“${pending.name}”：无法核对项目`));
+        outcome.failed.push(
+          ...batch.slice(index).map((item) => ({ item, reason: `未恢复“${item.name}”：无法核对项目` })),
+        );
         break;
       }
       setProgress({ label: "正在恢复", done: index, total: batch.length });
@@ -533,7 +487,7 @@ function AccountTrashPanel({
           continue;
         }
         const restored = await restoreTrash(
-          item.id,
+          item,
           item.name,
           choice === "replace" && item.kind === "directory" ? "rename" : choice,
         );
@@ -543,21 +497,24 @@ function AccountTrashPanel({
       } catch (caught) {
         if (item.kind !== "page" && choice === "ask" && isCode(caught, "name_conflict")) conflicting.push(item);
         else if (isCode(caught, "not_found")) outcome.gone.push(item);
-        else outcome.failed.push(messageOf(caught, item));
+        else outcome.failed.push({ item, reason: refusalReason(caught, domainOf(item)) });
       }
     }
     setProgress(undefined);
     if (!isCurrent()) return [];
     refocus();
-    // A replaced file went to the bin; only files are ever replaced.
-    void forget([...outcome.done, ...outcome.gone], outcome.replaced ? split(outcome.done)[0] : []);
+    void forget([...outcome.done, ...outcome.gone], outcome.replaced > 0);
     return conflicting;
   };
 
-  const finishBatch = (outcome: BatchOutcome) => {
+  const finishBatch = async (outcome: BatchOutcome) => {
     setSelected(new Set(outcome.skipped.map((item) => item.id)));
-    const summary = restoreSummary(outcome);
-    toast(summary.text, summary.tone);
+    const items = outcome.failed.map(({ item }) => item);
+    const unanswered = items.length ? await afterFailure(undefined, items) : undefined;
+    if (!isCurrent()) return;
+    const text = restoreSummary(outcome, unanswered?.text);
+    if (unanswered) failed(text, unanswered.stale && outcome.failed.some(({ reason }) => !reason));
+    else toast(text);
   };
 
   // A refresh that no longer lists a waiting item closes the question. What
@@ -573,10 +530,10 @@ function AccountTrashPanel({
     if (!isCurrent()) return;
     const refusal = client.getQueryState(filesKey)?.error;
     for (const item of waiting) {
-      if (accessLost(refusal)) outcome.failed.push(messageOf(refusal, item));
+      if (accessLost(refusal)) outcome.failed.push({ item, reason: messageOf(refusal, item) });
       else (present(item) ? outcome.skipped : outcome.gone).push(item);
     }
-    finishBatch(outcome);
+    void finishBatch(outcome);
   });
   useEffect(() => client.getQueryCache().subscribe(() => retireConflicts()), [client]);
 
@@ -586,7 +543,7 @@ function AccountTrashPanel({
     const conflicting = await restoreBatch(batch, "ask", outcome);
     if (!isCurrent()) return;
     if (conflicting.length) setConflicts({ items: conflicting, outcome });
-    else finishBatch(outcome);
+    else await finishBatch(outcome);
   };
 
   const resolveConflicts = async (choice: RestoreConflict | "skip") => {
@@ -597,57 +554,42 @@ function AccountTrashPanel({
     setConflicts(undefined);
     if (choice === "skip") outcome.skipped.push(...conflicting);
     else await restoreBatch(conflicting, choice, outcome);
-    if (isCurrent()) finishBatch(outcome);
+    if (isCurrent()) await finishBatch(outcome);
   };
 
   const purgeItems = async (batch: BinItem[]) => {
     if (!isCurrent() || !canWrite(batch)) return;
-    const confirmed: BinItem[] = [];
     const gone: BinItem[] = [];
-    let stopped: { text: string; unconfirmed: BinItem[]; remaining: number } | undefined;
+    let stopped: { item: BinItem; caught: unknown } | undefined;
     const stillVerified = watchBatchSources(batch);
     for (const [index, item] of batch.entries()) {
-      if (!sameSession()) break;
-      if (!stillVerified(index)) {
-        stopped = { text: "无法核对剩余项目", unconfirmed: [], remaining: batch.length - index };
-        break;
-      }
+      if (!sameSession() || !stillVerified(index)) break;
       setProgress({ label: "正在永久删除", done: index, total: batch.length });
       try {
-        await (item.kind === "page" ? purgePage(item.page.id) : purgeTrash(item.id));
-        confirmed.push(item);
+        await (item.kind === "page" ? purgePage(item.page) : purgeTrash(item.id));
       } catch (caught) {
-        if (caught instanceof APIError && caught.status === 404 && caught.code === "not_found") {
-          gone.push(item);
-          continue;
+        if (!alreadyGone(caught)) {
+          stopped = { item, caught };
+          break;
         }
-        const refused = caught instanceof APIError && purgeRefusals[caught.code] === caught.status;
-        stopped = {
-          text: refused
-            ? `无法永久删除“${item.name}”：${messageOf(caught, item)}`
-            : `“${item.name}”的永久删除结果未确认，请核对回收站`,
-          unconfirmed: refused ? [] : [item],
-          remaining: batch.length - index - 1,
-        };
-        break;
       }
+      gone.push(item);
     }
     setProgress(undefined);
     setPurging(undefined);
     if (!isCurrent()) return;
     refocus();
-    // The fresh list can show where things stand, but cannot prove which
-    // request made an item leave. Never repeat the unconfirmed DELETE.
-    void forget([...confirmed, ...gone], stopped?.unconfirmed);
+    void forget(gone);
+    const failure = stopped && (await afterFailure(stopped.caught, [stopped.item]));
+    if (!isCurrent()) return;
     const parts: string[] = [];
-    if (confirmed.length)
-      parts.push(batch.length === 1 ? `已永久删除“${confirmed[0].name}”` : `已永久删除 ${confirmed.length} 项`);
-    if (gone.length) parts.push(batch.length === 1 ? `“${gone[0].name}”已不在回收站` : `${gone.length} 项已不在回收站`);
-    if (stopped) {
-      parts.push(stopped.text);
-      if (stopped.remaining) parts.push(`另有 ${stopped.remaining} 项未尝试`);
-    }
-    toast(parts.join("；"), stopped || gone.length ? "error" : "success");
+    if (gone.length) parts.push(batch.length === 1 ? `已永久删除“${gone[0].name}”` : `已永久删除 ${gone.length} 项`);
+    if (stopped) parts.push(`永久删除“${stopped.item.name}”：${failure?.text}`);
+    else if (gone.length < batch.length) parts.push("无法核对剩余项目");
+    const untried = batch.length - gone.length - (stopped ? 1 : 0);
+    if (untried) parts.push(`另有 ${untried} 项未尝试`);
+    if (gone.length === batch.length) toast(parts.join("；"));
+    else failed(parts.join("；"), failure?.stale);
   };
 
   const keyDown = (event: KeyboardEvent) => {
@@ -1050,18 +992,17 @@ function AccountTrashPanel({
             canRestore={() => isCurrent() && canWrite([taken])}
             location={locationOf(taken, spaceOf(taken)).text}
             onClose={() => setTaken(undefined)}
-            onFailed={(message) => {
-              if (isCurrent()) toast(message, "error");
-            }}
-            onGone={(message) => {
-              if (!isCurrent()) return;
+            onFailed={async (caught) => {
+              const { text, stale } = await afterFailure(caught, [taken]);
+              if (!isCurrent()) return "";
+              if (!stale && present(taken)) return text;
               setTaken(undefined);
-              void forget([taken]);
-              toast(message, "error");
+              failed(`恢复“${taken.name}”：${text}`, stale);
+              return "";
             }}
-            onRestored={(receipt, asked, choice) => {
+            onRestored={(restored, asked, choice) => {
               setTaken(undefined);
-              restoredOne(taken, receipt, asked, choice);
+              restoredOne(taken, restored, asked, choice);
             }}
           />
         )}
