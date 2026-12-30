@@ -511,11 +511,13 @@ func (s *Service) ConfirmPlan(ctx context.Context, actor accounts.User, planID, 
 	if !ok {
 		return ExecutionPlan{}, ErrPlanNotFound
 	}
-	if !s.now().UTC().Before(plan.ExpiresAt) {
-		return s.expirePlanLocked(ctx, plan), ErrPlanExpired
-	}
+	// The state comes first: only a plan that has not run expires. The one
+	// that made the data volume is the record of it.
 	if plan.State != PlanStatePlanned {
 		return clonePlan(plan), ErrPlanState
+	}
+	if !s.now().UTC().Before(plan.ExpiresAt) {
+		return s.expirePlanLocked(ctx, plan), ErrPlanExpired
 	}
 	if phrase != plan.ConfirmationPhrase {
 		return clonePlan(plan), ErrConfirmation
