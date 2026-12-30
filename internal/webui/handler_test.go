@@ -71,13 +71,22 @@ func TestFramesOnlyLoadTheDesktopsOwnPages(t *testing.T) {
 // where it has none.
 func frameSource(policy string) string {
 	for _, want := range []string{"frame-src", "child-src"} {
-		for directive := range strings.SplitSeq(policy, ";") {
-			if name, value, _ := strings.Cut(strings.TrimSpace(directive), " "); name == want {
-				return value
-			}
+		if value, ok := directive(policy, want); ok {
+			return value
 		}
 	}
 	return ""
+}
+
+// directive is the sources policy gives the directive name, and whether it
+// has that directive.
+func directive(policy, name string) (string, bool) {
+	for part := range strings.SplitSeq(policy, ";") {
+		if got, value, _ := strings.Cut(strings.TrimSpace(part), " "); got == name {
+			return value, true
+		}
+	}
+	return "", false
 }
 
 // A shared page opens in a browser tab of its own: /workspace/{page} is the
@@ -112,9 +121,20 @@ func TestHandlerKeepsOtherOriginsFromFramingTheDesktop(t *testing.T) {
 			t.Errorf("%s X-Frame-Options = %q, want DENY", path, got)
 		}
 		policy := recorder.Header().Get("Content-Security-Policy")
-		for _, directive := range []string{"frame-ancestors 'none'", "default-src 'self'", "script-src 'self'", "img-src 'self' data: blob:", "connect-src 'self' data: blob:", "frame-src 'self'", "object-src 'none'"} {
-			if !strings.Contains(policy, directive) {
-				t.Errorf("%s Content-Security-Policy = %q, want %q", path, policy, directive)
+		for _, want := range []string{"frame-ancestors 'none'", "default-src 'self'", "img-src 'self' data: blob:", "connect-src 'self' data: blob:", "frame-src 'self'", "object-src 'none'"} {
+			if !strings.Contains(policy, want) {
+				t.Errorf("%s Content-Security-Policy = %q, want %q", path, policy, want)
+			}
+		}
+		// Scripts are the desktop's own files; they may compile WebAssembly, never
+		// run strings.
+		if scripts, _ := directive(policy, "script-src"); scripts != "'self' 'wasm-unsafe-eval'" {
+			t.Errorf("%s script-src = %q, want 'self' 'wasm-unsafe-eval' and nothing more", path, scripts)
+		}
+		// These take precedence over script-src for what they name.
+		for _, name := range []string{"script-src-elem", "script-src-attr", "worker-src", "child-src"} {
+			if sources, ok := directive(policy, name); ok {
+				t.Errorf("%s %s = %q, want none: script-src decides", path, name, sources)
 			}
 		}
 	}
