@@ -2,24 +2,20 @@ package httpapi_test
 
 import (
 	"bytes"
-	"context"
-	"encoding/json"
 	"image"
 	"image/png"
-	"io"
-	"log/slog"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
-	"github.com/zhongwater123/A-NAS/internal/accounts"
 	"github.com/zhongwater123/A-NAS/internal/feedback"
 	"github.com/zhongwater123/A-NAS/internal/feedbackapi"
-	"github.com/zhongwater123/A-NAS/internal/hoststate/fake"
 	"github.com/zhongwater123/A-NAS/internal/httpapi"
 )
 
@@ -74,191 +70,143 @@ func openFeedback(t *testing.T) *feedback.Store {
 	return store
 }
 
-// feedbackRequest sends a request as a signed-in account; csrf adds the
-// session's token.
-func feedbackRequest(account signedIn, method, path, contentType, body string, csrf bool) *httptest.ResponseRecorder {
-	request := httptest.NewRequest(method, path, strings.NewReader(body))
-	request.AddCookie(account.cookie)
-	if contentType != "" {
-		request.Header.Set("Content-Type", contentType)
-	}
-	if csrf {
-		request.Header.Set("X-CSRF-Token", account.csrf)
-	}
-	recorder := httptest.NewRecorder()
-	account.handler.ServeHTTP(recorder, request)
-	return recorder
+const feedbackPath = "/api/v1/feedback"
+
+// sendFeedback sends a form and checks the answer; the item it answers is
+// what everyone then reads in the list.
+func (r resident) sendFeedback(method, path string, form feedbackForm, want int) feedback.Item {
+	r.t.Helper()
+	body, contentType := form.encode(r.t)
+	return r.listedFeedback(r.do(method, path, body, map[string]string{"Content-Type": contentType}, want))
 }
 
-const feedbackSummaryPath = "/api/v1/feedback/summary"
-
-func checkFeedbackPending(t *testing.T, account signedIn, want int) {
-	t.Helper()
-	response := feedbackRequest(account, http.MethodGet, feedbackSummaryPath, "", "", false)
-	if response.Code != http.StatusOK {
-		t.Fatalf("feedback summary = %d %s", response.Code, response.Body.String())
-	}
-	var body map[string]int
-	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
-		t.Fatal(err)
-	}
-	if pending, ok := body["pending"]; !ok || len(body) != 1 || pending != want {
-		t.Fatalf("feedback summary = %v, want only pending=%d", body, want)
-	}
-}
-
-func sendFeedbackForm(t *testing.T, account signedIn, method, path string, form feedbackForm) *httptest.ResponseRecorder {
-	t.Helper()
-	body, contentType := form.encode(t)
-	return feedbackRequest(account, method, path, contentType, body, true)
-}
-
-func decodeItem(t *testing.T, recorder *httptest.ResponseRecorder) feedback.Item {
-	t.Helper()
+func (r resident) listedFeedback(answer *httptest.ResponseRecorder) feedback.Item {
+	r.t.Helper()
 	var item feedback.Item
-	if err := json.Unmarshal(recorder.Body.Bytes(), &item); err != nil {
-		t.Fatalf("decode item %s: %v", recorder.Body.String(), err)
+	decode(r.t, answer.Body, &item)
+	if items := r.feedbackItems(); len(items) != 1 || !reflect.DeepEqual(items[0], item) {
+		r.t.Fatalf("answered %+v, the list holds %+v", item, items)
 	}
 	return item
 }
 
+func (r resident) feedbackItems() []feedback.Item {
+	r.t.Helper()
+	var list struct{ Items []feedback.Item }
+	r.read(feedbackPath, &list)
+	return list.Items
+}
+
+func (r resident) refusedFeedback(method, path string, form feedbackForm, status int, code string) {
+	r.t.Helper()
+	body, contentType := form.encode(r.t)
+	recorder := httptest.NewRecorder()
+	r.handler.ServeHTTP(recorder, r.request(method, path, body, map[string]string{"Content-Type": contentType}))
+	if recorder.Code != status || answerCode(recorder) != code {
+		r.t.Errorf("%s %s with %.40q = %d %s, want %d %s", method, path, form.text, recorder.Code, recorder.Body.String(), status, code)
+	}
+}
+
 func TestFeedbackIsOneListEverySignedInAccountEdits(t *testing.T) {
-	ctx := context.Background()
-	store, err := accounts.OpenSQLite(filepath.Join(t.TempDir(), "accounts.db"))
-	if err != nil {
-		t.Fatal(err)
+	h := openHousehold(t, httpapi.ProductDependencies{Feedback: feedbackapi.New(openFeedback(t), nil)})
+	pending := func(want string) {
+		t.Helper()
+		for _, reader := range []resident{h.owner, h.alice} {
+			if got := reader.do(http.MethodGet, feedbackPath+"/summary", "", nil, http.StatusOK).Body.String(); got != `{"pending":`+want+"}\n" {
+				t.Fatalf("feedback summary = %s, want %s pending", got, want)
+			}
+		}
 	}
-	t.Cleanup(func() { _ = store.Close() })
-	accountService := accounts.NewService(store, apiCredentials{}, accounts.Options{PasswordCost: fixturePasswordCost})
-	admin, err := accountService.SetupAdministrator(ctx, "owner", "correct horse battery staple")
-	if err != nil {
-		t.Fatal(err)
+	screenshot := [][]byte{feedbackPNG(t)}
+	showsScreenshot := func(itemPath, imageID string) {
+		t.Helper()
+		picture := h.owner.do(http.MethodGet, itemPath+"/images/"+imageID, "", nil, http.StatusOK)
+		if !bytes.Equal(picture.Body.Bytes(), screenshot[0]) || picture.Header().Get("Content-Type") != "image/png" ||
+			picture.Header().Get("X-Content-Type-Options") != "nosniff" || picture.Header().Get("Content-Security-Policy") != "default-src 'none'; sandbox" {
+			t.Fatalf("image = %d bytes with %v", picture.Body.Len(), picture.Header())
+		}
 	}
-	if _, err := accountService.CreateMember(ctx, admin, "member", "member horse battery staple"); err != nil {
-		t.Fatal(err)
-	}
-	handler := checkedProduct(t, httpapi.ProductDependencies{
-		Reader: fake.NewHealthy(), DataSource: httpapi.DataSourceSimulated, Accounts: accountService,
-		Feedback: feedbackapi.New(openFeedback(t), nil), Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
-	})
-
-	anonymous := httptest.NewRecorder()
-	handler.ServeHTTP(anonymous, httptest.NewRequest(http.MethodGet, "/api/v1/feedback", nil))
-	if anonymous.Code != http.StatusUnauthorized {
-		t.Fatalf("anonymous list = %d", anonymous.Code)
-	}
-	anonymous = httptest.NewRecorder()
-	handler.ServeHTTP(anonymous, httptest.NewRequest(http.MethodGet, feedbackSummaryPath, nil))
-	if anonymous.Code != http.StatusUnauthorized {
-		t.Fatalf("anonymous feedback summary = %d", anonymous.Code)
-	}
-
-	owner := signIn(t, handler, "owner", "correct horse battery staple")
-	member := signIn(t, handler, "member", "member horse battery staple")
-	checkFeedbackPending(t, owner, 0)
-	checkFeedbackPending(t, member, 0)
-
-	body, contentType := feedbackForm{text: "无 CSRF"}.encode(t)
-	if forged := feedbackRequest(member, http.MethodPost, "/api/v1/feedback", contentType, body, false); !refusedForCSRF(forged) {
-		t.Fatalf("create without CSRF = %d", forged.Code)
-	}
-	created := sendFeedbackForm(t, member, http.MethodPost, "/api/v1/feedback", feedbackForm{text: "上传 2 GB 文件时卡住", images: [][]byte{feedbackPNG(t)}})
-	if created.Code != http.StatusCreated {
-		t.Fatalf("create = %d %s", created.Code, created.Body.String())
-	}
-	item := decodeItem(t, created)
-	if item.CreatedBy != "member" || len(item.Images) != 1 {
+	pending("0")
+	item := h.alice.sendFeedback(http.MethodPost, feedbackPath, feedbackForm{text: "上传 2 GB 文件时卡住", images: screenshot}, http.StatusCreated)
+	if item.Text != "上传 2 GB 文件时卡住" || item.CreatedBy != "alice" || len(item.Images) != 1 {
 		t.Fatalf("created = %+v", item)
 	}
-
-	checkFeedbackPending(t, owner, 1)
-	checkFeedbackPending(t, member, 1)
-
-	// The administrator sees the member's item and its screenshot.
-	listed := feedbackRequest(owner, http.MethodGet, "/api/v1/feedback", "", "", false)
-	if listed.Code != http.StatusOK || !strings.Contains(listed.Body.String(), item.ID) {
-		t.Fatalf("owner list = %d %s", listed.Code, listed.Body.String())
-	}
-	picture := feedbackRequest(owner, http.MethodGet, "/api/v1/feedback/"+item.ID+"/images/"+item.Images[0].ID, "", "", false)
-	if picture.Code != http.StatusOK || picture.Header().Get("Content-Type") != "image/png" ||
-		picture.Header().Get("X-Content-Type-Options") != "nosniff" || !bytes.Equal(picture.Body.Bytes(), feedbackPNG(t)) {
-		t.Fatalf("image = %d %v", picture.Code, picture.Header())
-	}
+	pending("1")
+	path := feedbackPath + "/" + item.ID
+	showsScreenshot(path, item.Images[0].ID)
 
 	// The administrator rewrites it and drops the screenshot; the member's
 	// copy is now stale.
-	edited := sendFeedbackForm(t, owner, http.MethodPut, "/api/v1/feedback/"+item.ID, feedbackForm{text: "上传大文件时进度停在 99%", version: item.Version})
-	if edited.Code != http.StatusOK {
-		t.Fatalf("edit = %d %s", edited.Code, edited.Body.String())
+	edited := h.owner.sendFeedback(http.MethodPut, path, feedbackForm{text: "上传大文件时进度停在 99%", version: item.Version}, http.StatusOK)
+	if edited.Text != "上传大文件时进度停在 99%" || edited.UpdatedBy != "owner" || len(edited.Images) != 0 {
+		t.Fatalf("edited = %+v", edited)
 	}
-	if changed := decodeItem(t, edited); changed.UpdatedBy != "owner" || len(changed.Images) != 0 {
-		t.Fatalf("edited = %+v", changed)
+	h.alice.refusedFeedback(http.MethodPut, path, feedbackForm{text: "旧", version: item.Version}, http.StatusConflict, "feedback_changed")
+	resolved := h.alice.listedFeedback(h.alice.do(http.MethodPatch, path, `{"resolved":true}`, nil, http.StatusOK))
+	if !resolved.Resolved || resolved.ResolvedBy != "alice" {
+		t.Fatalf("resolved = %+v", resolved)
 	}
-	if stale := sendFeedbackForm(t, member, http.MethodPut, "/api/v1/feedback/"+item.ID, feedbackForm{text: "旧", version: item.Version}); stale.Code != http.StatusConflict ||
-		!strings.Contains(stale.Body.String(), "feedback_changed") {
-		t.Fatalf("stale edit = %d %s", stale.Code, stale.Body.String())
-	}
+	pending("0")
 
-	resolved := feedbackRequest(member, http.MethodPatch, "/api/v1/feedback/"+item.ID, "application/json", `{"resolved":true}`, true)
-	if resolved.Code != http.StatusOK || decodeItem(t, resolved).ResolvedBy != "member" {
-		t.Fatalf("resolve = %d %s", resolved.Code, resolved.Body.String())
-	}
-	checkFeedbackPending(t, owner, 0)
-	checkFeedbackPending(t, member, 0)
-	if bad := feedbackRequest(member, http.MethodPatch, "/api/v1/feedback/"+item.ID, "application/json", `{}`, true); bad.Code != http.StatusBadRequest {
-		t.Fatalf("resolve without a state = %d", bad.Code)
-	}
-
-	svg := sendFeedbackForm(t, member, http.MethodPost, "/api/v1/feedback", feedbackForm{images: [][]byte{[]byte(`<svg xmlns="http://www.w3.org/2000/svg"/>`)}})
-	if svg.Code != http.StatusUnsupportedMediaType {
-		t.Fatalf("svg = %d %s", svg.Code, svg.Body.String())
-	}
-
-	// Comments: a member replies with a screenshot, the administrator rewrites
-	// that reply and then deletes it; writes need the CSRF token.
-	commentBody, commentType := feedbackForm{text: "我这边也能复现", images: [][]byte{feedbackPNG(t)}}.encode(t)
-	if forged := feedbackRequest(member, http.MethodPost, "/api/v1/feedback/"+item.ID+"/comments", commentType, commentBody, false); !refusedForCSRF(forged) {
-		t.Fatalf("comment without CSRF = %d", forged.Code)
-	}
-	commented := sendFeedbackForm(t, member, http.MethodPost, "/api/v1/feedback/"+item.ID+"/comments", feedbackForm{text: "我这边也能复现", images: [][]byte{feedbackPNG(t)}})
-	if commented.Code != http.StatusCreated {
-		t.Fatalf("comment = %d %s", commented.Code, commented.Body.String())
-	}
-	reply := decodeItem(t, commented).Comments[0]
-	if reply.CreatedBy != "member" || len(reply.Images) != 1 {
+	// A member replies with a screenshot, the administrator rewrites that
+	// reply and then deletes it.
+	reply := h.alice.sendFeedback(http.MethodPost, path+"/comments", feedbackForm{text: "我这边也能复现", images: screenshot}, http.StatusCreated).Comments[0]
+	if reply.Text != "我这边也能复现" || reply.CreatedBy != "alice" || len(reply.Images) != 1 {
 		t.Fatalf("reply = %+v", reply)
 	}
-	if picture := feedbackRequest(owner, http.MethodGet, "/api/v1/feedback/"+item.ID+"/images/"+reply.Images[0].ID, "", "", false); picture.Code != http.StatusOK || picture.Header().Get("Content-Type") != "image/png" {
-		t.Fatalf("comment image = %d %v", picture.Code, picture.Header())
+	showsScreenshot(path, reply.Images[0].ID)
+	replyPath := path + "/comments/" + reply.ID
+	rewritten := h.owner.sendFeedback(http.MethodPut, replyPath, feedbackForm{text: "已在 1.0.2 修复", version: reply.Version, keep: []string{reply.Images[0].ID}}, http.StatusOK).Comments[0]
+	if rewritten.Text != "已在 1.0.2 修复" || rewritten.UpdatedBy != "owner" || len(rewritten.Images) != 1 {
+		t.Fatalf("rewritten = %+v", rewritten)
 	}
-	rewritten := sendFeedbackForm(t, owner, http.MethodPut, "/api/v1/feedback/"+item.ID+"/comments/"+reply.ID, feedbackForm{text: "已在 1.0.2 修复", version: reply.Version})
-	if rewritten.Code != http.StatusOK || decodeItem(t, rewritten).Comments[0].UpdatedBy != "owner" {
-		t.Fatalf("edit comment = %d %s", rewritten.Code, rewritten.Body.String())
+	h.alice.refusedFeedback(http.MethodPut, replyPath, feedbackForm{text: "旧", version: reply.Version}, http.StatusConflict, "comment_changed")
+	if without := h.owner.listedFeedback(h.owner.do(http.MethodDelete, replyPath, "", nil, http.StatusOK)); len(without.Comments) != 0 {
+		t.Fatalf("after deleting the reply = %+v", without)
 	}
-	if stale := sendFeedbackForm(t, member, http.MethodPut, "/api/v1/feedback/"+item.ID+"/comments/"+reply.ID, feedbackForm{text: "旧", version: reply.Version}); stale.Code != http.StatusConflict ||
-		!strings.Contains(stale.Body.String(), "comment_changed") {
-		t.Fatalf("stale comment edit = %d %s", stale.Code, stale.Body.String())
+	h.owner.refused(http.MethodDelete, replyPath, "", http.StatusNotFound, "comment_not_found")
+
+	if reopened := h.alice.listedFeedback(h.alice.do(http.MethodPatch, path, `{"resolved":false}`, nil, http.StatusOK)); reopened.Resolved {
+		t.Fatalf("reopened = %+v", reopened)
 	}
-	if removed := feedbackRequest(owner, http.MethodDelete, "/api/v1/feedback/"+item.ID+"/comments/"+reply.ID, "", "", true); removed.Code != http.StatusOK || len(decodeItem(t, removed).Comments) != 0 {
-		t.Fatalf("delete comment = %d %s", removed.Code, removed.Body.String())
+	pending("1")
+	h.owner.do(http.MethodDelete, path, "", nil, http.StatusNoContent)
+	if left := h.alice.feedbackItems(); len(left) != 0 {
+		t.Fatalf("list after deleting = %+v", left)
 	}
-	if missing := feedbackRequest(owner, http.MethodDelete, "/api/v1/feedback/"+item.ID+"/comments/"+reply.ID, "", "", true); missing.Code != http.StatusNotFound ||
-		!strings.Contains(missing.Body.String(), "comment_not_found") {
-		t.Fatalf("delete comment twice = %d %s", missing.Code, missing.Body.String())
+	h.owner.refused(http.MethodDelete, path, "", http.StatusNotFound, "not_found")
+}
+
+// The panel words these refusals by their code (web/src/feedback/api.ts); a
+// refused form leaves nothing behind.
+func TestFeedbackRefusesWhatItCannotKeep(t *testing.T) {
+	h := openHousehold(t, httpapi.ProductDependencies{Feedback: feedbackapi.New(openFeedback(t), nil)})
+	picture := feedbackPNG(t)
+	large := make([]byte, feedback.MaxImageBytes+1)
+	for _, refused := range []struct {
+		form   feedbackForm
+		status int
+		code   string
+	}{
+		{feedbackForm{}, http.StatusBadRequest, "feedback_empty"},
+		{feedbackForm{text: strings.Repeat("长", feedback.MaxTextRunes+1)}, http.StatusBadRequest, "text_too_long"},
+		{feedbackForm{images: slices.Repeat([][]byte{picture}, feedback.MaxImages+1)}, http.StatusBadRequest, "too_many_images"},
+		{feedbackForm{images: [][]byte{large}}, http.StatusRequestEntityTooLarge, "image_too_large"},
+		{feedbackForm{images: [][]byte{[]byte(`<svg xmlns="http://www.w3.org/2000/svg"/>`)}}, http.StatusUnsupportedMediaType, "unsupported_image"},
+		{feedbackForm{text: "新的", version: 1}, http.StatusBadRequest, "invalid_request"},
+		{feedbackForm{text: "新的", keep: []string{"feedback-image:1"}}, http.StatusBadRequest, "invalid_request"},
+	} {
+		h.alice.refusedFeedback(http.MethodPost, feedbackPath, refused.form, refused.status, refused.code)
+	}
+	h.alice.refused(http.MethodPost, feedbackPath, `{"text":"不是表单"}`, http.StatusBadRequest, "invalid_request")
+	if left := h.alice.feedbackItems(); len(left) != 0 {
+		t.Fatalf("refused forms left %+v", left)
 	}
 
-	checkFeedbackPending(t, member, 0)
-	reopened := feedbackRequest(member, http.MethodPatch, "/api/v1/feedback/"+item.ID, "application/json", `{"resolved":false}`, true)
-	if reopened.Code != http.StatusOK || decodeItem(t, reopened).Resolved {
-		t.Fatalf("reopen = %d %s", reopened.Code, reopened.Body.String())
-	}
-	checkFeedbackPending(t, owner, 1)
-
-	if deleted := feedbackRequest(owner, http.MethodDelete, "/api/v1/feedback/"+item.ID, "", "", true); deleted.Code != http.StatusNoContent {
-		t.Fatalf("delete = %d %s", deleted.Code, deleted.Body.String())
-	}
-	checkFeedbackPending(t, member, 0)
-	if listed := feedbackRequest(member, http.MethodGet, "/api/v1/feedback", "", "", false); strings.Contains(listed.Body.String(), item.ID) {
-		t.Fatalf("list after delete = %s", listed.Body.String())
+	item := h.alice.sendFeedback(http.MethodPost, feedbackPath, feedbackForm{images: slices.Repeat([][]byte{picture}, feedback.MaxImages)}, http.StatusCreated)
+	h.alice.refusedFeedback(http.MethodPut, feedbackPath+"/"+item.ID, feedbackForm{text: "没有版本"}, http.StatusBadRequest, "invalid_request")
+	h.alice.refused(http.MethodPatch, feedbackPath+"/"+item.ID, `{}`, http.StatusBadRequest, "invalid_request")
+	if left := h.alice.feedbackItems(); len(left) != 1 || !reflect.DeepEqual(left[0], item) {
+		t.Fatalf("refused edits left %+v, want %+v", left, item)
 	}
 }

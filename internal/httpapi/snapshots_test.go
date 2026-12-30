@@ -1,239 +1,248 @@
 package httpapi_test
 
 import (
-	"context"
-	"io"
+	"encoding/json"
 	"log/slog"
 	"net/http"
-	"net/http/httptest"
-	"net/url"
+	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/zhongwater123/A-NAS/internal/accounts"
 	"github.com/zhongwater123/A-NAS/internal/files"
-	"github.com/zhongwater123/A-NAS/internal/hoststate/fake"
-	"github.com/zhongwater123/A-NAS/internal/httpapi"
 )
 
-func TestBackupCenterAPIManagesSchedulesSearchesAndRestoresFolders(t *testing.T) {
-	ctx := context.Background()
-	store, err := accounts.OpenSQLite(filepath.Join(t.TempDir(), "accounts.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-	accountService := accounts.NewService(store, apiCredentials{}, accounts.Options{PasswordCost: fixturePasswordCost})
-	fileStore, err := files.OpenSQLite(filepath.Join(t.TempDir(), "files.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = fileStore.Close() })
-	var mu sync.Mutex
+const snapshotsPath = "/api/v1/snapshots"
+
+func spacePath(id string) string { return "/api/v1/spaces/" + id }
+
+// 备份中心: a file that left its folder over SMB, for another one, is found
+// among the removed items and restored to where it was.
+func TestAFileIsRestoredFromASnapshot(t *testing.T) {
 	now := time.Date(2026, 10, 12, 10, 30, 0, 0, time.UTC)
-	clock := func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
-	fileService := files.NewLocalService(fileStore, filepath.Join(t.TempDir(), "volume"), accountService, files.Options{
-		DisableCapacityReserve: true, AllowUnverifiedVolume: true, Now: clock, Location: time.UTC,
-	})
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	handler := checkedProduct(t, httpapi.ProductDependencies{
-		Reader: fake.NewHealthy(), DataSource: httpapi.DataSourceSimulated,
-		Accounts: accountService, Files: fileService, Logger: logger,
-	})
-
-	admin := &apiClient{t: t, handler: handler}
-	admin.call(http.MethodPost, "/api/v1/setup/admin", map[string]string{"username": "owner", "password": "correct horse battery staple"}, http.StatusCreated, nil)
-	var alice accounts.User
-	admin.call(http.MethodPost, "/api/v1/users", map[string]string{"username": "alice", "password": "alice password for testing"}, http.StatusCreated, &alice)
-	member := &apiClient{t: t, handler: handler}
-	member.call(http.MethodPost, "/api/v1/session", map[string]string{"username": "alice", "password": "alice password for testing"}, http.StatusOK, nil)
-	adminSession, err := accountService.ResolveSession(ctx, admin.cookie.Value)
+	p := newContentProduct(t, files.Options{Now: func() time.Time { return now }, Location: time.UTC}, nil)
+	docs, err := p.files.CreateDirectory(t.Context(), p.ownerUser, p.private.ID, "", "Docs")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var spaces struct {
-		Items []accounts.Space `json:"items"`
-	}
-	admin.call(http.MethodGet, "/api/v1/spaces", nil, http.StatusOK, &spaces)
-	var private, shared accounts.Space
-	for _, space := range spaces.Items {
-		if space.Kind == accounts.SpaceKindShared {
-			shared = space
-		} else {
-			private = space
-		}
-	}
-	member.call(http.MethodGet, "/api/v1/spaces", nil, http.StatusOK, &spaces)
-	var alicePrivate accounts.Space
-	for _, space := range spaces.Items {
-		if space.Kind == accounts.SpaceKindPrivate {
-			alicePrivate = space
-		}
-	}
-	// Valid requests can refer to a snapshot that has already been removed.
-	const missing = "/api/v1/snapshots/snapshot:missing"
-	restore := map[string]string{"name": "restored"}
-	for _, request := range []struct {
-		method, path string
-		body         any
-	}{
-		{http.MethodDelete, missing, nil},
-		{http.MethodGet, missing + "/entries", nil},
-		{http.MethodPost, missing + "/entries/entry:missing/restore", restore},
-		{http.MethodPost, missing + "/keep", nil},
-		{http.MethodPost, missing + "/restore", restore},
-	} {
-		admin.call(request.method, request.path, request.body, http.StatusNotFound, nil)
-	}
-	member.call(http.MethodGet, "/api/v1/spaces/"+private.ID+"/snapshot-search?q=plan", nil, http.StatusForbidden, nil)
-	member.call(http.MethodGet, "/api/v1/spaces/"+private.ID+"/snapshots", nil, http.StatusForbidden, nil)
-	admin.call(http.MethodPost, "/api/v1/spaces/"+private.ID+"/snapshots", map[string]string{"name": " "}, http.StatusUnprocessableEntity, nil)
-
-	folder, err := fileService.CreateDirectory(ctx, adminSession.User, private.ID, "", "Docs")
+	plan, err := p.files.Upload(t.Context(), p.ownerUser, p.private.ID, docs.ID, "plan.txt", strings.NewReader("the plan"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := fileService.Upload(ctx, adminSession.User, private.ID, folder.ID, "plan.txt", strings.NewReader("the plan")); err != nil {
-		t.Fatal(err)
+	space := filepath.Join(p.volume, "spaces", "private", "owner")
+	written := now.Add(-time.Hour)
+	stamp := func(name string, at time.Time) {
+		t.Helper()
+		if err := os.Chtimes(filepath.Join(space, name), at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stamp("Docs/plan.txt", written)
+	holds := func(name, want string) {
+		t.Helper()
+		if got, err := os.ReadFile(filepath.Join(space, name)); err != nil || string(got) != want {
+			t.Fatalf("%s holds %q, %v; want %q", name, got, err, want)
+		}
 	}
 
+	snapshots := spacePath(p.private.ID) + "/snapshots"
+	p.owner.refused(http.MethodPost, snapshots, `{"name":" "}`, http.StatusUnprocessableEntity, "validation_failed")
 	var snapshot files.Snapshot
-	admin.call(http.MethodPost, "/api/v1/spaces/"+private.ID+"/snapshots", map[string]string{"name": "before"}, http.StatusCreated, &snapshot)
-	if snapshot.Origin != files.SnapshotOriginManual || snapshot.FileCount != 1 || snapshot.SizeBytes != int64(len("the plan")) {
-		t.Fatalf("snapshot = %+v", snapshot)
+	decode(t, p.owner.do(http.MethodPost, snapshots, `{"name":"before"}`, nil, http.StatusCreated).Body, &snapshot)
+	if want := (files.Snapshot{ID: snapshot.ID, SpaceID: p.private.ID, Name: "before", Origin: files.SnapshotOriginManual, CreatedBy: p.ownerUser.ID,
+		CreatedAt: now, FileCount: 1, SizeBytes: 8}); snapshot.ID == "" || snapshot != want {
+		t.Fatalf("snapshot = %+v, want %+v", snapshot, want)
 	}
-	var root, inside struct {
-		Items []files.SnapshotEntry `json:"items"`
+	path := snapshotsPath + "/" + snapshot.ID
+	entry := func(parentID, name string, change files.SnapshotChange) string {
+		t.Helper()
+		var list struct {
+			Items []files.SnapshotEntry `json:"items"`
+		}
+		decode(t, p.owner.do(http.MethodGet, path+"/entries?parentId="+parentID, "", nil, http.StatusOK).Body, &list)
+		if len(list.Items) != 1 || list.Items[0].Name != name || list.Items[0].Change != change || list.Items[0].ModifiedAt.IsZero() {
+			t.Fatalf("entries of the snapshot = %+v, want %s, %q", list.Items, name, change)
+		}
+		return list.Items[0].ID
 	}
-	admin.call(http.MethodGet, "/api/v1/snapshots/"+snapshot.ID+"/entries", nil, http.StatusOK, &root)
-	admin.call(http.MethodGet, "/api/v1/snapshots/"+snapshot.ID+"/entries?parentId="+url.QueryEscape(root.Items[0].ID), nil, http.StatusOK, &inside)
-	if len(inside.Items) != 1 || inside.Items[0].ModifiedAt.IsZero() {
-		t.Fatalf("folder entries = %+v", inside.Items)
+	folder := entry("", "Docs", "")
+	saved := entry(folder, "plan.txt", "")
+	savedPath := path + "/entries/" + saved
+	content := p.owner.do(http.MethodGet, savedPath+"/content", "", nil, http.StatusOK)
+	if content.Body.String() != "the plan" || !strings.Contains(content.Header().Get("Content-Disposition"), "plan.txt") {
+		t.Fatalf("download from the snapshot = %q %v", content.Body, content.Header())
 	}
-	download := httptest.NewRequest(http.MethodGet, "/api/v1/snapshots/"+snapshot.ID+"/entries/"+inside.Items[0].ID+"/content", nil)
-	download.AddCookie(admin.cookie)
-	downloaded := httptest.NewRecorder()
-	handler.ServeHTTP(downloaded, download)
-	if downloaded.Code != http.StatusOK || downloaded.Body.String() != "the plan" || !strings.Contains(downloaded.Header().Get("Content-Disposition"), "plan.txt") {
-		t.Fatalf("download = %d %q %v", downloaded.Code, downloaded.Body.String(), downloaded.Header())
-	}
-	admin.call(http.MethodGet, "/api/v1/snapshots/"+snapshot.ID+"/entries/"+root.Items[0].ID+"/content", nil, http.StatusUnprocessableEntity, nil)
-
+	p.owner.refused(http.MethodGet, path+"/entries/"+folder+"/content", "", http.StatusUnprocessableEntity, "validation_failed")
 	var found struct {
 		Items     []files.SnapshotMatch `json:"items"`
 		Truncated bool                  `json:"truncated"`
 	}
-	admin.call(http.MethodGet, "/api/v1/spaces/"+private.ID+"/snapshot-search?q=plan", nil, http.StatusOK, &found)
-	if len(found.Items) != 1 || found.Items[0].Path != "Docs/plan.txt" || !found.Items[0].InSpace {
+	search := spacePath(p.private.ID) + "/snapshot-search?q="
+	decode(t, p.owner.do(http.MethodGet, search+"plan", "", nil, http.StatusOK).Body, &found)
+	if len(found.Items) != 1 || found.Items[0].Path != "Docs/plan.txt" || !found.Items[0].InSpace || found.Truncated {
 		t.Fatalf("search = %+v", found)
 	}
-	admin.call(http.MethodGet, "/api/v1/spaces/"+private.ID+"/snapshot-search?q="+url.QueryEscape("   "), nil, http.StatusUnprocessableEntity, nil)
+	p.owner.refused(http.MethodGet, search+"%20", "", http.StatusUnprocessableEntity, "validation_failed")
 
-	if _, err := fileService.DeleteByID(ctx, adminSession.User, folder.ID); err != nil {
+	removed := func(want ...files.RemovedEntry) {
+		t.Helper()
+		var list struct {
+			Items     []files.RemovedEntry `json:"items"`
+			Truncated bool                 `json:"truncated"`
+		}
+		decode(t, p.owner.do(http.MethodGet, spacePath(p.private.ID)+"/removed-entries", "", nil, http.StatusOK).Body, &list)
+		if len(list.Items)+len(want) > 0 && !reflect.DeepEqual(list.Items, want) || list.Truncated {
+			t.Fatalf("removed entries = %+v, want %+v", list, want)
+		}
+	}
+	removed()
+	// The list must follow what happens over SMB by itself: any other
+	// question asked first would do that for it.
+	if err := os.Rename(filepath.Join(space, "Docs", "plan.txt"), filepath.Join(space, "moved.txt")); err != nil {
 		t.Fatal(err)
 	}
-	admin.call(http.MethodGet, "/api/v1/snapshots/"+snapshot.ID+"/entries", nil, http.StatusOK, &root)
-	if root.Items[0].Change != files.ChangeRemoved {
-		t.Fatalf("deleted folder in the snapshot = %+v", root.Items[0])
-	}
-	var removed struct {
-		Items     []files.RemovedEntry `json:"items"`
-		Truncated bool                 `json:"truncated"`
-	}
-	admin.call(http.MethodGet, "/api/v1/spaces/"+private.ID+"/removed-entries", nil, http.StatusOK, &removed)
-	if len(removed.Items) != 1 || removed.Items[0].Path != "Docs" || removed.Items[0].FileCount != 1 || removed.Truncated {
-		t.Fatalf("removed entries = %+v", removed)
-	}
-	member.call(http.MethodGet, "/api/v1/spaces/"+private.ID+"/removed-entries", nil, http.StatusForbidden, nil)
-	var restored files.Entry
-	admin.call(http.MethodPost, "/api/v1/snapshots/"+snapshot.ID+"/entries/"+root.Items[0].ID+"/restore", map[string]string{"name": "Docs"}, http.StatusCreated, &restored)
-	if restored.Kind != files.EntryKindDirectory {
-		t.Fatalf("restored = %+v", restored)
-	}
-	admin.call(http.MethodPost, "/api/v1/snapshots/"+snapshot.ID+"/entries/"+root.Items[0].ID+"/restore", map[string]string{"name": "Docs"}, http.StatusConflict, nil)
+	p.write(t, "private/owner/moved.txt", []byte("a newer plan"))
+	stamp("moved.txt", written.Add(time.Minute))
+	removed(files.RemovedEntry{Path: "Docs/plan.txt", Name: "plan.txt", Kind: files.EntryKindFile, SizeBytes: 8, FileCount: 1, ModifiedAt: written,
+		SnapshotID: snapshot.ID, SnapshotName: "before", Origin: files.SnapshotOriginManual, EntryID: saved, LastSeenAt: now})
+	entry(folder, "plan.txt", files.ChangeRemoved)
 
-	// The restored plan has the snapshot's version and can be put back over itself.
-	restoredFiles, err := fileService.List(ctx, adminSession.User, private.ID, restored.ID)
-	if err != nil || len(restoredFiles) != 1 {
-		t.Fatalf("restored folder = %+v, %v", restoredFiles, err)
+	restore := func(from, body, parentID, name string) files.Entry {
+		t.Helper()
+		var restored files.Entry
+		decode(t, p.owner.do(http.MethodPost, from+"/restore", body, nil, http.StatusCreated).Body, &restored)
+		if restored.ID == "" || restored.Name != name || restored.ParentID != parentID {
+			t.Fatalf("restored = %+v", restored)
+		}
+		return restored
 	}
+	back := `{"parentId":"` + docs.ID + `","name":"plan.txt"}`
+	restored := restore(savedPath, back, docs.ID, "plan.txt")
+	p.owner.refused(http.MethodPost, savedPath+"/restore", back, http.StatusConflict, "name_conflict")
+	holds("Docs/plan.txt", "the plan")
+	holds("moved.txt", "a newer plan")
+	removed()
+	entries, err := p.files.List(t.Context(), p.ownerUser, p.private.ID, "")
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("entries = %+v, %v", entries, err)
+	}
+	for _, entry := range entries {
+		if entry.Name == "moved.txt" && entry.ID != plan.ID || restored.ID == plan.ID || !restored.ModifiedAt.Equal(written) {
+			t.Fatalf("moved file = %+v, restored = %+v; was %+v", entry, restored, plan)
+		}
+	}
+
+	// The restored file has the snapshot's version, which can be put back
+	// over a later one.
 	var versions files.SnapshotMatch
-	admin.call(http.MethodGet, "/api/v1/files/"+restoredFiles[0].ID+"/versions", nil, http.StatusOK, &versions)
-	if versions.Path != "Docs/plan.txt" || len(versions.Versions) != 1 || versions.Versions[0].SnapshotID != snapshot.ID {
+	decode(t, p.owner.do(http.MethodGet, "/api/v1/files/"+restored.ID+"/versions", "", nil, http.StatusOK).Body, &versions)
+	if versions.Path != "Docs/plan.txt" || len(versions.Versions) != 1 || versions.Versions[0].SnapshotID != snapshot.ID || versions.Versions[0].EntryID != saved || !versions.Versions[0].Current {
 		t.Fatalf("versions = %+v", versions)
 	}
-	member.call(http.MethodGet, "/api/v1/files/"+restoredFiles[0].ID+"/versions", nil, http.StatusForbidden, nil)
-	var replaced files.Entry
-	admin.call(http.MethodPost, "/api/v1/snapshots/"+snapshot.ID+"/entries/"+inside.Items[0].ID+"/restore",
-		map[string]any{"parentId": restored.ID, "name": "plan.txt", "replace": true}, http.StatusCreated, &replaced)
-	if replaced.Name != "plan.txt" || replaced.ID == restoredFiles[0].ID {
+	p.alice.refused(http.MethodGet, "/api/v1/files/"+restored.ID+"/versions", "", http.StatusForbidden, "forbidden")
+	p.write(t, "private/owner/Docs/plan.txt", []byte("spoiled"))
+	if replaced := restore(savedPath, strings.TrimSuffix(back, "}")+`,"replace":true}`, docs.ID, "plan.txt"); replaced.ID == restored.ID {
 		t.Fatalf("replaced = %+v", replaced)
 	}
-	var whole files.Entry
-	admin.call(http.MethodPost, "/api/v1/snapshots/"+snapshot.ID+"/restore", map[string]string{"name": "before 的全部文件"}, http.StatusCreated, &whole)
-	if whole.Kind != files.EntryKindDirectory || whole.Name != "before 的全部文件" {
-		t.Fatalf("whole snapshot restored = %+v", whole)
-	}
-	admin.call(http.MethodPost, "/api/v1/snapshots/"+snapshot.ID+"/restore", map[string]string{"name": "before 的全部文件"}, http.StatusConflict, nil)
+	holds("Docs/plan.txt", "the plan")
+	const all, whole = "before 的全部文件", `{"name":"before 的全部文件"}`
+	restore(path, whole, "", all)
+	holds(all+"/Docs/plan.txt", "the plan")
+	p.owner.refused(http.MethodPost, path+"/restore", whole, http.StatusConflict, "name_conflict")
+}
 
-	schedulePath := "/api/v1/spaces/" + private.ID + "/snapshot-schedule"
-	var schedule files.SnapshotSchedule
-	admin.call(http.MethodGet, schedulePath, nil, http.StatusOK, &schedule)
-	if !schedule.Enabled || !schedule.CanManage || schedule.Keep != 14 || schedule.Time != "03:00" {
-		t.Fatalf("default schedule = %+v", schedule)
+func TestSnapshotsAreTakenOnASchedule(t *testing.T) {
+	var mu sync.Mutex
+	now := time.Date(2026, 10, 12, 10, 30, 0, 0, time.UTC)
+	p := newContentProduct(t, files.Options{Now: func() time.Time { mu.Lock(); defer mu.Unlock(); return now }, Location: time.UTC}, nil)
+	p.write(t, "private/owner/plan.txt", []byte("the plan"))
+	schedule := spacePath(p.private.ID) + "/snapshot-schedule"
+	current := func(client contentClient, path string) files.SnapshotSchedule {
+		t.Helper()
+		var answer files.SnapshotSchedule
+		decode(t, client.do(http.MethodGet, path, "", nil, http.StatusOK).Body, &answer)
+		return answer
 	}
-	tiered := map[string]any{"enabled": true, "frequency": "daily", "time": "03:00", "weekday": 0, "keep": 14,
-		"retention": "tiered", "tiers": map[string]int{"hourly": 0, "daily": 7, "weekly": 4, "monthly": 6}}
-	admin.call(http.MethodPut, schedulePath, tiered, http.StatusOK, &schedule)
-	if schedule.Retention != files.RetentionTiered || schedule.Tiers != (files.RetentionTiers{Daily: 7, Weekly: 4, Monthly: 6}) {
-		t.Fatalf("tiered schedule = %+v", schedule)
+	if got := current(p.owner, schedule); !got.Enabled || !got.CanManage || got.Keep != 14 || got.Time != "03:00" {
+		t.Fatalf("default schedule = %+v", got)
 	}
-	tiered["tiers"] = map[string]int{"hourly": 24, "daily": 7, "weekly": 4, "monthly": 6}
-	admin.call(http.MethodPut, schedulePath, tiered, http.StatusUnprocessableEntity, nil)
-	hourly := map[string]any{"enabled": true, "frequency": "hourly", "time": "00:00", "weekday": 0, "keep": 24}
-	admin.call(http.MethodPut, schedulePath, hourly, http.StatusOK, &schedule)
-	if !schedule.NextRunAt.Equal(time.Date(2026, 10, 12, 11, 0, 0, 0, time.UTC)) {
-		t.Fatalf("hourly schedule = %+v", schedule)
+	body := func(settings files.SnapshotScheduleSettings) string {
+		encoded, _ := json.Marshal(settings)
+		return string(encoded)
 	}
-	admin.call(http.MethodPut, schedulePath, map[string]any{"enabled": true, "frequency": "monthly", "time": "00:00", "weekday": 0, "keep": 24}, http.StatusUnprocessableEntity, nil)
-	member.call(http.MethodPut, "/api/v1/spaces/"+shared.ID+"/snapshot-schedule", hourly, http.StatusForbidden, nil)
-	member.call(http.MethodGet, "/api/v1/spaces/"+shared.ID+"/snapshot-schedule", nil, http.StatusOK, &schedule)
-	if schedule.CanManage {
-		t.Fatal("a member may manage the shared schedule")
+	tiered := files.SnapshotScheduleSettings{Enabled: true, Frequency: files.FrequencyDaily, Time: "03:00", Keep: 14,
+		Retention: files.RetentionTiered, Tiers: files.RetentionTiers{Daily: 7, Weekly: 4, Monthly: 6}}
+	var saved files.SnapshotSchedule
+	decode(t, p.owner.do(http.MethodPut, schedule, body(tiered), nil, http.StatusOK).Body, &saved)
+	hoursOfADay, monthly := tiered, tiered
+	hoursOfADay.Tiers.Hourly, monthly.Frequency = 24, "monthly"
+	p.owner.refused(http.MethodPut, schedule, body(hoursOfADay), http.StatusUnprocessableEntity, "validation_failed")
+	p.owner.refused(http.MethodPut, schedule, body(monthly), http.StatusUnprocessableEntity, "validation_failed")
+	if got := current(p.owner, schedule); saved.SnapshotScheduleSettings != tiered || got.SnapshotScheduleSettings != tiered {
+		t.Fatalf("schedule = %+v, answered %+v; want %+v", got, saved, tiered)
 	}
-	member.call(http.MethodPost, "/api/v1/spaces/"+shared.ID+"/snapshots", map[string]string{"name": "mine"}, http.StatusForbidden, nil)
+	hourly := body(files.SnapshotScheduleSettings{Enabled: true, Frequency: files.FrequencyHourly, Time: "00:00", Keep: 24, Retention: files.RetentionCount})
+	decode(t, p.owner.do(http.MethodPut, schedule, hourly, nil, http.StatusOK).Body, &saved)
+	if !saved.NextRunAt.Equal(time.Date(2026, 10, 12, 11, 0, 0, 0, time.UTC)) {
+		t.Fatalf("hourly schedule = %+v", saved)
+	}
 
 	mu.Lock()
 	now = time.Date(2026, 10, 12, 11, 1, 0, 0, time.UTC)
 	mu.Unlock()
-	if err := fileService.RunDueSnapshots(ctx, accountService, logger); err != nil {
+	if err := p.files.RunDueSnapshots(t.Context(), p.accounts, slog.New(slog.DiscardHandler)); err != nil {
 		t.Fatal(err)
 	}
 	var list struct {
 		Items []files.Snapshot `json:"items"`
 	}
-	admin.call(http.MethodGet, "/api/v1/spaces/"+private.ID+"/snapshots", nil, http.StatusOK, &list)
-	if len(list.Items) != 2 || list.Items[0].Origin != files.SnapshotOriginScheduled || list.Items[0].CreatedBy != "system" {
+	decode(t, p.owner.do(http.MethodGet, spacePath(p.private.ID)+"/snapshots", "", nil, http.StatusOK).Body, &list)
+	if len(list.Items) != 1 || list.Items[0].Origin != files.SnapshotOriginScheduled || list.Items[0].CreatedBy != "system" {
 		t.Fatalf("snapshots after the schedule ran = %+v", list.Items)
 	}
-	var kept files.Snapshot
-	admin.call(http.MethodPost, "/api/v1/snapshots/"+list.Items[0].ID+"/keep", nil, http.StatusOK, &kept)
-	if kept.Origin != files.SnapshotOriginManual {
-		t.Fatalf("kept = %+v", kept)
+	// Keeping it makes it one the schedule never deletes.
+	kept, want := files.Snapshot{}, list.Items[0]
+	want.Origin = files.SnapshotOriginManual
+	decode(t, p.owner.do(http.MethodPost, snapshotsPath+"/"+want.ID+"/keep", "", nil, http.StatusOK).Body, &kept)
+	if kept != want {
+		t.Fatalf("kept = %+v, want %+v", kept, want)
 	}
 
-	// Administrative Viewing Mode shows a member's space read-only: its
-	// snapshots can be browsed but not taken, deleted or scheduled.
-	admin.call(http.MethodPost, "/api/v1/users/"+alice.ID+"/viewing",
-		map[string]string{"password": "correct horse battery staple", "reason": "help alice find a file", "scope": "space"}, http.StatusCreated, nil)
-	admin.call(http.MethodGet, "/api/v1/spaces/"+alicePrivate.ID+"/snapshots", nil, http.StatusOK, nil)
-	admin.call(http.MethodPost, "/api/v1/spaces/"+alicePrivate.ID+"/snapshots", map[string]string{"name": "peek"}, http.StatusForbidden, nil)
-	admin.call(http.MethodPut, "/api/v1/spaces/"+alicePrivate.ID+"/snapshot-schedule", hourly, http.StatusForbidden, nil)
-	admin.call(http.MethodGet, "/api/v1/spaces/"+alicePrivate.ID+"/snapshot-schedule", nil, http.StatusOK, &schedule)
-	if schedule.CanManage {
-		t.Fatal("a viewing administrator may manage the member's schedule")
+	// Another member reaches nothing of the space, and only looks at the
+	// shared one's schedule. An administrator viewing a member's space only
+	// looks too.
+	owners, shared, alices := spacePath(p.private.ID), spacePath(p.shared.ID), spacePath(p.alicePrivate.ID)
+	p.owner.do(http.MethodPost, "/api/v1/users/"+p.aliceUser.ID+"/viewing", `{"password":"`+contentPassword+`","reason":"help alice find a file","scope":"space"}`, nil, http.StatusCreated)
+	p.owner.do(http.MethodGet, alices+"/snapshots", "", nil, http.StatusOK)
+	if current(p.alice, shared+"/snapshot-schedule").CanManage || current(p.owner, alices+"/snapshot-schedule").CanManage {
+		t.Error("someone who may only look at a schedule is told they can change it")
+	}
+	const mine, missing = `{"name":"mine"}`, snapshotsPath + "/snapshot:missing"
+	for _, c := range []struct {
+		client             contentClient
+		method, path, body string
+	}{
+		{p.alice, http.MethodGet, owners + "/snapshots", ""},
+		{p.alice, http.MethodGet, owners + "/snapshot-search?q=plan", ""},
+		{p.alice, http.MethodGet, owners + "/removed-entries", ""},
+		{p.alice, http.MethodPost, shared + "/snapshots", mine},
+		{p.alice, http.MethodPut, shared + "/snapshot-schedule", hourly},
+		{p.owner, http.MethodPost, alices + "/snapshots", mine},
+		{p.owner, http.MethodPut, alices + "/snapshot-schedule", hourly},
+	} {
+		c.client.refused(c.method, c.path, c.body, http.StatusForbidden, "forbidden")
+	}
+	// A page may still show a snapshot that is gone.
+	for _, c := range []struct{ method, path, body string }{
+		{http.MethodDelete, missing, ""},
+		{http.MethodPost, missing + "/keep", ""},
+		{http.MethodPost, missing + "/restore", mine},
+		{http.MethodGet, missing + "/entries", ""},
+		{http.MethodPost, missing + "/entries/entry:missing/restore", mine},
+	} {
+		p.owner.refused(c.method, c.path, c.body, http.StatusNotFound, "not_found")
 	}
 }

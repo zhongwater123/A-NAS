@@ -5,119 +5,70 @@ import (
 	"context"
 	"image"
 	"image/png"
-	"io"
-	"log/slog"
 	"net/http"
-	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/zhongwater123/A-NAS/internal/accounts"
 	"github.com/zhongwater123/A-NAS/internal/ffmpegworker"
 	"github.com/zhongwater123/A-NAS/internal/filepreview"
 	"github.com/zhongwater123/A-NAS/internal/files"
-	"github.com/zhongwater123/A-NAS/internal/hoststate/fake"
 	"github.com/zhongwater123/A-NAS/internal/httpapi"
 )
 
+// previewWorker draws any file as a picture a hundredth as wide as asked for.
 type previewWorker struct{ ffmpegworker.Worker }
 
-func (previewWorker) Image(context.Context, *os.File, int) ([]byte, error) {
+func (previewWorker) Image(_ context.Context, _ *os.File, size int) ([]byte, error) {
 	var b bytes.Buffer
-	err := png.Encode(&b, image.NewRGBA(image.Rect(0, 0, 2, 2)))
+	err := png.Encode(&b, image.NewRGBA(image.Rect(0, 0, size/100, 2)))
 	return b.Bytes(), err
 }
-func TestFilePreviewRequiresSessionAndSourceAccess(t *testing.T) {
-	ctx := context.Background()
-	store, err := accounts.OpenSQLite(filepath.Join(t.TempDir(), "accounts.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = store.Close() }()
-	accountService := accounts.NewService(store, apiCredentials{}, accounts.Options{PasswordCost: fixturePasswordCost})
-	owner, err := accountService.SetupAdministrator(ctx, "owner", "correct horse battery staple")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := accountService.CreateMember(ctx, owner, "member", "member horse battery staple"); err != nil {
-		t.Fatal(err)
-	}
-	fileStore, err := files.OpenSQLite(filepath.Join(t.TempDir(), "files.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = fileStore.Close() }()
-	fileService := files.NewLocalService(fileStore, filepath.Join(t.TempDir(), "volume"), accountService, files.Options{DisableCapacityReserve: true, AllowUnverifiedVolume: true})
-	spaces, err := accountService.ListSpaces(ctx, owner)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var private string
-	for _, space := range spaces {
-		if space.Kind == accounts.SpaceKindPrivate {
-			private = space.ID
-		}
-	}
-	entry, err := fileService.Upload(ctx, owner, private, "", "photo.heic", strings.NewReader("original HEIC"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	handler := checkedProduct(t, httpapi.ProductDependencies{
-		Reader: fake.NewHealthy(), Accounts: accountService, Files: fileService,
-		FilePreviews: filepreview.New(fileService, previewWorker{}), Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+
+func TestAPreviewIsOnlyForWhoMayReadTheFile(t *testing.T) {
+	p := newContentProduct(t, files.Options{}, func(p *contentProduct, to *httpapi.ProductDependencies) {
+		to.FilePreviews = filepreview.New(p.files, previewWorker{})
 	})
-	ownerLogin := signIn(t, handler, "owner", "correct horse battery staple")
-	memberLogin := signIn(t, handler, "member", "member horse battery staple")
-	path := "/api/v1/files/" + entry.ID + "/preview"
-	request := func(path string, cookie *http.Cookie, etag ...string) *httptest.ResponseRecorder {
-		r := httptest.NewRequest(http.MethodGet, path, nil)
-		if len(etag) > 0 {
-			r.Header.Set("If-None-Match", etag[0])
-		}
-		if cookie != nil {
-			r.AddCookie(cookie)
-		}
-		w := httptest.NewRecorder()
-		handler.ServeHTTP(w, r)
-		return w
-	}
-	if w := request(path, nil); w.Code != 401 {
-		t.Fatalf("anonymous = %d", w.Code)
-	}
-	for _, size := range []string{"thumbnail", "preview"} {
-		w := request(path+"?size="+size, ownerLogin.cookie)
-		if w.Code != 200 || w.Header().Get("Content-Type") != "image/png" || w.Header().Get("Cache-Control") != "private, no-cache" || w.Header().Get("X-Content-Type-Options") != "nosniff" {
-			t.Fatalf("preview = %d %v %s", w.Code, w.Header(), w.Body)
-		}
-	}
-	etag := request(path, ownerLogin.cookie).Header().Get("ETag")
-	if etag == "" {
-		t.Fatal("missing validator")
-	}
-	if w := request(path, ownerLogin.cookie, etag); w.Code != 304 || w.Body.Len() != 0 || w.Header().Get("Cache-Control") != "private, no-cache" || w.Header().Get("Vary") != "Cookie" {
-		t.Fatalf("unchanged preview = %d %v %s", w.Code, w.Header(), w.Body)
-	}
-	if w := request(path, ownerLogin.cookie, "\"old-version\""); w.Code != 200 {
-		t.Fatalf("changed validator = %d", w.Code)
-	}
-	if w := request(path, nil, etag); w.Code != 401 {
-		t.Fatalf("anonymous conditional = %d", w.Code)
-	}
-	if w := request(path, memberLogin.cookie, etag); w.Code != 403 {
-		t.Fatalf("other account after cache = %d %s", w.Code, w.Body)
-	}
-	if w := request(path+"?size=99999", ownerLogin.cookie); w.Code != 400 {
-		t.Fatalf("size = %d", w.Code)
-	}
-	if w := request("/api/v1/files/"+entry.ID+"/content", ownerLogin.cookie); w.Code != 200 || w.Body.String() != "original HEIC" || !strings.HasPrefix(w.Header().Get("Content-Disposition"), "attachment") {
-		t.Fatalf("original = %d %v %s", w.Code, w.Header(), w.Body)
-	}
-	if _, err := fileService.DeleteByID(ctx, owner, entry.ID); err != nil {
+	photo, err := p.files.Upload(t.Context(), p.ownerUser, p.private.ID, "", "photo.heic", strings.NewReader("original HEIC"))
+	if err != nil {
 		t.Fatal(err)
 	}
-	if w := request(path, ownerLogin.cookie, etag); w.Code != 404 {
-		t.Fatalf("trashed after cache = %d %s", w.Code, w.Body)
+	path := "/api/v1/files/" + photo.ID + "/preview"
+	var etag string
+	for query, width := range map[string]int{"": 3, "?size=thumbnail": 3, "?size=preview": 16} {
+		preview := p.owner.do(http.MethodGet, path+query, "", nil, http.StatusOK)
+		header := preview.Header()
+		if picture, err := png.DecodeConfig(preview.Body); err != nil || picture.Width != width {
+			t.Errorf("preview %s = %+v, %v; want it %d wide", query, picture, err, width)
+		}
+		if header.Get("Content-Type") != "image/png" || header.Get("Cache-Control") != "private, no-cache" || header.Get("Vary") != "Cookie" ||
+			header.Get("X-Content-Type-Options") != "nosniff" || header.Get("ETag") == "" {
+			t.Errorf("preview %s = %v", query, header)
+		}
+		if query == "" {
+			etag = header.Get("ETag")
+		}
+	}
+	p.owner.refused(http.MethodGet, path+"?size=99999", "", http.StatusBadRequest, "invalid_request")
+	original := p.owner.do(http.MethodGet, "/api/v1/files/"+photo.ID+"/content", "", nil, http.StatusOK)
+	if original.Body.String() != "original HEIC" || !strings.HasPrefix(original.Header().Get("Content-Disposition"), "attachment") {
+		t.Errorf("original = %q %v", original.Body, original.Header())
+	}
+
+	// A browser that kept the picture still asks each time, and is told
+	// whether it may go on showing it.
+	kept := map[string]string{"If-None-Match": etag}
+	if unchanged := p.owner.do(http.MethodGet, path, "", kept, http.StatusNotModified); unchanged.Body.Len() != 0 || unchanged.Header().Get("Cache-Control") != "private, no-cache" || unchanged.Header().Get("Vary") != "Cookie" {
+		t.Errorf("unchanged preview = %v %s", unchanged.Header(), unchanged.Body)
+	}
+	p.owner.do(http.MethodGet, path, "", map[string]string{"If-None-Match": `"old-version"`}, http.StatusOK)
+	if other := p.alice.send(http.MethodGet, path, "", kept); other.Code != http.StatusForbidden || answerCode(other) != "forbidden" || other.Header().Get("Cache-Control") != "private, no-store" {
+		t.Errorf("another member's = %d %v %s", other.Code, other.Header(), other.Body)
+	}
+	if _, err := p.files.DeleteByID(t.Context(), p.ownerUser, photo.ID); err != nil {
+		t.Fatal(err)
+	}
+	if gone := p.owner.send(http.MethodGet, path, "", kept); gone.Code != http.StatusNotFound || answerCode(gone) != "not_found" {
+		t.Errorf("deleted file's = %d %s", gone.Code, gone.Body)
 	}
 }

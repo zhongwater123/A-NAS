@@ -3,8 +3,6 @@ package photos_test
 import (
 	"bytes"
 	"context"
-	"database/sql"
-	"encoding/binary"
 	"errors"
 	"image"
 	"image/color"
@@ -12,74 +10,15 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"slices"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/zhongwater123/A-NAS/internal/ffmpegworker"
 	"github.com/zhongwater123/A-NAS/internal/photos"
 )
-
-// exifJPEG returns a w×h JPEG whose APP1 segment records an orientation and
-// a DateTimeOriginal with an optional OffsetTimeOriginal.
-func exifJPEG(t *testing.T, w, h int, orientation uint16, taken, offset string) []byte {
-	t.Helper()
-	img := image.NewRGBA(image.Rect(0, 0, w, h))
-	for x := range w {
-		for y := range h {
-			// Left half red, right half blue, so orientation is observable.
-			if x < w/2 {
-				img.Set(x, y, color.RGBA{R: 0xff, A: 0xff})
-			} else {
-				img.Set(x, y, color.RGBA{B: 0xff, A: 0xff})
-			}
-		}
-	}
-	var encoded bytes.Buffer
-	if err := jpeg.Encode(&encoded, img, &jpeg.Options{Quality: 95}); err != nil {
-		t.Fatalf("encode JPEG: %v", err)
-	}
-
-	// Little-endian TIFF: header, IFD0 {Orientation, ExifIFD pointer}, then
-	// the Exif IFD {DateTimeOriginal, OffsetTimeOriginal} and its strings.
-	le := binary.LittleEndian
-	var tiff bytes.Buffer
-	write := func(values ...any) {
-		for _, value := range values {
-			_ = binary.Write(&tiff, le, value)
-		}
-	}
-	entry := func(tag, kind uint16, count, value uint32) { write(tag, kind, count, value) }
-	const ifd0 = 8
-	const exifIFD = ifd0 + 2 + 2*12 + 4
-	entries := uint16(1)
-	if offset != "" {
-		entries = 2
-	}
-	strings := uint32(exifIFD + 2 + int(entries)*12 + 4)
-	write([]byte("II"), uint16(42), uint32(ifd0))
-	write(uint16(2))
-	entry(0x0112, 3, 1, uint32(orientation))
-	entry(0x8769, 4, 1, exifIFD)
-	write(uint32(0))
-	write(entries)
-	entry(0x9003, 2, uint32(len(taken)+1), strings)
-	if offset != "" {
-		entry(0x9011, 2, uint32(len(offset)+1), strings+uint32(len(taken)+1))
-	}
-	write(uint32(0))
-	tiff.WriteString(taken + "\x00")
-	if offset != "" {
-		tiff.WriteString(offset + "\x00")
-	}
-
-	app1 := append([]byte("Exif\x00\x00"), tiff.Bytes()...)
-	var out bytes.Buffer
-	out.Write(encoded.Bytes()[:2])
-	out.Write([]byte{0xff, 0xe1})
-	_ = binary.Write(&out, binary.BigEndian, uint16(len(app1)+2))
-	out.Write(app1)
-	out.Write(encoded.Bytes()[2:])
-	return out.Bytes()
-}
 
 func readThumbnail(t *testing.T, service *photos.Service, p photos.Principal, assetID string) image.Image {
 	t.Helper()
@@ -113,102 +52,65 @@ func processAll(t *testing.T, service *photos.Service) int {
 	}
 }
 
-func TestImportReadsEXIFOrientationAndCaptureTime(t *testing.T) {
-	ctx := context.Background()
-	c := newClock()
-	shanghai := time.FixedZone("CST", 8*3600)
-	service, err := photos.Open(filepath.Join(t.TempDir(), "photos"), photos.Options{
-		Now: c.Now, DisableCapacityReserve: true, Location: shanghai,
-	})
-	if err != nil {
-		t.Fatalf("Open() error = %v", err)
-	}
-	t.Cleanup(func() { _ = service.Close() })
-	private, _ := libraries(t, service, alice)
-
-	rotated := importPhoto(t, service, alice, private.ID, "", "rotated.jpg", exifJPEG(t, 40, 20, 6, "2026:05:01 10:00:00", "+02:00"))
-	if rotated.Width != 20 || rotated.Height != 40 {
-		t.Fatalf("display size = %dx%d, want 20x40 for orientation 6", rotated.Width, rotated.Height)
-	}
-	if want := time.Date(2026, 5, 1, 8, 0, 0, 0, time.UTC); rotated.TakenAt == nil || !rotated.TakenAt.Equal(want) {
-		t.Fatalf("TakenAt = %v, want %v", rotated.TakenAt, want)
-	}
-	local := importPhoto(t, service, alice, private.ID, "", "local.jpg", exifJPEG(t, 8, 8, 1, "2026:05:01 10:00:00", ""))
-	if want := time.Date(2026, 5, 1, 2, 0, 0, 0, time.UTC); local.TakenAt == nil || !local.TakenAt.Equal(want) {
-		t.Fatalf("TakenAt without offset = %v, want NAS local time %v", local.TakenAt, want)
-	}
-	plain := importPhoto(t, service, alice, private.ID, "", "plain.png", encodePNG(30))
-	if plain.TakenAt != nil || plain.Width != 4 || plain.Height != 3 {
-		t.Fatalf("PNG without EXIF = %+v", plain)
-	}
-
-	// Capture time orders the timeline; the PNG falls back to its import time.
-	page, err := service.Timeline(ctx, alice, private.ID, "", 10)
-	if err != nil {
-		t.Fatalf("Timeline() error = %v", err)
-	}
-	var order []string
-	for _, asset := range page.Assets {
-		order = append(order, asset.Name)
-	}
-	if len(order) != 3 || order[0] != "plain.png" || order[1] != "rotated.jpg" || order[2] != "local.jpg" {
-		t.Fatalf("timeline order = %v", order)
-	}
-}
-
 func TestMediaJobsRenderUprightThumbnailsOncePerOriginal(t *testing.T) {
 	ctx := context.Background()
 	service, _, root := newService(t)
 	private, shared := libraries(t, service, alice)
-
-	rotated := importPhoto(t, service, alice, private.ID, "", "rotated.jpg", exifJPEG(t, 1200, 600, 6, "2026:05:01 10:00:00", ""))
-	if rotated.Thumbnail != photos.ThumbnailPending {
-		t.Fatalf("Thumbnail = %q right after import, want pending", rotated.Thumbnail)
+	red, blue := color.RGBA{R: 0xff, A: 0xff}, color.RGBA{B: 0xff, A: 0xff}
+	colours := color.Palette{color.Black, color.White, red, blue}
+	var clear bytes.Buffer
+	if err := png.Encode(&clear, image.NewNRGBA(image.Rect(0, 0, 10, 10))); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := service.Thumbnail(ctx, alice, rotated.ID); !errors.Is(err, photos.ErrThumbnailUnavailable) {
-		t.Fatalf("Thumbnail() before processing error = %v", err)
+	var imported []photos.Asset
+	for _, tc := range []struct {
+		name    string
+		content []byte
+		// size is the photo's as it is seen, thumbnail its thumbnail's.
+		size, thumbnail image.Point
+		// top is the colour nearest to that in the middle of the upper half.
+		top color.Color
+	}{
+		// Orientation 6 turns the red left half into the top half.
+		{"rotated.jpg", exifJPEG(t, 1200, 600, 6, "2026:05:01 10:00:00", ""), image.Pt(600, 1200), image.Pt(256, 512), red},
+		{"transparent.png", clear.Bytes(), image.Pt(10, 10), image.Pt(10, 10), color.White},
+	} {
+		asset := importPhoto(t, service, alice, private.ID, "", tc.name, tc.content)
+		if _, err := service.Thumbnail(ctx, alice, asset.ID); asset.Thumbnail != photos.ThumbnailPending || !errors.Is(err, photos.ErrThumbnailUnavailable) {
+			t.Fatalf("right after import the thumbnail is %q, %v; want pending", asset.Thumbnail, err)
+		}
+		if size := image.Pt(asset.Width, asset.Height); size != tc.size {
+			t.Fatalf("%s: photo = %v, want %v", tc.name, size, tc.size)
+		}
+		if processed := processAll(t, service); processed != 1 {
+			t.Fatalf("processed %d jobs, want 1", processed)
+		}
+		checkThumbnailState(t, service, asset, photos.ThumbnailReady)
+		thumbnail := readThumbnail(t, service, alice, asset.ID)
+		if size := thumbnail.Bounds().Size(); size != tc.thumbnail {
+			t.Fatalf("%s: thumbnail = %v, want %v", tc.name, size, tc.thumbnail)
+		}
+		if got := thumbnail.At(tc.thumbnail.X/2, tc.thumbnail.Y/4); colours.Convert(got) != tc.top {
+			t.Fatalf("%s: upper half = %v, want %v", tc.name, got, tc.top)
+		}
+		// Another asset with the same original reuses the thumbnail.
+		same := importPhoto(t, service, bob, shared.ID, "", tc.name, tc.content)
+		if same.Thumbnail != photos.ThumbnailReady || processAll(t, service) != 0 {
+			t.Fatalf("an identical original queued a second thumbnail")
+		}
+		imported = append(imported, asset, same)
 	}
-	if processed := processAll(t, service); processed != 1 {
-		t.Fatalf("processed %d jobs, want 1", processed)
-	}
-	got, err := service.Get(ctx, alice, rotated.ID)
-	if err != nil || got.Thumbnail != photos.ThumbnailReady {
-		t.Fatalf("Get() = %+v, %v; want a ready thumbnail", got, err)
-	}
-	thumbnail := readThumbnail(t, service, alice, rotated.ID)
-	if bounds := thumbnail.Bounds(); bounds.Dx() != 256 || bounds.Dy() != 512 {
-		t.Fatalf("thumbnail = %dx%d, want 256x512 upright", bounds.Dx(), bounds.Dy())
-	}
-	// Orientation 6 turns the red left half into the top half.
-	if r, _, b, _ := thumbnail.At(128, 64).RGBA(); r < 0xc000 || b > 0x4000 {
-		t.Fatalf("top of the upright thumbnail is not red: r=%x b=%x", r, b)
-	}
-
-	// Another asset with the same original reuses the thumbnail.
-	copied := importPhoto(t, service, bob, shared.ID, "", "same.jpg", exifJPEG(t, 1200, 600, 6, "2026:05:01 10:00:00", ""))
-	if copied.Thumbnail != photos.ThumbnailReady || processAll(t, service) != 0 {
-		t.Fatalf("identical original queued a second thumbnail")
-	}
-
-	if _, err := service.Trash(ctx, alice, rotated.ID); err != nil {
-		t.Fatalf("Trash() error = %v", err)
-	}
-	if err := service.Purge(ctx, alice, rotated.ID); err != nil {
-		t.Fatalf("Purge() error = %v", err)
-	}
-	if _, err := service.Trash(ctx, bob, copied.ID); err != nil {
-		t.Fatalf("Trash() error = %v", err)
-	}
-	if err := service.Purge(ctx, bob, copied.ID); err != nil {
-		t.Fatalf("Purge() error = %v", err)
+	for _, asset := range imported {
+		purgeAsset(t, service, photos.Principal{UserID: asset.UploadedBy}, asset.ID)
 	}
 	if derived, _ := filepath.Glob(filepath.Join(root, "derived", "*", "*", "*")); len(derived) != 0 {
-		t.Fatalf("thumbnail kept after its original was purged: %v", derived)
+		t.Fatalf("thumbnails kept after their originals were purged: %v", derived)
 	}
 }
 
+// The header is intact, so the photo is imported; half its scan data is cut
+// off, so its thumbnail fails and the original can still be read.
 func TestUndecodableOriginalFailsItsThumbnailButStaysUsable(t *testing.T) {
-	ctx := context.Background()
 	service, _, _ := newService(t)
 	private, _ := libraries(t, service, alice)
 	noise := image.NewGray(image.Rect(0, 0, 256, 256))
@@ -219,155 +121,143 @@ func TestUndecodableOriginalFailsItsThumbnailButStaysUsable(t *testing.T) {
 	if err := jpeg.Encode(&whole, noise, &jpeg.Options{Quality: 95}); err != nil {
 		t.Fatalf("encode JPEG: %v", err)
 	}
-	// The header is intact, so import accepts it; half the scan data is cut off.
 	truncated := importPhoto(t, service, alice, private.ID, "", "truncated.jpg", whole.Bytes()[:whole.Len()/2])
-
 	if processed := processAll(t, service); processed != 1 {
 		t.Fatalf("processed %d jobs, want 1", processed)
 	}
-	got, err := service.Get(ctx, alice, truncated.ID)
-	if err != nil || got.Thumbnail != photos.ThumbnailFailed {
-		t.Fatalf("Get() = %+v, %v; want a failed thumbnail", got, err)
-	}
-	content, err := service.Open(ctx, alice, truncated.ID)
+	checkThumbnailState(t, service, truncated, photos.ThumbnailFailed)
+	content, err := service.Open(context.Background(), alice, truncated.ID)
 	if err != nil {
 		t.Fatalf("Open() of an asset without thumbnail error = %v", err)
 	}
 	_ = content.Reader.Close()
 }
 
-func TestExpiredJobLeaseIsReclaimedAfterACrash(t *testing.T) {
+// The service died while it rendered a thumbnail: the job waits until its
+// lease is over and is taken again, unless that was its last attempt.
+func TestAJobIsTakenAgainOnceItsLeaseIsOver(t *testing.T) {
 	ctx := context.Background()
-	service, c, root := newService(t)
-	private, _ := libraries(t, service, alice)
-	asset := importPhoto(t, service, alice, private.ID, "", "p.png", encodePNG(31))
-
-	// A worker claimed the job and then the process died.
-	db, err := sql.Open("sqlite3", filepath.Join(root, "catalog.db")+"?_busy_timeout=5000")
-	if err != nil {
-		t.Fatalf("open catalog: %v", err)
-	}
-	defer func() { _ = db.Close() }()
-	leaseUntil := c.Now().Add(5 * time.Minute).UTC().Format("2006-01-02T15:04:05.000000000Z")
-	if _, err := db.Exec("UPDATE jobs SET state = 'running', attempts = 1, lease_until = ?", leaseUntil); err != nil {
-		t.Fatalf("simulate claimed job: %v", err)
-	}
-
-	if ok, err := service.ProcessMediaJob(ctx); err != nil || ok {
-		t.Fatalf("ProcessMediaJob() during the lease = %v, %v; want nothing to do", ok, err)
-	}
-	c.Advance(5 * time.Minute)
-	if ok, err := service.ProcessMediaJob(ctx); err != nil || !ok {
-		t.Fatalf("ProcessMediaJob() after the lease = %v, %v", ok, err)
-	}
-	if got, _ := service.Get(ctx, alice, asset.ID); got.Thumbnail != photos.ThumbnailReady {
-		t.Fatalf("Thumbnail = %q after reclaiming the job", got.Thumbnail)
-	}
-}
-
-func TestJobThatKeepsLosingItsLeaseFailsInsteadOfLooping(t *testing.T) {
-	ctx := context.Background()
-	service, c, root := newService(t)
-	private, _ := libraries(t, service, alice)
-	asset := importPhoto(t, service, alice, private.ID, "", "p.png", encodePNG(34))
-
-	// Every attempt so far ended with the process dying mid-render.
-	db, err := sql.Open("sqlite3", filepath.Join(root, "catalog.db")+"?_busy_timeout=5000")
-	if err != nil {
-		t.Fatalf("open catalog: %v", err)
-	}
-	defer func() { _ = db.Close() }()
-	leaseUntil := c.Now().Add(5 * time.Minute).UTC().Format("2006-01-02T15:04:05.000000000Z")
-	if _, err := db.Exec("UPDATE jobs SET state = 'running', attempts = 3, lease_until = ?", leaseUntil); err != nil {
-		t.Fatalf("simulate claimed job: %v", err)
-	}
-
-	c.Advance(5 * time.Minute)
-	if ok, err := service.ProcessMediaJob(ctx); err != nil || ok {
-		t.Fatalf("ProcessMediaJob() = %v, %v; want the job failed, not reclaimed", ok, err)
-	}
-	if got, _ := service.Get(ctx, alice, asset.ID); got.Thumbnail != photos.ThumbnailFailed {
-		t.Fatalf("Thumbnail = %q, want failed", got.Thumbnail)
-	}
-	var class string
-	if err := db.QueryRow("SELECT error_class FROM jobs").Scan(&class); err != nil || class != "interrupted" {
-		t.Fatalf("error class = %q, %v; want interrupted", class, err)
-	}
-}
-
-func TestRunMediaWakesOnImport(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	service, _, _ := newService(t)
-	private, _ := libraries(t, service, alice)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		service.RunMedia(ctx, time.Hour, func(err error) { t.Errorf("RunMedia error: %v", err) })
-	}()
-	t.Cleanup(func() { cancel(); <-done })
-
-	asset := importPhoto(t, service, alice, private.ID, "", "p.png", encodePNG(32))
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		got, err := service.Get(context.Background(), alice, asset.ID)
-		if err != nil {
-			t.Fatalf("Get() error = %v", err)
+	for _, tc := range []struct {
+		attempts int
+		again    bool
+		want     photos.ThumbnailState
+		class    string
+	}{
+		{attempts: 2, again: true, want: photos.ThumbnailReady},
+		{attempts: 3, want: photos.ThumbnailFailed, class: "interrupted"},
+	} {
+		service, c, root := newService(t)
+		private, _ := libraries(t, service, alice)
+		asset := importPhoto(t, service, alice, private.ID, "", "p.png", encodePNG(31))
+		db := catalogDB(t, root)
+		lease := c.Now().Add(5 * time.Minute).Format("2006-01-02T15:04:05.000000000Z")
+		if _, err := db.Exec("UPDATE jobs SET state = 'running', attempts = ?, lease_until = ?", tc.attempts, lease); err != nil {
+			t.Fatalf("simulate claimed job: %v", err)
 		}
-		if got.Thumbnail == photos.ThumbnailReady {
-			return
+		c.Advance(5*time.Minute - time.Nanosecond)
+		if ok, err := service.ProcessMediaJob(ctx); err != nil || ok {
+			t.Fatalf("ProcessMediaJob() during the lease = %v, %v; want nothing to do", ok, err)
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("thumbnail not rendered after an import woke the worker")
+		c.Advance(time.Nanosecond)
+		if ok, err := service.ProcessMediaJob(ctx); err != nil || ok != tc.again {
+			t.Fatalf("ProcessMediaJob() after attempt %d = %v, %v; want %v", tc.attempts, ok, err, tc.again)
 		}
-		time.Sleep(10 * time.Millisecond)
+		checkThumbnailState(t, service, asset, tc.want)
+		var class string
+		if err := db.QueryRow("SELECT IFNULL(MAX(error_class), '') FROM jobs WHERE derivation = 'thumbnail/v1'").Scan(&class); err != nil || class != tc.class {
+			t.Fatalf("error class = %q, %v; want %q", class, err, tc.class)
+		}
 	}
 }
 
-func TestReconcileRepairsDerivedFiles(t *testing.T) {
-	ctx := context.Background()
-	service, _, root := newService(t)
-	private, _ := libraries(t, service, alice)
-	asset := importPhoto(t, service, alice, private.ID, "", "p.png", encodePNG(33))
-	processAll(t, service)
-	thumbnails, _ := filepath.Glob(filepath.Join(root, "derived", "thumbnail-v1", "*", "*.jpg"))
-	if len(thumbnails) != 1 {
-		t.Fatalf("thumbnails = %v", thumbnails)
-	}
-	if err := os.Remove(thumbnails[0]); err != nil {
-		t.Fatalf("remove thumbnail: %v", err)
-	}
-	stray := filepath.Join(root, "derived", "thumbnail-v1", "00", "00"+string(bytes.Repeat([]byte("0"), 62))+".jpg")
-	writeFile(t, stray, []byte("stale"))
-
-	report, err := service.Reconcile(ctx)
-	if err != nil {
-		t.Fatalf("Reconcile() error = %v", err)
-	}
-	if report.DerivedRemoved != 1 || report.DerivedRequeued != 1 {
-		t.Fatalf("Reconcile() = %+v", report)
-	}
-	if got, _ := service.Get(ctx, alice, asset.ID); got.Thumbnail != photos.ThumbnailPending {
-		t.Fatalf("Thumbnail = %q after its file was lost, want pending", got.Thumbnail)
-	}
-	if processAll(t, service) != 1 {
-		t.Fatalf("lost thumbnail was not rebuilt")
-	}
-	if _, err := os.Stat(stray); !os.IsNotExist(err) {
-		t.Fatalf("stray derived file kept")
+func checkThumbnailState(t *testing.T, service *photos.Service, asset photos.Asset, want photos.ThumbnailState) {
+	t.Helper()
+	if got := details(t, service, alice, asset.ID); got.Thumbnail != want {
+		t.Errorf("%s thumbnail = %q, want %q", asset.Name, got.Thumbnail, want)
 	}
 }
 
-func TestPNGWithTransparencyIsFlattenedOnWhite(t *testing.T) {
-	service, _, _ := newService(t)
-	private, _ := libraries(t, service, alice)
-	img := image.NewNRGBA(image.Rect(0, 0, 10, 10))
-	var encoded bytes.Buffer
-	if err := png.Encode(&encoded, img); err != nil {
-		t.Fatalf("encode PNG: %v", err)
+// thumbnailWorker is a FFmpeg Worker that decodes unless err is set, and
+// counts what it was asked for.
+type thumbnailWorker struct {
+	videoDecoder
+	mu    sync.Mutex
+	err   error
+	calls []string
+}
+
+func (w *thumbnailWorker) answer(kind string) ([]byte, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.calls = append(w.calls, kind); w.err != nil {
+		return nil, w.err
 	}
-	asset := importPhoto(t, service, alice, private.ID, "", "clear.png", encoded.Bytes())
-	processAll(t, service)
-	if r, g, b, _ := readThumbnail(t, service, alice, asset.ID).At(5, 5).RGBA(); r < 0xf000 || g < 0xf000 || b < 0xf000 {
-		t.Fatalf("transparent pixel = %x,%x,%x; want white", r, g, b)
-	}
+	return w.videoDecoder.Frame(context.Background(), nil, 0, 0)
+}
+
+func (w *thumbnailWorker) Image(context.Context, *os.File, int) ([]byte, error) {
+	return w.answer("heic")
+}
+
+func (w *thumbnailWorker) Frame(context.Context, *os.File, float64, int) ([]byte, error) {
+	return w.answer("video")
+}
+
+// While the FFmpeg Worker is away the loop renders at once what it can
+// without it, and does not try one photo after the other against the Worker:
+// one a minute, and one when an import wakes it. No attempt is spent.
+func TestTheMediaLoopGoesOnWhileTheWorkerIsAway(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		clock, worker := newClock(), &thumbnailWorker{probe: phoneVideo(), err: ffmpegworker.ErrUnavailable}
+		root := newCatalogRoot(t)
+		service := openPhotos(t, root, photos.Options{Now: clock.Now, Media: worker, DisableCapacityReserve: true})
+		private, _ := libraries(t, service, alice)
+		add := func(name string, content []byte) photos.Asset {
+			clock.Advance(time.Second)
+			return importPhoto(t, service, alice, private.ID, "", name, content)
+		}
+		away := []photos.Asset{add("1.heic", heicBytes(1)), add("2.mp4", mp4Bytes(2)), add("3.heic", heicBytes(3)), add("4.heic", heicBytes(4))}
+		local := []photos.Asset{add("5.jpg", jpegBytes(t)), add("6.png", encodePNG(42))}
+		state := func(calls []string, assets []photos.Asset, want photos.ThumbnailState) {
+			t.Helper()
+			synctest.Wait()
+			worker.mu.Lock()
+			defer worker.mu.Unlock()
+			if !slices.Equal(worker.calls, calls) {
+				t.Errorf("asked the Worker for %v, want %v", worker.calls, calls)
+			}
+			for _, asset := range assets {
+				checkThumbnailState(t, service, asset, want)
+			}
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			service.RunMedia(ctx, time.Minute, func(err error) { t.Errorf("media loop error: %v", err) })
+		}()
+		defer func() { cancel(); <-done }()
+		// The imports before the loop started left one wake behind.
+		state([]string{"heic", "video"}, local, photos.ThumbnailReady)
+		clock.Advance(59 * time.Second)
+		time.Sleep(59 * time.Second)
+		state([]string{"heic", "video"}, away, photos.ThumbnailPending)
+		var attempts int
+		if err := catalogDB(t, root).QueryRow("SELECT SUM(attempts) FROM jobs WHERE derivation = 'thumbnail/v1'").Scan(&attempts); err != nil || attempts != 0 {
+			t.Errorf("spent %d attempts, %v; want none", attempts, err)
+		}
+		added := add("7.png", encodePNG(43))
+		state([]string{"heic", "video", "heic"}, []photos.Asset{added}, photos.ThumbnailReady)
+
+		worker.mu.Lock()
+		worker.err = nil
+		worker.mu.Unlock()
+		clock.Advance(time.Minute)
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		for _, asset := range away {
+			checkThumbnailState(t, service, asset, photos.ThumbnailReady)
+		}
+	})
 }

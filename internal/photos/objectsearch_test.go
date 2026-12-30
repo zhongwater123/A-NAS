@@ -2,9 +2,9 @@ package photos_test
 
 import (
 	"context"
+	"fmt"
 	"image"
 	"os"
-	"path/filepath"
 	"slices"
 	"testing"
 
@@ -13,10 +13,12 @@ import (
 )
 
 // colorDetector adds a detector to colorEmbedder that finds a phone in red
-// photos, a faint one in green photos and nothing in blue ones.
+// photos, a faint one in green photos and nothing in blue ones. released
+// counts how often it is told to let go.
 type colorDetector struct {
 	*colorEmbedder
-	model string
+	model    string
+	released int
 }
 
 func (d *colorDetector) Info(ctx context.Context) (photos.EmbedderInfo, error) {
@@ -35,124 +37,112 @@ func (d *colorDetector) DetectObjects(_ context.Context, input *os.File) (string
 	switch {
 	case r > 0x8000:
 		phone.Score = 0.9
-		return d.model, []photos.Box{phone}, nil
 	case g > 0x8000:
 		phone.Score = 0.3
-		return d.model, []photos.Box{phone}, nil
+	default:
+		return d.model, []photos.Box{}, nil
 	}
-	return d.model, []photos.Box{}, nil
+	return d.model, []photos.Box{phone}, nil
 }
 
-func (d *colorDetector) Release(context.Context, bool) error { return nil }
-
-// objectSearchService has phones and cats measured to be found from a score
-// of 0.6 and 花 measured to hurt, for a detector named calibrated.
-func objectSearchService(t *testing.T, calibrated string) (*photos.Service, *colorDetector) {
-	t.Helper()
-	return objectSearchServiceWith(t, `{"model": "`+calibrated+`", "weight": 0.2,
-		"tierCoverage": 0.6, "fusion": [62, 140], "words": {"62": {"fusion": true, "tierScore": 0.6},
-		"140": {"fusion": true, "tierScore": 0.6}, "24": {"fusion": false}}}`)
+func (d *colorDetector) Release(context.Context, bool) error {
+	d.released++
+	return nil
 }
 
-func objectSearchServiceWith(t *testing.T, calibrationJSON string) (*photos.Service, *colorDetector) {
+// phonesAndCats has phones measured to be found from a score of phoneFrom,
+// cats from 0.6 and 花 measured to hurt, for the detector named model.
+func phonesAndCats(t *testing.T, model string, phoneFrom float64) *objects.Calibration {
 	t.Helper()
-	calibration, err := objects.ParseCalibration([]byte(calibrationJSON))
+	calibration, err := objects.ParseCalibration(fmt.Appendf(nil, `{"model": %q, "weight": 0.2, "tierCoverage": 0.6,
+		"fusion": [62, 140], "words": {"62": {"fusion": true, "tierScore": %v}, "140": {"fusion": true, "tierScore": 0.6},
+		"24": {"fusion": false}}}`, model, phoneFrom))
 	if err != nil {
 		t.Fatal(err)
 	}
+	return &calibration
+}
+
+// objectSearchService searches by the objects of a detector calibrated under
+// the name calibrated; its Worker's is detector-1.
+func objectSearchService(t *testing.T, calibrated string, phoneFrom float64) (*photos.Service, *colorDetector) {
+	t.Helper()
 	worker := &colorDetector{colorEmbedder: &colorEmbedder{}, model: "detector-1"}
-	service, err := photos.Open(filepath.Join(t.TempDir(), "photos"), photos.Options{
-		Now: newClock().Now, DisableCapacityReserve: true, AI: worker, Objects: &calibration})
-	if err != nil {
-		t.Fatalf("Open() error = %v", err)
-	}
-	t.Cleanup(func() { _ = service.Close() })
-	return service, worker
+	return openAI(t, "", photos.Options{AI: worker, Objects: phonesAndCats(t, calibrated, phoneFrom)}), worker
 }
 
-func TestAQueryAboutAThingPutsThePhotosItIsFoundInFirst(t *testing.T) {
-	service, worker := objectSearchService(t, "detector-1")
-	private, _ := libraries(t, service, alice)
-	importPhoto(t, service, alice, private.ID, "", "blue.png", blue)
-	importPhoto(t, service, alice, private.ID, "", "green.png", green)
-	importPhoto(t, service, alice, private.ID, "", "red.png", red)
-	importPhoto(t, service, alice, private.ID, "", "手机壳.png", blue)
-	index(t, service, worker)
-
-	page := search(t, service, alice, "手机")
-	if got := names(page.Assets); !slices.Equal(got[:2], []string{"手机壳.png", "red.png"}) || len(got) != 4 {
-		t.Fatalf("results = %v; want the name match, then the photo with a phone, then the rest", got)
-	}
-	if page.Closest != 2 || page.Objects == nil || page.Objects.Detected != 1 || page.Objects.Undetected != 0 ||
-		!slices.Equal(page.Objects.Words, []string{"手机"}) {
-		t.Fatalf("closest %d, objects %+v; want the detected group to be the closest", page.Closest, page.Objects)
-	}
-
-	// Nothing has a cat: the page can say so.
-	page = search(t, service, alice, "猫")
-	if page.Objects == nil || page.Objects.Detected != 0 || page.Closest == 0 {
-		t.Fatalf("closest %d, objects %+v; want none detected and the closest photos by meaning", page.Closest, page.Objects)
-	}
-
-	// A sentence that only mentions a phone is not about it.
-	page = search(t, service, alice, "傍晚在海边散步时用手机拍下的日落")
+// summary is a page of results with what it says of all of them.
+func summary(page photos.SearchPage) string {
+	objects := "none asked for"
 	if page.Objects != nil {
-		t.Fatalf("objects %+v for a sentence", page.Objects)
+		objects = fmt.Sprintf("%+v", *page.Objects)
 	}
-	// A disabled word adds nothing and is no thing to look for.
-	if page := search(t, service, alice, "花"); page.Objects != nil {
-		t.Fatalf("objects %+v for a disabled word", page.Objects)
-	}
+	return fmt.Sprintf("%v, closest %d, objects %s", names(page.Assets), page.Closest, objects)
 }
 
-func TestEachThingIsFoundFromItsOwnScore(t *testing.T) {
-	// Phones score low with this detector: they were measured to be found
-	// reliably from 0.25, so the faint phone in the green photo counts too.
-	service, worker := objectSearchServiceWith(t, `{"model": "detector-1", "weight": 0.2, "tierCoverage": 0.6,
-		"fusion": [62], "words": {"62": {"fusion": true, "tierScore": 0.25}}}`)
+// A query about a thing lists the photos it is found in after the name
+// matches and before the rest, and says how many they are.
+func TestAQueryAboutAThingPutsThePhotosItIsFoundInFirst(t *testing.T) {
+	service, worker := objectSearchService(t, "detector-1", 0.6)
 	private, _ := libraries(t, service, alice)
-	importPhoto(t, service, alice, private.ID, "", "blue.png", blue)
-	importPhoto(t, service, alice, private.ID, "", "green.png", green)
-	importPhoto(t, service, alice, private.ID, "", "red.png", red)
-	index(t, service, worker)
-	page := search(t, service, alice, "手机")
-	if got := names(page.Assets); page.Objects == nil || page.Objects.Detected != 2 || page.Closest != 2 ||
-		!slices.Equal(got, []string{"red.png", "green.png", "blue.png"}) {
-		t.Fatalf("results %v, closest %d, objects %+v; want both photos with a phone first", got, page.Closest, page.Objects)
+	for name, content := range map[string][]byte{"blue.png": blue, "green.png": green, "red.png": red, "手机壳.png": solidPNG(20, 20, 200)} {
+		importPhoto(t, service, alice, private.ID, "", name, content)
 	}
-}
+	index(t, service, worker)
+	for query, want := range map[string]string{
+		"手机": "[手机壳.png red.png green.png blue.png], closest 2, objects {Words:[手机] Detected:1 Undetected:0}",
+		// Nothing has a cat: the closest are those by meaning.
+		"猫": "[green.png red.png 手机壳.png blue.png], closest 2, objects {Words:[猫] Detected:0 Undetected:0}",
+		// A sentence that only mentions a phone is not about it, and a
+		// disabled word is nothing to look for.
+		"傍晚在海边散步时用手机拍下的日落": "[green.png red.png 手机壳.png blue.png], closest 2, objects none asked for",
+		"花": "[green.png red.png 手机壳.png blue.png], closest 2, objects none asked for",
+	} {
+		if got := summary(search(t, service, alice, query)); got != want {
+			t.Errorf("Search(%s) = %s\nwant %s", query, got, want)
+		}
+	}
 
-func TestPagesCrossFromTheDetectedGroupToTheRest(t *testing.T) {
-	service, worker := objectSearchService(t, "detector-1")
-	private, _ := libraries(t, service, alice)
-	for i, content := range [][]byte{red, solidPNG(230, 40, 40), green, blue, solidPNG(30, 30, 200)} {
-		importPhoto(t, service, alice, private.ID, "", string(rune('a'+i))+".png", content)
-	}
-	index(t, service, worker)
+	// Pages cross from group to group, and each says the same of the whole.
 	all := search(t, service, alice, "手机")
-	var paged []string
-	cursor := ""
-	for {
+	paged := everyPage(t, func(cursor string) ([]photos.Asset, string, error) {
 		page, err := service.Search(context.Background(), alice, photos.SearchRequest{Query: "手机", Cursor: cursor, Limit: 1})
-		if err != nil {
-			t.Fatal(err)
+		if page.Closest != 2 || page.Objects == nil || page.Objects.Detected != 1 {
+			t.Errorf("a page says %s", summary(page))
 		}
-		if page.Closest != 2 || page.Objects == nil || page.Objects.Detected != 2 {
-			t.Fatalf("page closest %d, objects %+v; every page carries the same counts", page.Closest, page.Objects)
-		}
-		paged = append(paged, names(page.Assets)...)
-		if page.Next == "" {
-			break
-		}
-		cursor = page.Next
+		return page.Assets, page.Next, err
+	})
+	if !slices.Equal(names(paged), names(all.Assets)) {
+		t.Errorf("paged %v, want %v", names(paged), names(all.Assets))
 	}
-	if !slices.Equal(paged, names(all.Assets)) {
-		t.Fatalf("paged %v, want %v", paged, names(all.Assets))
+}
+
+// Each thing is found from the score measured for it, with the detector it
+// was measured with only.
+func TestThingsAreFoundAsTheirDetectorWasCalibrated(t *testing.T) {
+	for _, test := range []struct {
+		calibrated string
+		phoneFrom  float64
+		want       string
+	}{
+		{"detector-1", 0.6, "[red.png green.png blue.png], closest 1, objects {Words:[手机] Detected:1 Undetected:0}"},
+		{"detector-1", 0.25, "[red.png green.png blue.png], closest 2, objects {Words:[手机] Detected:2 Undetected:0}"},
+		{"another-detector", 0.25, "[green.png red.png blue.png], closest 2, objects none asked for"},
+	} {
+		service, worker := objectSearchService(t, test.calibrated, test.phoneFrom)
+		private, _ := libraries(t, service, alice)
+		importPhoto(t, service, alice, private.ID, "", "red.png", red)
+		importPhoto(t, service, alice, private.ID, "", "green.png", green)
+		importPhoto(t, service, alice, private.ID, "", "blue.png", blue)
+		index(t, service, worker)
+		if got := summary(search(t, service, alice, "手机")); got != test.want {
+			t.Errorf("calibrated for %s from %v: Search(手机) = %s\nwant %s", test.calibrated, test.phoneFrom, got, test.want)
+		}
 	}
 }
 
 func TestTheDetectedGroupNeedsNoWorkerAndCountsWhatIsStillWaiting(t *testing.T) {
-	service, worker := objectSearchService(t, "detector-1")
+	service, worker := objectSearchService(t, "detector-1", 0.6)
 	private, _ := libraries(t, service, alice)
 	bobPrivate, _ := libraries(t, service, bob)
 	importPhoto(t, service, alice, private.ID, "", "red.png", red)
@@ -165,21 +155,7 @@ func TestTheDetectedGroupNeedsNoWorkerAndCountsWhatIsStillWaiting(t *testing.T) 
 
 	worker.setUnavailable(true)
 	page := search(t, service, alice, "手机")
-	if page.Semantic || !slices.Equal(names(page.Assets), []string{"red.png"}) {
-		t.Fatalf("results without the Worker = %v (semantic %v); want the detected photo alone", names(page.Assets), page.Semantic)
-	}
-	if page.Objects == nil || page.Objects.Detected != 1 || page.Objects.Undetected != 1 {
-		t.Fatalf("objects %+v; want alice's one photo still waiting counted", page.Objects)
-	}
-}
-
-func TestBoxesOfAnotherModelTakeNoPart(t *testing.T) {
-	service, worker := objectSearchService(t, "another-detector")
-	private, _ := libraries(t, service, alice)
-	importPhoto(t, service, alice, private.ID, "", "blue.png", blue)
-	importPhoto(t, service, alice, private.ID, "", "red.png", red)
-	index(t, service, worker)
-	if page := search(t, service, alice, "手机"); page.Objects != nil {
-		t.Fatalf("objects %+v from boxes of an uncalibrated model", page.Objects)
+	if got, want := summary(page), "[red.png], closest 1, objects {Words:[手机] Detected:1 Undetected:1}"; page.Semantic || got != want {
+		t.Fatalf("without the Worker (semantic %v) Search(手机) = %s\nwant %s", page.Semantic, got, want)
 	}
 }

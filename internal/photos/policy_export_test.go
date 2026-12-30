@@ -2,6 +2,29 @@ package photos
 
 import "context"
 
+// CreateFixtureCatalog prepares a migrated but otherwise empty catalog for
+// behavior tests. Opening a copy still creates that service's own libraries.
+func CreateFixtureCatalog(path string) error {
+	db, err := openCatalog(path)
+	if err != nil {
+		return err
+	}
+	return db.Close()
+}
+
+// SkipDiskSync spares a test the wait for the disk at every commit. No test
+// cuts the power.
+func SkipDiskSync(s *Service) error {
+	_, err := s.db.Exec("PRAGMA synchronous = OFF")
+	return err
+}
+
+// SetAdmits has admits say, in place of the free space of the data volume,
+// whether an import may write on.
+func SetAdmits(s *Service, admits func() bool) {
+	s.admits = func(string, int64) (bool, error) { return admits(), nil }
+}
+
 // AssetRuleForms lists by ID the untrashed assets of every library that the
 // asset rules let p see, once by their SQL form and once by their form on a
 // record, for a test to compare.

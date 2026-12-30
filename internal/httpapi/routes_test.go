@@ -1,19 +1,15 @@
 package httpapi_test
 
 import (
-	"context"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"regexp"
-	"strings"
 	"testing"
 
 	"github.com/getkin/kin-openapi/openapi3"
 
-	"github.com/zhongwater123/A-NAS/internal/accounts"
 	"github.com/zhongwater123/A-NAS/internal/apiroute"
 	"github.com/zhongwater123/A-NAS/internal/assistantkeyapi"
 	"github.com/zhongwater123/A-NAS/internal/hoststate/fake"
@@ -26,52 +22,17 @@ import (
 	"github.com/zhongwater123/A-NAS/internal/websearchapi"
 )
 
-// routedProduct is a product with every API mounted, behind stand-ins that
-// the guard never lets a request reach, and an administrator's session.
-func routedProduct(t *testing.T) (http.Handler, *http.Cookie) {
+// routedHousehold is a household at a product with every API mounted, behind
+// stand-ins that the guard never lets a request reach.
+func routedHousehold(t *testing.T) household {
 	t.Helper()
-	product, owner, _ := routedSessions(t)
-	return product, &http.Cookie{Name: "anas_session", Value: owner.Token}
-}
-
-// routedSessions is routedProduct with the sessions of an administrator and
-// of a member.
-func routedSessions(t *testing.T) (http.Handler, accounts.Session, accounts.Session) {
-	t.Helper()
-	product, _, owner, member := routedAccounts(t)
-	return product, owner, member
-}
-
-// routedAccounts is routedSessions with the account service behind them.
-func routedAccounts(t *testing.T) (http.Handler, *accounts.Service, accounts.Session, accounts.Session) {
-	t.Helper()
-	ctx := context.Background()
-	store, err := accounts.OpenSQLite(filepath.Join(t.TempDir(), "accounts.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-	service := accounts.NewService(store, apiCredentials{}, accounts.Options{PasswordCost: fixturePasswordCost})
-	if _, err := service.SetupAdministrator(ctx, "owner", "correct horse battery staple"); err != nil {
-		t.Fatal(err)
-	}
-	owner, err := service.Authenticate(signedInDirectly(ctx), "owner", "correct horse battery staple")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := service.CreateMember(ctx, owner.User, "member", "correct horse battery staple"); err != nil {
-		t.Fatal(err)
-	}
-	member, err := service.Authenticate(signedInDirectly(ctx), "member", "correct horse battery staple")
-	if err != nil {
-		t.Fatal(err)
-	}
 	unreached := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Errorf("%s %s passed the guard", r.Method, r.URL.Path)
 		w.WriteHeader(http.StatusTeapot)
 	})
-	product := httpapi.NewProduct(httpapi.ProductDependencies{
-		Reader: fake.NewHealthy(), DataSource: httpapi.DataSourceSimulated, Accounts: service,
+	h := openHousehold(t, httpapi.ProductDependencies{})
+	return h.at(httpapi.NewProduct(httpapi.ProductDependencies{
+		Reader: fake.NewHealthy(), DataSource: httpapi.DataSourceSimulated, Accounts: h.accounts,
 		Terminal: unreached, Containers: unreached, Apps: unreached, AppShortcuts: unreached, Photos: unreached,
 		Shares: unreached, Family: unreached, Montage: unreached, Workspace: unreached, Media: unreached, Feedback: unreached, Transfers: unreached, Assistant: unreached,
 		Modules:      []modules.Module{{ID: scoringapi.ID, Mounts: scoringapi.Mounts(), Handler: unreached}},
@@ -79,8 +40,7 @@ func routedAccounts(t *testing.T) (http.Handler, *accounts.Service, accounts.Ses
 		SystemUpdate: systemupdateapi.New(nil, nil, nil, nil),
 		AssistantKey: assistantkeyapi.New(nil, nil),
 		Logger:       slog.New(slog.NewTextHandler(io.Discard, nil)),
-	})
-	return product, service, owner, member
+	}))
 }
 
 var pathParameter = regexp.MustCompile(`\{[^}]+\}`)
@@ -91,79 +51,113 @@ func routeKey(method, path string) string {
 	return method + " " + pathParameter.ReplaceAllString(path, "{}")
 }
 
-// Every operation in the specification has a route, also beneath the
-// prefix of a mounted API (#273), and the guard answers for its posture
-// before any handler runs: 401 without a session cookie, and 403 without the
-// CSRF token for anything but a read (#192).
+// specifiedPosture is the posture the specification gives an operation: by
+// its security, and by x-anas-posture for what security cannot say. Unset
+// means that the two contradict each other. Session also stands for Mutation,
+// which a route's method already tells.
+func specifiedPosture(operation *openapi3.Operation) apiroute.Posture {
+	scheme := "session"
+	if operation.Security != nil {
+		switch security := *operation.Security; {
+		case len(security) == 0:
+			scheme = "none"
+		case len(security) == 1 && security[0]["bearerAuth"] != nil:
+			scheme = "bearer"
+		case len(security) == 1 && security[0]["deviceAuth"] != nil:
+			scheme = "device"
+		}
+	}
+	marker, _ := operation.Extensions["x-anas-posture"].(string)
+	return map[[2]string]apiroute.Posture{
+		{"none", ""}: apiroute.Public, {"session", ""}: apiroute.Session, {"session", "admin"}: apiroute.Admin,
+		{"bearer", "agent"}: apiroute.Agent, {"device", "device"}: apiroute.Device,
+	}[[2]string{scheme, marker}]
+}
+
+// Someone whose password an administrator chose can do nothing but choose
+// their own; these operations are what that and reading the notice about it
+// need.
+var openDuringPasswordChange = map[string]bool{
+	"GET /api/v1/session":                                     true,
+	"DELETE /api/v1/session":                                  true,
+	"POST /api/v1/session/password":                           true,
+	"GET /api/v1/notifications":                               true,
+	"POST /api/v1/notifications/{notificationId}/acknowledge": true,
+}
+
+// Every operation in the specification has a route, also beneath the prefix
+// of a mounted API (#273), and the guard answers for its posture before any
+// handler runs: 401 without a session, 403 without its CSRF token for
+// anything but a read (#192), for a member on an administrator's operation
+// (#270), whatever the service behind it checks, and for someone who must
+// first choose a password.
 func TestEveryOperationIsRoutedBehindItsPosture(t *testing.T) {
-	product, cookie := routedProduct(t)
-	document := openapitest.Document(t)
+	h := routedHousehold(t)
+	bob, err := h.accounts.CreateMember(t.Context(), h.admin, "bob", alicePassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.accounts.ResetCredential(t.Context(), h.admin, bob.ID, "chosen by the administrator"); err != nil {
+		t.Fatal(err)
+	}
+	newcomer := h.visitor.signIn("bob", "chosen by the administrator", "192.0.2.30")
+	forged := h.owner.at(h.handler)
 	routed := map[string]bool{}
-	for _, route := range httpapi.Routes(product) {
+	for _, route := range httpapi.Routes(h.handler) {
 		routed[routeKey(route.Method, route.Pattern)] = true
 	}
-	operations := 0
-	for path, item := range document.Paths.Map() {
-		target := "http://127.0.0.1:8080" + pathParameter.ReplaceAllString(path, "x")
+	walked := map[apiroute.Posture]int{}
+	for path, item := range openapitest.Document(t).Paths.Map() {
+		target := pathParameter.ReplaceAllString(path, "x")
 		for method, operation := range item.Operations() {
-			operations++
-			name := method + " " + path
-			if pattern := httpapi.RoutePattern(product, httptest.NewRequest(method, target, nil)); pattern == "/" || !routed[routeKey(method, path)] {
+			name, posture := method+" "+path, specifiedPosture(operation)
+			walked[posture]++
+			if httpapi.RoutePattern(h.handler, httptest.NewRequest(method, target, nil)) == "/" || !routed[routeKey(method, path)] {
 				t.Errorf("%s has no route", name)
 				continue
 			}
-			if operation.Security != nil && len(*operation.Security) == 0 {
+			if posture == apiroute.Public {
 				continue
 			}
-			recorder := httptest.NewRecorder()
-			product.ServeHTTP(recorder, httptest.NewRequest(method, target, nil))
-			if recorder.Code != http.StatusUnauthorized || answerCode(recorder) != "authentication_required" {
-				t.Errorf("%s without a session = %d %s, want 401 authentication_required", name, recorder.Code, recorder.Body.String())
+			h.visitor.refused(method, target, "{}", http.StatusUnauthorized, "authentication_required")
+			if posture == apiroute.Agent || posture == apiroute.Device {
+				// Neither takes a session: the cookie alone is no token
+				// (ADR 0040).
+				h.owner.refused(method, target, "{}", http.StatusUnauthorized, "authentication_required")
+				continue
 			}
-			if marker := operation.Extensions["x-anas-posture"]; marker == "agent" || marker == "device" {
-				// An agent route takes no session at all: the cookie alone
-				// is refused as no token (ADR 0040).
-				request := httptest.NewRequest(method, target, strings.NewReader("{}"))
-				request.AddCookie(cookie)
-				recorder = httptest.NewRecorder()
-				product.ServeHTTP(recorder, request)
-				if recorder.Code != http.StatusUnauthorized || answerCode(recorder) != "authentication_required" {
-					t.Errorf("%s with a session cookie = %d %s, want 401 authentication_required", name, recorder.Code, recorder.Body.String())
+			if !apiroute.Safe(method) {
+				for _, token := range []string{"", "not-the-token"} {
+					forged.csrf = token
+					forged.refused(method, target, "{}", http.StatusForbidden, "csrf_failed")
 				}
-				continue
 			}
-			if apiroute.Safe(method) {
-				continue
+			if posture == apiroute.Admin {
+				h.alice.refused(method, target, "{}", http.StatusForbidden, "forbidden")
 			}
-			request := httptest.NewRequest(method, target, strings.NewReader("{}"))
-			request.Header.Set("Content-Type", "application/json")
-			request.AddCookie(cookie)
-			recorder = httptest.NewRecorder()
-			product.ServeHTTP(recorder, request)
-			if recorder.Code != http.StatusForbidden || answerCode(recorder) != "csrf_failed" {
-				t.Errorf("%s without the CSRF token = %d %s, want 403 csrf_failed", name, recorder.Code, recorder.Body.String())
+			if !openDuringPasswordChange[name] {
+				newcomer.refused(method, target, "{}", http.StatusForbidden, "password_change_required")
 			}
 		}
 	}
-	if operations < 200 {
-		t.Fatalf("walked only %d operations", operations)
+	if walked[apiroute.Session] < 180 || walked[apiroute.Admin] < 20 || walked[apiroute.Agent] == 0 || walked[apiroute.Device] == 0 {
+		t.Fatalf("walked only %v operations", walked)
 	}
+	newcomer.do(http.MethodGet, "/api/v1/notifications", "", nil, http.StatusOK)
+	newcomer.do(http.MethodPost, "/api/v1/session/password", `{"currentPassword":"chosen by the administrator","newPassword":"chosen by bob himself"}`, nil, http.StatusNoContent)
 }
 
 // Every route the product registers is in the specification, also each
-// operation a mounted API serves (#273); the routes that need no session are
-// exactly the operations without security, and the administrator's routes
-// exactly those marked x-anas-posture: admin (#270).
+// operation a mounted API serves (#273), with the posture that the
+// specification's security and x-anas-posture give it (#270).
 func TestEveryRouteIsSpecifiedWithItsPosture(t *testing.T) {
-	product, _ := routedProduct(t)
-	document := openapitest.Document(t)
 	specified := map[string]*openapi3.Operation{}
-	for path, item := range document.Paths.Map() {
+	for path, item := range openapitest.Document(t).Paths.Map() {
 		for method, operation := range item.Operations() {
 			specified[routeKey(method, path)] = operation
 		}
 	}
-	routes := httpapi.Routes(product)
+	routes := httpapi.Routes(routedHousehold(t).handler)
 	if len(routes) < 200 {
 		t.Fatalf("expanded only %d routes", len(routes))
 	}
@@ -173,108 +167,12 @@ func TestEveryRouteIsSpecifiedWithItsPosture(t *testing.T) {
 			t.Errorf("route %s %s is not in the specification", route.Method, route.Pattern)
 			continue
 		}
-		public := operation.Security != nil && len(*operation.Security) == 0
-		if public != (route.Posture == apiroute.Public) {
-			t.Errorf("route %s %s is %s, but the specification says public = %v", route.Method, route.Pattern, route.Posture, public)
+		posture := route.Posture
+		if posture == apiroute.Mutation {
+			posture = apiroute.Session
 		}
-		marker := operation.Extensions["x-anas-posture"]
-		if marker != nil && marker != "admin" && marker != "agent" && marker != "device" {
-			t.Errorf("operation %s %s has x-anas-posture %v; the values are admin, agent and device", route.Method, route.Pattern, marker)
+		if want := specifiedPosture(operation); posture != want {
+			t.Errorf("route %s %s is %s, but the specification's security and x-anas-posture say %s", route.Method, route.Pattern, route.Posture, want)
 		}
-		if (marker == "admin") != (route.Posture == apiroute.Admin) {
-			t.Errorf("route %s %s is %s, but the specification says x-anas-posture %v", route.Method, route.Pattern, route.Posture, marker)
-		}
-		bearer := operation.Security != nil && len(*operation.Security) == 1 && (*operation.Security)[0]["bearerAuth"] != nil
-		if (marker == "agent") != (route.Posture == apiroute.Agent) || (marker == "agent") != bearer {
-			t.Errorf("route %s %s is %s, but the specification says x-anas-posture %v with bearerAuth = %v", route.Method, route.Pattern, route.Posture, marker, bearer)
-		}
-		device := operation.Security != nil && len(*operation.Security) == 1 && (*operation.Security)[0]["deviceAuth"] != nil
-		if (marker == "device") != (route.Posture == apiroute.Device) || (marker == "device") != device {
-			t.Errorf("route %s %s is %s, but the specification says x-anas-posture %v with deviceAuth = %v", route.Method, route.Pattern, route.Posture, marker, device)
-		}
-	}
-}
-
-// A member is refused every administrator route before its handler runs,
-// even with a valid CSRF token: one posture changed by mistake fails here,
-// whatever the service behind it checks (#270).
-func TestMembersAreRefusedEveryAdministratorRoute(t *testing.T) {
-	product, _, member := routedSessions(t)
-	checked := 0
-	for _, route := range httpapi.Routes(product) {
-		if route.Posture != apiroute.Admin {
-			continue
-		}
-		checked++
-		request := httptest.NewRequest(route.Method, "http://127.0.0.1:8080"+pathParameter.ReplaceAllString(route.Pattern, "x"), strings.NewReader("{}"))
-		request.Header.Set("Content-Type", "application/json")
-		request.Header.Set("X-CSRF-Token", member.CSRFToken)
-		request.AddCookie(&http.Cookie{Name: "anas_session", Value: member.Token})
-		recorder := httptest.NewRecorder()
-		product.ServeHTTP(recorder, request)
-		if recorder.Code != http.StatusForbidden || answerCode(recorder) != "forbidden" {
-			t.Errorf("member %s %s = %d %s, want 403 forbidden", route.Method, route.Pattern, recorder.Code, recorder.Body.String())
-		}
-	}
-	if checked < 20 {
-		t.Fatalf("checked only %d administrator routes", checked)
-	}
-}
-
-// Someone whose password an administrator chose can do nothing but choose
-// their own: every operation that takes a session refuses theirs, reads and
-// writes alike, except the ones listed here, which are what choosing a
-// password and reading the notice about it need.
-func TestAPasswordAnAdministratorChoseOpensNothingButItsChange(t *testing.T) {
-	allowed := map[string]bool{
-		"GET /api/v1/session":                                     true,
-		"DELETE /api/v1/session":                                  true,
-		"POST /api/v1/session/password":                           true,
-		"GET /api/v1/notifications":                               true,
-		"POST /api/v1/notifications/{notificationId}/acknowledge": true,
-	}
-	product, service, owner, member := routedAccounts(t)
-	ctx := context.Background()
-	if err := service.ResetCredential(ctx, owner.User, member.User.ID, "chosen by the administrator"); err != nil {
-		t.Fatal(err)
-	}
-	session, err := service.Authenticate(signedInDirectly(ctx), "member", "chosen by the administrator")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !session.User.MustChangePassword {
-		t.Fatal("the member need not change the password, so the walk below shows nothing")
-	}
-	refused := 0
-	for path, item := range openapitest.Document(t).Paths.Map() {
-		target := "http://127.0.0.1:8080" + pathParameter.ReplaceAllString(path, "x")
-		for method, operation := range item.Operations() {
-			name := method + " " + path
-			marker := operation.Extensions["x-anas-posture"]
-			public := operation.Security != nil && len(*operation.Security) == 0
-			if public || marker == "agent" || marker == "device" {
-				continue
-			}
-			if allowed[name] {
-				delete(allowed, name)
-				continue
-			}
-			refused++
-			request := httptest.NewRequest(method, target, strings.NewReader("{}"))
-			request.Header.Set("Content-Type", "application/json")
-			request.Header.Set("X-CSRF-Token", session.CSRFToken)
-			request.AddCookie(&http.Cookie{Name: "anas_session", Value: session.Token})
-			recorder := httptest.NewRecorder()
-			product.ServeHTTP(recorder, request)
-			if recorder.Code != http.StatusForbidden || answerCode(recorder) != "password_change_required" {
-				t.Errorf("%s = %d %s, want 403 password_change_required", name, recorder.Code, recorder.Body.String())
-			}
-		}
-	}
-	if refused < 200 {
-		t.Fatalf("walked only %d operations", refused)
-	}
-	for name := range allowed {
-		t.Errorf("%s is allowed here but is no operation of the contract", name)
 	}
 }

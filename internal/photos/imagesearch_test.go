@@ -5,13 +5,11 @@ import (
 	"context"
 	"errors"
 	"io"
-	"path/filepath"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/photos"
-	"github.com/zhongwater123/A-NAS/internal/photos/objects"
 )
 
 func searchByImage(t *testing.T, service *photos.Service, p photos.Principal, image []byte) string {
@@ -23,111 +21,87 @@ func searchByImage(t *testing.T, service *photos.Service, p photos.Principal, im
 	return id
 }
 
-func imageResults(t *testing.T, service *photos.Service, p photos.Principal, id string, request photos.SimilarRequest) photos.Page {
-	t.Helper()
-	page, err := service.ImageSearchResults(context.Background(), p, id, request)
-	if err != nil {
-		t.Fatalf("ImageSearchResults() error = %v", err)
-	}
-	return page
-}
-
-// Red photos show a phone to colorDetector, so a photo a little less red
-// than another but with a phone in it comes first, as for similar photos.
-var (
-	reddishWithPhone = solidPNG(150, 70, 70)
-	reddishPlain     = solidPNG(110, 45, 45)
-)
-
+// The photos most like an image come first. Red photos show a phone to the
+// detector: one a little less red than another but with a phone in it comes
+// before it, when the detector is the calibrated one.
 func TestAnImageFindsThePhotosLikeItByImageAndObjects(t *testing.T) {
-	service, worker := objectSearchService(t, "detector-1")
-	private, shared := libraries(t, service, alice)
-	importPhoto(t, service, alice, private.ID, "", "phone.png", reddishWithPhone)
-	importPhoto(t, service, alice, private.ID, "", "plain.png", reddishPlain)
-	importPhoto(t, service, alice, private.ID, "", "blue.png", blue)
-	importPhoto(t, service, alice, shared.ID, "", "red.png", red)
-	index(t, service, worker)
+	for calibrated, want := range map[string][]string{
+		// The same picture in the library is no copy of the image; it is not
+		// left out as a similar photo's own copies are.
+		"detector-1":       {"red.png", "phone.png", "plain.png", "blue.png"},
+		"another-detector": {"red.png", "plain.png", "phone.png", "blue.png"},
+	} {
+		service, worker := objectSearchService(t, calibrated, 0.6)
+		private, shared := libraries(t, service, alice)
+		importPhoto(t, service, alice, private.ID, "", "phone.png", solidPNG(150, 70, 70))
+		importPhoto(t, service, alice, private.ID, "", "plain.png", solidPNG(110, 45, 45))
+		importPhoto(t, service, alice, private.ID, "", "blue.png", blue)
+		importPhoto(t, service, alice, shared.ID, "", "red.png", red)
+		index(t, service, worker)
 
-	id := searchByImage(t, service, alice, red)
-	got := names(imageResults(t, service, alice, id, photos.SimilarRequest{}).Assets)
-	// The same picture in the library is no copy of the image and comes
-	// first; it is not left out as a similar photo's own copies are.
-	if want := []string{"red.png", "phone.png", "plain.png", "blue.png"}; !slices.Equal(got, want) {
-		t.Fatalf("results = %v, want %v", got, want)
-	}
-
-	// Pages continue where the last one ended.
-	var paged []string
-	cursor := ""
-	for {
-		page := imageResults(t, service, alice, id, photos.SimilarRequest{Cursor: cursor, Limit: 1})
-		paged = append(paged, names(page.Assets)...)
-		if page.Next == "" {
-			break
+		id := searchByImage(t, service, alice, red)
+		for _, limit := range []int{0, 1} {
+			got := names(everyPage(t, func(cursor string) ([]photos.Asset, string, error) {
+				page, err := service.ImageSearchResults(context.Background(), alice, id, photos.SimilarRequest{Cursor: cursor, Limit: limit})
+				return page.Assets, page.Next, err
+			}))
+			if !slices.Equal(got, want) {
+				t.Errorf("calibrated for %s, pages of %d: results = %v, want %v", calibrated, limit, got, want)
+			}
 		}
-		cursor = page.Next
-	}
-	if !slices.Equal(paged, got) {
-		t.Fatalf("paged %v, want %v", paged, got)
-	}
-}
-
-func TestAnImageIsMatchedByItsVectorAloneWithoutTheCalibratedDetector(t *testing.T) {
-	service, worker := objectSearchService(t, "another-detector")
-	private, _ := libraries(t, service, alice)
-	importPhoto(t, service, alice, private.ID, "", "phone.png", reddishWithPhone)
-	importPhoto(t, service, alice, private.ID, "", "plain.png", reddishPlain)
-	index(t, service, worker)
-
-	id := searchByImage(t, service, alice, red)
-	if got := names(imageResults(t, service, alice, id, photos.SimilarRequest{}).Assets); !slices.Equal(got, []string{"plain.png", "phone.png"}) {
-		t.Fatalf("results = %v; the redder photo must come first without objects", got)
 	}
 }
 
 func TestAnImageSearchStaysWithItsMemberAndTheirScope(t *testing.T) {
-	service, worker := objectSearchService(t, "detector-1")
+	ctx := context.Background()
+	service, embedder, _ := searchService(t)
 	alicePrivate, shared := libraries(t, service, alice)
 	bobPrivate, _ := libraries(t, service, bob)
 	importPhoto(t, service, alice, alicePrivate.ID, "", "alice.png", red)
 	importPhoto(t, service, bob, shared.ID, "", "shared.png", blue)
 	importPhoto(t, service, bob, bobPrivate.ID, "", "bob.png", red)
-	index(t, service, worker)
-
-	id := searchByImage(t, service, alice, red)
-	if got := names(imageResults(t, service, alice, id, photos.SimilarRequest{}).Assets); !slices.Equal(got, []string{"alice.png", "shared.png"}) {
-		t.Fatalf("alice's results = %v; bob's private photos must never appear", got)
-	}
-	if _, err := service.ImageSearchResults(context.Background(), bob, id, photos.SimilarRequest{}); !errors.Is(err, photos.ErrImageSearchExpired) {
-		t.Fatalf("bob reading alice's image search error = %v, want expired", err)
-	}
-	if _, err := service.ImageSearchResults(context.Background(), alice, id, photos.SimilarRequest{Viewing: bobPrivate.ID}); !errors.Is(err, photos.ErrNotFound) {
-		t.Fatalf("results viewing bob's library without a grant error = %v, want not found", err)
-	}
-	if _, err := service.SearchByImage(context.Background(), photos.Principal{}, bytes.NewReader(red)); !errors.Is(err, photos.ErrForbidden) {
-		t.Fatalf("SearchByImage() without a caller error = %v, want forbidden", err)
-	}
-}
-
-func TestImageSearchesAreKeptForAWhileAfterTheirLastUse(t *testing.T) {
-	service, embedder, clock := searchService(t)
-	private, _ := libraries(t, service, alice)
-	importPhoto(t, service, alice, private.ID, "", "red.png", red)
 	index(t, service, embedder)
 
 	id := searchByImage(t, service, alice, red)
+	page, err := service.ImageSearchResults(ctx, alice, id, photos.SimilarRequest{})
+	if got := names(page.Assets); err != nil || !slices.Equal(got, []string{"alice.png", "shared.png"}) {
+		t.Fatalf("alice's results = %v, %v; bob's private photos must never appear", got, err)
+	}
+	if _, err := service.ImageSearchResults(ctx, bob, id, photos.SimilarRequest{}); !errors.Is(err, photos.ErrImageSearchExpired) {
+		t.Errorf("bob reading alice's image search error = %v, want expired", err)
+	}
+	if _, err := service.ImageSearchResults(ctx, alice, id, photos.SimilarRequest{Viewing: bobPrivate.ID}); !errors.Is(err, photos.ErrNotFound) {
+		t.Errorf("results viewing bob's library without a grant error = %v, want not found", err)
+	}
+	if _, err := service.SearchByImage(ctx, photos.Principal{}, bytes.NewReader(red)); !errors.Is(err, photos.ErrForbidden) {
+		t.Errorf("SearchByImage() without a caller error = %v, want forbidden", err)
+	}
+}
+
+// A search is kept for half an hour after its last use, and 64 of them: the
+// least recently used goes first.
+func TestImageSearchesAreKeptForAWhileAfterTheirLastUse(t *testing.T) {
+	service, _, clock := searchService(t)
+	kept := func(id string) bool {
+		t.Helper()
+		_, err := service.ImageSearchResults(context.Background(), alice, id, photos.SimilarRequest{})
+		if err != nil && !errors.Is(err, photos.ErrImageSearchExpired) {
+			t.Fatal(err)
+		}
+		return err == nil
+	}
+	id := searchByImage(t, service, alice, red)
 	for range 3 {
-		clock.Advance(29 * time.Minute)
-		if got := names(imageResults(t, service, alice, id, photos.SimilarRequest{}).Assets); !slices.Equal(got, []string{"red.png"}) {
-			t.Fatalf("results after a while = %v", got)
+		clock.Advance(30*time.Minute - time.Second)
+		if !kept(id) {
+			t.Fatal("a search used less than half an hour ago expired")
 		}
 	}
-	clock.Advance(31 * time.Minute)
-	if _, err := service.ImageSearchResults(context.Background(), alice, id, photos.SimilarRequest{}); !errors.Is(err, photos.ErrImageSearchExpired) {
-		t.Fatalf("results after 31 idle minutes error = %v, want expired", err)
+	clock.Advance(30 * time.Minute)
+	if kept(id) {
+		t.Fatal("a search was kept half an hour after its last use")
 	}
 
-	// Only so many are kept: the least recently used goes first.
 	first := searchByImage(t, service, alice, red)
 	clock.Advance(time.Second)
 	second := searchByImage(t, service, alice, blue)
@@ -135,80 +109,42 @@ func TestImageSearchesAreKeptForAWhileAfterTheirLastUse(t *testing.T) {
 		clock.Advance(time.Second)
 		searchByImage(t, service, alice, green)
 	}
-	if _, err := service.ImageSearchResults(context.Background(), alice, first, photos.SimilarRequest{}); !errors.Is(err, photos.ErrImageSearchExpired) {
-		t.Fatalf("the least recently used of 65 searches error = %v, want expired", err)
+	if kept(first) || !kept(second) {
+		t.Fatal("of 65 searches the least recently used alone should go")
 	}
-	imageResults(t, service, alice, second, photos.SimilarRequest{})
 }
 
 func TestSearchByImageRefusesWhatItCannotRead(t *testing.T) {
 	service, embedder, _ := searchService(t)
-	ctx := context.Background()
-	for name, content := range map[string][]byte{
-		"text":         []byte("not an image at all"),
-		"GIF":          []byte("GIF89a\x01\x00\x01\x00\x00\x00\x00;"),
-		"broken PNG":   red[:40],
-		"JPEG as junk": append([]byte{0xff, 0xd8, 0xff}, bytes.Repeat([]byte{0}, 64)...),
-	} {
-		if _, err := service.SearchByImage(ctx, alice, bytes.NewReader(content)); !errors.Is(err, photos.ErrUnsupportedType) {
-			t.Errorf("SearchByImage(%s) error = %v, want unsupported type", name, err)
+	padded := func(size int64) io.Reader { return io.LimitReader(io.MultiReader(bytes.NewReader(red), zeros{}), size) }
+	refuses := func(name string, service *photos.Service, content io.Reader, want error) {
+		t.Helper()
+		if _, err := service.SearchByImage(context.Background(), alice, content); !errors.Is(err, want) {
+			t.Errorf("SearchByImage(%s) error = %v, want %v", name, err, want)
 		}
 	}
-	if _, err := service.SearchByImage(ctx, alice, bytes.NewReader(pngHeader(10_000, 10_000))); !errors.Is(err, photos.ErrTooLarge) {
-		t.Errorf("SearchByImage(100 megapixels) error = %v, want too large", err)
-	}
-	endless := io.LimitReader(io.MultiReader(bytes.NewReader(red), zeros{}), photos.MaxSearchImageBytes+1)
-	if _, err := service.SearchByImage(ctx, alice, endless); !errors.Is(err, photos.ErrTooLarge) {
-		t.Errorf("SearchByImage(over the byte limit) error = %v, want too large", err)
-	}
+	refuses("text", service, bytes.NewReader([]byte("not an image at all")), photos.ErrUnsupportedType)
+	refuses("a GIF", service, bytes.NewReader([]byte("GIF89a\x01\x00\x01\x00\x00\x00\x00;")), photos.ErrUnsupportedType)
+	refuses("a broken PNG", service, bytes.NewReader(red[:40]), photos.ErrUnsupportedType)
+	refuses("junk named a JPEG", service, io.MultiReader(bytes.NewReader([]byte{0xff, 0xd8, 0xff}), padded(64)), photos.ErrUnsupportedType)
+	// A header alone: at the limit of pixels it fails only when it is decoded.
+	refuses("64 megapixels", service, bytes.NewReader(pngHeader(1<<13, 1<<13)), photos.ErrUnsupportedType)
+	refuses("a row more", service, bytes.NewReader(pngHeader(1<<13, 1<<13+1)), photos.ErrTooLarge)
+	refuses("as many bytes as allowed", service, padded(photos.MaxSearchImageBytes), nil)
+	refuses("a byte more", service, padded(photos.MaxSearchImageBytes+1), photos.ErrTooLarge)
 
 	embedder.setUnavailable(true)
-	if _, err := service.SearchByImage(ctx, alice, bytes.NewReader(red)); !errors.Is(err, photos.ErrAIUnavailable) {
-		t.Errorf("SearchByImage() without the Worker error = %v, want AI unavailable", err)
-	}
-	withoutAI, err := photos.Open(filepath.Join(t.TempDir(), "photos"), photos.Options{DisableCapacityReserve: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = withoutAI.Close() })
-	if _, err := withoutAI.SearchByImage(ctx, alice, bytes.NewReader(red)); !errors.Is(err, photos.ErrAIUnavailable) {
-		t.Errorf("SearchByImage() without local AI error = %v, want AI unavailable", err)
-	}
-}
-
-// releaseCounter counts how often the detector is told to let go.
-type releaseCounter struct {
-	*colorDetector
-	released int
-}
-
-func (r *releaseCounter) Release(context.Context, bool) error {
-	r.released++
-	return nil
+	refuses("while the Worker is away", service, bytes.NewReader(red), photos.ErrAIUnavailable)
+	refuses("without local AI", openAI(t, "", photos.Options{}), bytes.NewReader(red), photos.ErrAIUnavailable)
 }
 
 func TestTheDetectorAnImageSearchLoadedIsReleasedOnTheNextRound(t *testing.T) {
-	calibration, err := objects.ParseCalibration([]byte(`{"model": "detector-1", "weight": 0.2, "tierCoverage": 0.6,
-		"fusion": [62], "words": {"62": {"fusion": true, "tierScore": 0.6}}}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	worker := &releaseCounter{colorDetector: &colorDetector{colorEmbedder: &colorEmbedder{}, model: "detector-1"}}
-	service, err := photos.Open(filepath.Join(t.TempDir(), "photos"), photos.Options{
-		Now: newClock().Now, DisableCapacityReserve: true, AI: worker, Objects: &calibration})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = service.Close() })
-
+	service, worker := objectSearchService(t, "detector-1", 0.6)
 	searchByImage(t, service, alice, red)
 	// The search kept the gate closed; the runner's next round frees the
 	// detector it loaded, and only once.
-	foreground := &fakeGate{reason: "foreground"}
 	for range 2 {
-		if _, err := service.ProcessAIJob(context.Background(), worker, foreground); err != nil {
-			t.Fatal(err)
-		}
+		processAI(t, service, worker, &fakeGate{reason: "foreground"})
 	}
 	if worker.released != 1 {
 		t.Fatalf("detector released %d times after an image search, want once", worker.released)

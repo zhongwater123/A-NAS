@@ -1,98 +1,76 @@
 package httpapi_test
 
 import (
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/zhongwater123/A-NAS/internal/accounts"
-	"github.com/zhongwater123/A-NAS/internal/hoststate/fake"
 	"github.com/zhongwater123/A-NAS/internal/httpapi"
 	"github.com/zhongwater123/A-NAS/internal/phonehotspot"
 	"github.com/zhongwater123/A-NAS/internal/phonehotspotapi"
 )
 
-func TestPhoneHotspotIsOnlyControlledAndReadByAdministrators(t *testing.T) {
-	store, err := accounts.OpenSQLite(filepath.Join(t.TempDir(), "control.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-	service := accounts.NewService(store, apiCredentials{}, accounts.Options{PasswordCost: fixturePasswordCost})
-	handler := checkedProduct(t, httpapi.ProductDependencies{
-		Reader: fake.NewHealthy(), DataSource: httpapi.DataSourceSimulated,
-		Accounts: service, PhoneHotspot: &phonehotspot.Memory{},
-	})
-	f := &activityFixture{t: t, handler: handler, accounts: service, client: &contractClient{t: t, handler: handler}}
-	owner := f.signIn("/api/v1/setup/admin", "owner", "correct horse battery staple", "172.18.45.10", http.StatusCreated)
-	session, err := service.ResolveSession(t.Context(), owner.cookie.Value)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := service.CreateMember(t.Context(), session.User, "alice", "alice password for testing"); err != nil {
-		t.Fatal(err)
-	}
-	member := f.signIn("/api/v1/session", "alice", "alice password for testing", "172.18.45.20", http.StatusOK)
-	path := phonehotspotapi.Path
-	f.client.do(http.MethodGet, path, "", nil, http.StatusUnauthorized)
-	member.do(http.MethodGet, path, "", nil, http.StatusForbidden)
-	member.do(http.MethodPut, path, `{"enabled":true}`, nil, http.StatusForbidden)
-	member.do(http.MethodPut, phonehotspotapi.SettingsPath, `{"ssid":"guest"}`, nil, http.StatusForbidden)
-	owner.do(http.MethodPut, phonehotspotapi.SettingsPath, `{"ssid":"guest\nignore"}`, nil, http.StatusBadRequest)
-	// These passwords intentionally violate the request schema. Exercise the
-	// application's rejection and response contract without validating the request.
-	for _, body := range []string{`{"password":"short"}`, `{"password":"八个字也不能用"}`, `{"password":"line break\n"}`} {
-		request := httptest.NewRequest(http.MethodPut, phonehotspotapi.SettingsPath, strings.NewReader(body))
-		request.AddCookie(owner.cookie)
-		request.Header.Set("Content-Type", "application/json")
-		request.Header.Set("X-CSRF-Token", owner.csrf)
-		request.Header.Set("X-Forwarded-For", owner.forwardedFor)
-		rejected := httptest.NewRecorder()
-		handler.ServeHTTP(rejected, request)
-		if rejected.Code != http.StatusBadRequest || answerCode(rejected) != "invalid_password" {
-			t.Fatalf("invalid hotspot password was not rejected: %d %s", rejected.Code, rejected.Body.String())
+func TestAdministratorsOpenAndSetUpThePhoneHotspot(t *testing.T) {
+	h := openHousehold(t, httpapi.ProductDependencies{PhoneHotspot: &phonehotspot.Memory{}})
+	const path, settings = phonehotspotapi.Path, phonehotspotapi.SettingsPath
+	// The state carries the hotspot's password while it is on.
+	state := func(answer *httptest.ResponseRecorder) phonehotspot.State {
+		t.Helper()
+		if answer.Header().Get("Cache-Control") != "no-store" {
+			t.Fatal("the hotspot's password may be cached")
 		}
+		var state phonehotspot.State
+		decode(t, answer.Body, &state)
+		return state
 	}
-	if oversized := owner.do(http.MethodPut, phonehotspotapi.SettingsPath, "{}"+strings.Repeat(" ", 1024), nil, http.StatusRequestEntityTooLarge); answerCode(oversized) != "request_too_large" {
-		t.Fatal("hotspot configure did not use the standard size error")
+	h.owner.do(http.MethodPut, path, `{"enabled":true}`, nil, http.StatusOK)
+	first := state(h.owner.do(http.MethodGet, path, "", nil, http.StatusOK))
+	if first.State != phonehotspot.On || first.Connection == nil || first.Connection.Password == "" {
+		t.Fatalf("after switching on, state %q", first.State)
 	}
-	owner.do(http.MethodPut, path, `{"enabled":true}`, nil, http.StatusOK)
-	response := owner.do(http.MethodGet, path, "", nil, http.StatusOK)
-	var state phonehotspot.State
-	if err := json.Unmarshal(response.Body.Bytes(), &state); err != nil {
-		t.Fatal(err)
+
+	for _, refused := range []struct {
+		path, body string
+		status     int
+		code       string
+	}{
+		{settings, `{"ssid":"guest\nignore"}`, http.StatusBadRequest, "invalid_ssid"},
+		{settings, `{"ssid":"  "}`, http.StatusBadRequest, "invalid_ssid"},
+		{settings, `{"ssid":"` + strings.Repeat("客", 11) + `"}`, http.StatusBadRequest, "invalid_ssid"},
+		{settings, `{"password":"seven77"}`, http.StatusBadRequest, "invalid_password"},
+		{settings, `{"password":"` + strings.Repeat("6", 64) + `"}`, http.StatusBadRequest, "invalid_password"},
+		{settings, `{"password":"八个字也不能用"}`, http.StatusBadRequest, "invalid_password"},
+		{settings, `{"password":"line break\n"}`, http.StatusBadRequest, "invalid_password"},
+		{settings, "{}" + strings.Repeat(" ", 1024), http.StatusRequestEntityTooLarge, "request_too_large"},
+		{path, `{}`, http.StatusBadRequest, "invalid_request"},
+	} {
+		h.owner.refused(http.MethodPut, refused.path, refused.body, refused.status, refused.code)
 	}
-	if state.State != phonehotspot.On || state.Connection == nil || state.Connection.Password == "" {
-		t.Fatal("the active hotspot did not provide connection details")
+	saved := h.owner.do(http.MethodPut, settings, `{"ssid":"Guest Wi-Fi","password":"fixture8","portal":true}`, nil, http.StatusOK)
+	if want := `{"ssid":"Guest Wi-Fi","passwordConfigured":true,"portal":true}` + "\n"; saved.Body.String() != want || saved.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("saved settings = %s, want them without the password", saved.Body.String())
 	}
-	if response.Header().Get("Cache-Control") != "no-store" {
-		t.Fatal("hotspot credentials must not be cacheable")
+
+	// The settings apply from the next time it opens.
+	if now := state(h.owner.do(http.MethodGet, path, "", nil, http.StatusOK)); *now.Connection != *first.Connection {
+		t.Fatal("saving the settings changed the open hotspot")
 	}
-	saved := owner.do(http.MethodPut, phonehotspotapi.SettingsPath, `{"ssid":"Guest Wi-Fi","password":"fixture-only-password","portal":true}`, nil, http.StatusOK)
-	if strings.Contains(saved.Body.String(), "fixture-only-password") || saved.Header().Get("Cache-Control") != "no-store" {
-		t.Fatal("the settings response exposed a password or allowed caching")
+	if off := state(h.owner.do(http.MethodPut, path, `{"enabled":false}`, nil, http.StatusOK)); off.State != phonehotspot.Off || off.Connection != nil {
+		t.Fatal("a closed hotspot still tells how to connect")
 	}
-	response = owner.do(http.MethodGet, path, "", nil, http.StatusOK)
-	if strings.Contains(response.Body.String(), "fixture-only-password") {
-		t.Fatal("saving settings changed active credentials before restart")
-	}
-	member.do(http.MethodGet, path, "", nil, http.StatusForbidden)
-	response = owner.do(http.MethodPut, path, `{"enabled":false}`, nil, http.StatusOK)
-	state = phonehotspot.State{}
-	if err := json.Unmarshal(response.Body.Bytes(), &state); err != nil {
-		t.Fatal(err)
-	}
-	if state.State != phonehotspot.Off || state.Connection != nil {
-		t.Fatal("an inactive hotspot must not return credentials")
-	}
-	response = owner.do(http.MethodPut, path, `{"enabled":true}`, nil, http.StatusOK)
-	if err := json.Unmarshal(response.Body.Bytes(), &state); err != nil {
-		t.Fatal(err)
-	}
-	if state.Connection == nil || state.Connection.SSID != "Guest Wi-Fi" || !state.Connection.Portal {
+	again := state(h.owner.do(http.MethodPut, path, `{"enabled":true}`, nil, http.StatusOK))
+	if again.Connection == nil || again.Connection.SSID != "Guest Wi-Fi" || again.Connection.Password != "fixture8" || !again.Connection.Portal {
 		t.Fatal("reopening the hotspot did not apply the saved settings")
 	}
+}
+
+// Without the host's network manager the page says so.
+func TestAPhoneHotspotWithoutItsHostIsUnavailable(t *testing.T) {
+	h := openHousehold(t, httpapi.ProductDependencies{})
+	var state phonehotspot.State
+	if h.owner.read(phonehotspotapi.Path, &state); state.State != phonehotspot.Unavailable || state.Reason != "dependencies_missing" {
+		t.Fatalf("state = %+v", state)
+	}
+	h.owner.refused(http.MethodPut, phonehotspotapi.SettingsPath, `{"portal":true}`, http.StatusServiceUnavailable, "operation_unavailable")
 }

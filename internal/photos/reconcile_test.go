@@ -2,7 +2,6 @@ package photos_test
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -78,14 +77,7 @@ func TestReconcileAfterCatalogRestoreKeepsOriginals(t *testing.T) {
 	if report, err := service.Reconcile(ctx); err != nil || report != (photos.ReconcileReport{}) {
 		t.Fatalf("reconcile matching catalog: %+v, %v", report, err)
 	}
-	content, err := service.Open(ctx, alice, asset.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = content.Reader.Close() }()
-	if got, err := io.ReadAll(content.Reader); err != nil || !bytes.Equal(got, after) {
-		t.Fatalf("restored asset read %d of %d bytes: %v", len(got), len(after), err)
-	}
+	requireContent(t, after)(service.Open(ctx, alice, asset.ID))
 }
 
 func requireOriginal(t *testing.T, root string, original []byte) {
@@ -151,61 +143,72 @@ func TestReconcileKeepsObjectMetadataWhenAnAssetRowIsMissing(t *testing.T) {
 	}
 }
 
-func TestReconcileRemovesAbandonedStagingButKeepsOriginals(t *testing.T) {
-	ctx := context.Background()
+// Reconcile removes what a crash left half done and has what is missing made
+// again; an original it only reports.
+func TestReconcileRepairsWhatACrashLeft(t *testing.T) {
+	ctx := t.Context()
 	service, _, root := newService(t)
 	private, _ := libraries(t, service, alice)
 	kept := importPhoto(t, service, alice, private.ID, "", "kept.png", encodePNG(20))
 	lost := importPhoto(t, service, alice, private.ID, "", "lost.png", encodePNG(21))
+	processAll(t, service)
+	thumbnail := func(original []byte) string {
+		id := filepath.Base(objectFile(root, original))
+		return filepath.Join(root, "derived", "thumbnail-v1", id[0:2], id+".jpg")
+	}
 
-	// An import interrupted while streaming.
-	writeFile(t, filepath.Join(root, "staging", "interrupted.part"), []byte("partial"))
+	partial := filepath.Join(root, "staging", "interrupted.part")
+	writeFile(t, partial, []byte("partial"))
 	// This could be a crash leftover or an original missing from the Catalog.
 	orphan := encodePNG(22)
 	writeFile(t, objectFile(root, orphan), orphan)
-	// A file Reconcile does not own.
-	writeFile(t, filepath.Join(root, "objects", "zz", "README"), []byte("not an object"))
-	// A referenced original that went missing.
-	if err := os.Remove(objectFile(root, encodePNG(21))); err != nil {
-		t.Fatalf("remove original: %v", err)
+	writeFile(t, thumbnail(orphan), []byte("stale"))
+	// Files Reconcile does not own.
+	unknown := []string{filepath.Join(root, "objects", "zz", "README"), filepath.Join(root, "derived", "README")}
+	for _, path := range unknown {
+		writeFile(t, path, []byte("not an object"))
+	}
+	if err := errors.Join(os.Remove(objectFile(root, encodePNG(21))), os.Remove(thumbnail(encodePNG(20)))); err != nil {
+		t.Fatal(err)
 	}
 
 	report, err := service.Reconcile(ctx)
-	if err != nil {
-		t.Fatalf("Reconcile() error = %v", err)
-	}
-	want := photos.ReconcileReport{StagingRemoved: 1, UnreferencedObjects: 1, MissingObjects: 1, UnexpectedEntries: 1}
-	if report != want {
-		t.Fatalf("Reconcile() = %+v, want %+v", report, want)
+	want := photos.ReconcileReport{StagingRemoved: 1, UnreferencedObjects: 1, MissingObjects: 1, DerivedRemoved: 1, DerivedRequeued: 1, UnexpectedEntries: 2}
+	if err != nil || report != want {
+		t.Fatalf("Reconcile() = %+v, %v; want %+v", report, err, want)
 	}
 	requireOriginal(t, root, orphan)
-	content, err := service.Open(ctx, alice, kept.ID)
-	if err != nil {
-		t.Fatalf("Open(kept) error = %v", err)
+	requireContent(t, encodePNG(20))(service.Open(ctx, alice, kept.ID))
+	for _, path := range unknown {
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("a file of someone else: %v", err)
+		}
 	}
-	stored, _ := io.ReadAll(content.Reader)
-	_ = content.Reader.Close()
-	if !bytes.Equal(stored, encodePNG(20)) {
-		t.Fatalf("referenced original changed")
+	for _, path := range []string{partial, thumbnail(orphan)} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Errorf("%s was kept: %v", path, err)
+		}
 	}
+	checkThumbnailState(t, service, kept, photos.ThumbnailPending)
+	if processAll(t, service) != 1 {
+		t.Errorf("the lost thumbnail was not rendered again")
+	}
+	checkThumbnailState(t, service, kept, photos.ThumbnailReady)
 	if _, err := service.Open(ctx, alice, lost.ID); err == nil {
-		t.Fatalf("Open(lost) succeeded without its original")
+		t.Errorf("Open(lost) succeeded without its original")
 	}
 
 	// Importing the same bytes again heals the missing original.
 	importPhoto(t, service, alice, private.ID, "", "lost again.png", encodePNG(21))
 	importPhoto(t, service, alice, private.ID, "", "found.png", orphan)
-	report, err = service.Reconcile(ctx)
-	if err != nil {
-		t.Fatalf("second Reconcile() error = %v", err)
-	}
-	if want := (photos.ReconcileReport{UnexpectedEntries: 1}); report != want {
-		t.Fatalf("second Reconcile() = %+v, want %+v", report, want)
+	requireContent(t, encodePNG(21))(service.Open(ctx, alice, lost.ID))
+	if report, err = service.Reconcile(ctx); err != nil || report != (photos.ReconcileReport{UnexpectedEntries: 2}) {
+		t.Fatalf("second Reconcile() = %+v, %v", report, err)
 	}
 }
 
 func TestReconcileLeavesImportsInProgressAlone(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	service, _, root := newService(t)
 	private, _ := libraries(t, service, alice)
 	original := encodePNG(23)
@@ -232,7 +235,5 @@ func TestReconcileLeavesImportsInProgressAlone(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatalf("Import() error = %v", err)
 	}
-	if _, err := os.Stat(objectFile(root, original)); err != nil {
-		t.Fatalf("original not stored: %v", err)
-	}
+	requireOriginal(t, root, original)
 }

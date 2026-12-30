@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+import warnings
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import patch
@@ -199,7 +200,9 @@ class WakeTests(unittest.TestCase):
 
         with patch.object(waker, "TOKENS", str(tokens)), patch.object(waker, "wake", wake), \
              patch.object(process, "start", start_unless_full), patch.object(waker, "ACCOUNT_TIMEOUT", 0.5), \
-             contextlib.redirect_stderr(io.StringIO()) as said:
+             contextlib.redirect_stderr(io.StringIO()) as said, warnings.catch_warnings():
+            # Python warns of a fork beside threads, which other tests may have left; the waker itself has none.
+            warnings.simplefilter("ignore", DeprecationWarning)
             waker.run_cycle()
         account, pid = looked.read_text().split()
         self.assertEqual(account, "zoe")

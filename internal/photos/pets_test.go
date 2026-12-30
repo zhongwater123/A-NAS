@@ -3,11 +3,13 @@ package photos_test
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"image"
 	"io"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -94,11 +96,6 @@ func (p *pettingEmbedder) EmbedAnimals(_ context.Context, input *os.File, boxes 
 	return p.animalModel, vectors, nil
 }
 
-var petCalibration = []photos.PeopleCalibration{
-	{Kind: photos.OccurrenceDog, Model: "animals-1", Threshold: 0.9, MinCore: 3, Rule: photos.RuleCentroid},
-	{Kind: photos.OccurrenceCat, Model: "animals-1", Threshold: 0.9, MinCore: 3, Rule: photos.RuleCentroid},
-}
-
 // openPetService opens the photo service with a detection calibration for
 // detector, which says from which score a box is a cat or a dog.
 func openPetService(t *testing.T, root, detector string) *photos.Service {
@@ -108,121 +105,84 @@ func openPetService(t *testing.T, root, detector string) *photos.Service {
 	if err != nil {
 		t.Fatal(err)
 	}
-	service, err := photos.Open(root, photos.Options{Now: newClock().Now, DisableCapacityReserve: true,
-		People: petCalibration, Objects: &calibration})
-	if err != nil {
-		t.Fatalf("Open() error = %v", err)
-	}
-	t.Cleanup(func() { _ = service.Close() })
-	return service
+	return openAI(t, root, photos.Options{Objects: &calibration, People: []photos.PeopleCalibration{
+		{Kind: photos.OccurrenceDog, Model: "animals-1", Threshold: 0.9, MinCore: 3, Rule: photos.RuleCentroid},
+		{Kind: photos.OccurrenceCat, Model: "animals-1", Threshold: 0.9, MinCore: 3, Rule: photos.RuleCentroid},
+	}})
 }
 
-func importPetPhotos(t *testing.T, service *photos.Service) {
+// newPetLibrary has photos of two dogs and a cat of alice's, not yet
+// organised.
+func newPetLibrary(t *testing.T) (service *photos.Service, worker *pettingEmbedder, root string) {
 	t.Helper()
+	root = filepath.Join(t.TempDir(), "photos")
+	service = openPetService(t, root, "detector-1")
 	private, _ := libraries(t, service, alice)
 	// Red is in four photos and green in four; blue is never sure enough to
 	// be a dog; the cat in yellow is in three.
-	for i, painted := range [][]int{{0}, {0, 1}, {1, -1, 0}, {0, 1, 2}, {3, 1}, {2, 3}, {-1, 3}} {
-		importPhoto(t, service, alice, private.ID, "", string(rune('1'+i))+".png", peoplePhoto(t, uint8(i), painted...))
-	}
+	importPeople(t, service, private, map[string][]int{"1": {0}, "2": {0, 1}, "3": {1, -1, 0}, "4": {0, 1, 2}, "5": {3, 1}, "6": {2, 3}, "7": {-1, 3}})
+	return service, newPettingEmbedder(), root
 }
 
-// pets lists alice's pets by kind: they are all dogs or cats, never people.
-func pets(t *testing.T, service *photos.Service) (dogs, cats []photos.Person) {
+// allPets is what petsFound says once every pet was found.
+const allPets = "cat in [5 6 7]; dog in [1 2 3 4]; dog in [2 3 4 5]"
+
+// petsFound lists alice's people, all of them pets, by kind and photos.
+func petsFound(t *testing.T, service *photos.Service) string {
 	t.Helper()
-	for _, person := range people(t, service, alice, true) {
-		switch person.Kind {
-		case photos.PersonKindDog:
-			dogs = append(dogs, person)
-		case photos.PersonKindCat:
-			cats = append(cats, person)
-		default:
-			t.Fatalf("People() has %+v; the pet photos hold no people", person)
-		}
+	var found []string
+	for _, pet := range people(t, service, alice, true) {
+		found = append(found, fmt.Sprintf("%s in %v", pet.Kind, personPhotos(t, service, alice, pet.ID)))
 	}
-	return dogs, cats
+	slices.Sort(found)
+	return strings.Join(found, "; ")
 }
 
 func TestCatsAndDogsClusterIntoPetsAlike(t *testing.T) {
-	root := filepath.Join(t.TempDir(), "photos")
-	service := openPetService(t, root, "detector-1")
-	worker := newPettingEmbedder()
-	importPetPhotos(t, service)
-	organise(t, service, worker)
-
-	// The photos with a sure pet are embedded, and only their sure pets: the
-	// 8 dogs and the 3 cats.
-	if len(worker.embedded) != 11 {
-		t.Fatalf("embedded %d animals, want the 11 sure pets", len(worker.embedded))
+	service, worker, root := newPetLibrary(t)
+	index(t, service, worker)
+	// Only the sure pets are embedded: the 8 dogs and the 3 cats.
+	if got := petsFound(t, service); got != allPets || len(worker.embedded) != 11 {
+		t.Fatalf("embedded %d animals and found %s; want the 11 sure ones and %s", len(worker.embedded), got, allPets)
 	}
-	dogs, cats := pets(t, service)
-	if len(dogs) != 2 || dogs[0].Photos != 4 || dogs[1].Photos != 4 || len(cats) != 1 || cats[0].Photos != 3 {
-		t.Fatalf("People() = dogs %+v, cats %+v; want red and green in four photos each, yellow in three", dogs, cats)
+	for _, pet := range people(t, service, alice, true) {
+		checkAvatar(t, service, pet.CoverID)
 	}
-	var names [][]string
-	for _, pet := range append(dogs, cats...) {
-		names = append(names, personPhotos(t, service, alice, pet.ID))
-		avatar, err := service.OccurrenceAvatar(context.Background(), alice, pet.CoverID)
-		if err != nil {
-			t.Fatalf("OccurrenceAvatar() error = %v", err)
-		}
-		if config, _, err := image.DecodeConfig(bytes.NewReader(avatar)); err != nil || config.Width != config.Height {
-			t.Fatalf("avatar = %+v, %v; want a square JPEG", config, err)
-		}
-	}
-	slices.SortFunc(names, slices.Compare)
-	want := [][]string{{"1.png", "2.png", "3.png", "4.png"}, {"2.png", "3.png", "4.png", "5.png"}, {"5.png", "6.png", "7.png"}}
-	if !slices.EqualFunc(names, want, slices.Equal) {
-		t.Fatalf("the pets' photos = %v, want %v", names, want)
-	}
-	status, err := service.AIStatus(context.Background(), alice)
-	if err != nil || status.AnimalModel != "animals-1" || status.Ready != 7 || status.Pending != 0 {
-		t.Fatalf("AIStatus() = %+v, %v; want every photo ready", status, err)
+	if status := aiStatus(t, service, alice); status.AnimalModel != "animals-1" || status.Ready != 7 || status.Pending != 0 {
+		t.Fatalf("AIStatus() = %+v; want every photo ready", status)
 	}
 
 	// A detection that no longer finds the dogs takes them out again; the
 	// cat stays.
-	worker.mu.Lock()
 	worker.detector, worker.blind = "detector-2", true
-	worker.mu.Unlock()
 	service = openPetService(t, root, "detector-2")
-	organise(t, service, worker)
-	if dogs, cats := pets(t, service); len(dogs) != 0 || len(cats) != 1 || cats[0].Photos != 3 {
-		t.Fatalf("People() = dogs %+v, cats %+v after the dogs left every photo", dogs, cats)
+	index(t, service, worker)
+	if got, want := petsFound(t, service), "cat in [5 6 7]"; got != want {
+		t.Fatalf("after the dogs left every photo found %s, want %s", got, want)
 	}
 }
 
 func TestPetsDetectedBeforeTheAnimalModelAreScannedOnceItArrives(t *testing.T) {
-	root := filepath.Join(t.TempDir(), "photos")
-	service := openPetService(t, root, "detector-1")
-	worker := newPettingEmbedder()
+	service, worker, root := newPetLibrary(t)
 	worker.animalModel = ""
-	importPetPhotos(t, service)
-	organise(t, service, worker)
-	if dogs, cats := pets(t, service); len(dogs)+len(cats) != 0 || len(worker.embedded) != 0 {
-		t.Fatalf("People() = %+v %+v with no animal model", dogs, cats)
+	index(t, service, worker)
+	if got := petsFound(t, service); got != "" || len(worker.embedded) != 0 {
+		t.Fatalf("with no animal model embedded %d animals and found %s", len(worker.embedded), got)
 	}
 	detections := worker.detections
 
 	// The animal model arrives with a release, which restarts the service.
 	worker.animalModel = "animals-1"
 	service = openPetService(t, root, "detector-1")
-	organise(t, service, worker)
-	if dogs, cats := pets(t, service); len(dogs) != 2 || len(cats) != 1 {
-		t.Fatalf("People() = dogs %+v, cats %+v; want red, green and yellow", dogs, cats)
-	}
-	if worker.detections != detections || len(worker.embedded) != 11 {
-		t.Fatalf("detected %d more times and embedded %d animals; want no detection again and the 11 sure pets",
-			worker.detections-detections, len(worker.embedded))
+	index(t, service, worker)
+	if got := petsFound(t, service); got != allPets || worker.detections != detections {
+		t.Fatalf("detected %d more times and found %s; want no detection again and %s", worker.detections-detections, got, allPets)
 	}
 }
 
 func TestReconcileRescansAMissingAvatarSheetAndRemovesAStrayOne(t *testing.T) {
-	root := filepath.Join(t.TempDir(), "photos")
-	service := openPetService(t, root, "detector-1")
-	worker := newPettingEmbedder()
-	importPetPhotos(t, service)
-	organise(t, service, worker)
+	service, worker, root := newPetLibrary(t)
+	index(t, service, worker)
 	sheets, err := filepath.Glob(filepath.Join(root, "derived", "pets-v1", "*", "*.jpg"))
 	if err != nil || len(sheets) != 7 {
 		t.Fatalf("pet sheets = %v, %v; want one per photo with a pet", sheets, err)
@@ -230,7 +190,7 @@ func TestReconcileRescansAMissingAvatarSheetAndRemovesAStrayOne(t *testing.T) {
 	if err := os.Remove(sheets[0]); err != nil {
 		t.Fatal(err)
 	}
-	stray := filepath.Join(root, "derived", "faces-v1", "ab", "ab"+string(bytes.Repeat([]byte("0"), 62))+".jpg")
+	stray := filepath.Join(root, "derived", "faces-v1", "ab", "ab"+strings.Repeat("0", 62)+".jpg")
 	writeFile(t, stray, []byte("left by a crash"))
 
 	report, err := service.Reconcile(context.Background())
@@ -240,18 +200,16 @@ func TestReconcileRescansAMissingAvatarSheetAndRemovesAStrayOne(t *testing.T) {
 	if _, err := os.Stat(stray); !os.IsNotExist(err) {
 		t.Fatalf("stray sheet kept: %v", err)
 	}
-	embedded := len(worker.embedded)
-	processAI(t, service, worker, &fakeGate{open: true})
-	if _, err := os.Stat(sheets[0]); err != nil || len(worker.embedded) == embedded {
+	index(t, service, worker)
+	if _, err := os.Stat(sheets[0]); err != nil {
 		t.Fatalf("missing sheet not rescanned: %v", err)
 	}
-	if dogs, cats := pets(t, service); len(dogs) != 2 || dogs[0].Photos != 4 || dogs[1].Photos != 4 || len(cats) != 1 || cats[0].Photos != 3 {
-		t.Fatalf("People() = dogs %+v, cats %+v after the rescan; want the three pets unchanged", dogs, cats)
+	if got := petsFound(t, service); got != allPets {
+		t.Fatalf("after the rescan found %s, want %s", got, allPets)
 	}
 }
 
 func TestFacesOnADogAreNotPeople(t *testing.T) {
-	ctx := context.Background()
 	service, _ := newPeopleService(t)
 	private, _ := libraries(t, service, alice)
 	worker := newFacingEmbedder()
@@ -261,20 +219,14 @@ func TestFacesOnADogAreNotPeople(t *testing.T) {
 		{Class: 93, Score: 0.9, X0: 0, Y0: 0, X1: 0.5, Y1: 1},
 		{Class: 1, Score: 0.9, X0: 0.25, Y0: 0, X1: 1, Y1: 1},
 	}
-	var onDog photos.Asset
-	for i := range 3 {
-		onDog = importPhoto(t, service, alice, private.ID, "", "dog"+string(rune('a'+i))+".png", peoplePhoto(t, uint8(i), 0))
-		importPhoto(t, service, alice, private.ID, "", "held"+string(rune('a'+i))+".png", peoplePhoto(t, uint8(i), -1, 2))
-	}
-	organise(t, service, worker)
-	found := people(t, service, alice, false)
-	if len(found) != 1 || found[0].Photos != 3 {
+	imported := importPeople(t, service, private, map[string][]int{"dog1": {0}, "dog2": {0}, "dog3": {0},
+		"held1": {-1, 2}, "held2": {-1, 2}, "held3": {-1, 2}})
+	index(t, service, worker)
+	found := people(t, service, alice, true)
+	if len(found) != 1 || !slices.Equal(personPhotos(t, service, alice, found[0].ID), []string{"held1", "held2", "held3"}) {
 		t.Fatalf("People() = %+v; want only the person holding the dog", found)
 	}
-	if got := personPhotos(t, service, alice, found[0].ID); !slices.Equal(got, []string{"helda.png", "heldb.png", "heldc.png"}) {
-		t.Fatalf("the person's photos = %v", got)
-	}
-	if details, err := service.Get(ctx, alice, onDog.ID); err != nil || len(details.People) != 0 {
-		t.Fatalf("the dog's face = %+v, %v; want none kept", details.People, err)
+	if in := inPhoto(t, service, imported["dog1"].ID); len(in) != 0 {
+		t.Fatalf("the dog's face = %+v; want none kept", in)
 	}
 }

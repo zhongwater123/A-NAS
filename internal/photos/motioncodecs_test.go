@@ -44,11 +44,7 @@ func TestRealMotionPhotoCodecs(t *testing.T) {
 	still, _ := os.ReadFile(heic)
 	clip, _ := os.ReadFile(movie)
 	local := ffmpegworker.Local{Tools: tools}
-	service, err := photos.Open(filepath.Join(dir, "store"), photos.Options{Media: local, DisableCapacityReserve: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = service.Close() }()
+	service := openPhotos(t, filepath.Join(dir, "store"), photos.Options{Media: local, DisableCapacityReserve: true})
 	private, _ := libraries(t, service, alice)
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
@@ -71,9 +67,8 @@ func TestRealMotionPhotoCodecs(t *testing.T) {
 			if kind != "android" && (asset.Width != 640 || asset.Height != 480) {
 				t.Fatalf("HEIC dimensions: %+v", asset)
 			}
-			if _, err := service.ProcessMediaJob(ctx); err != nil {
-				t.Fatal(err)
-			}
+			processAll(t, service)
+			readThumbnail(t, service, alice, asset.ID)
 			preview, err := service.Preview(ctx, alice, asset.ID)
 			if err != nil {
 				t.Fatal(err)
@@ -83,11 +78,6 @@ func TestRealMotionPhotoCodecs(t *testing.T) {
 			if err != nil || format != "jpeg" || config.Width == 0 {
 				t.Fatalf("preview %+v %s %v", config, format, err)
 			}
-			thumb, err := service.Thumbnail(ctx, alice, asset.ID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			_ = thumb.Reader.Close()
 			if kind == "heic" {
 				return
 			}

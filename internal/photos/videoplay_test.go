@@ -2,6 +2,7 @@ package photos
 
 import (
 	"encoding/binary"
+	"reflect"
 	"testing"
 
 	"github.com/zhongwater123/A-NAS/internal/mediaplay"
@@ -11,16 +12,23 @@ import (
 // the library describes its videos from what it read at import.
 func TestVideosDescribeThemselvesForPlayback(t *testing.T) {
 	phone := videoInfo{Container: "mov,mp4,m4a,3gp,3g2,mj2", Codec: "hevc", PixelFormat: "yuv420p10le", Audio: "aac"}
-	source := phone.playSource("video/quicktime")
-	if source.ThreeGPP || source.Video == nil || source.Video.Codec != "hevc" || source.Video.PixelFormat != "yuv420p10le" ||
-		len(source.Audio) != 1 || source.Audio[0] != (mediaplay.Audio{Codec: "aac", Default: true}) {
-		t.Fatalf("playSource() = %+v", source)
+	source := func(threeGPP bool) mediaplay.Source {
+		return mediaplay.Source{Container: phone.Container, ThreeGPP: threeGPP,
+			Video: &mediaplay.Video{Codec: "hevc", PixelFormat: "yuv420p10le"}, Audio: []mediaplay.Audio{{Codec: "aac", Default: true}}}
 	}
-	if !phone.playSource("video/3gpp").ThreeGPP {
-		t.Fatal("a 3GPP original is not marked")
-	}
-	if silent := (videoInfo{Container: "mpegts", Codec: "h264"}).playSource("video/mp2t"); silent.Audio != nil {
-		t.Fatalf("a silent video plays with %+v", silent.Audio)
+	silent := videoInfo{Container: "mpegts", Codec: "h264"}
+	for _, tc := range []struct {
+		info      videoInfo
+		mediaType string
+		want      mediaplay.Source
+	}{
+		{phone, "video/quicktime", source(false)},
+		{phone, "video/3gpp", source(true)},
+		{silent, "video/mp2t", mediaplay.Source{Container: "mpegts", Video: &mediaplay.Video{Codec: "h264"}}},
+	} {
+		if got := tc.info.playSource(tc.mediaType); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("playSource(%s) = %+v, want %+v", tc.mediaType, got, tc.want)
+		}
 	}
 }
 

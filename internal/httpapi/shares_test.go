@@ -1,58 +1,37 @@
 package httpapi_test
 
 import (
-	"context"
 	"net/http"
-	"net/http/httptest"
-	"path/filepath"
 	"testing"
 
 	"github.com/zhongwater123/A-NAS/internal/accounts"
+	"github.com/zhongwater123/A-NAS/internal/files"
 	"github.com/zhongwater123/A-NAS/internal/httpapi"
 )
 
-func TestShareRoutesRequireSessionAndCSRFPreserveOriginalIdentity(t *testing.T) {
-	store, err := accounts.OpenSQLite(filepath.Join(t.TempDir(), "accounts.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = store.Close() }()
-	users := accounts.NewService(store, apiCredentials{}, accounts.Options{PasswordCost: fixturePasswordCost})
-	owner, err := users.SetupAdministrator(context.Background(), "owner", "correct horse battery staple")
-	if err != nil {
-		t.Fatal(err)
-	}
-	calls := 0
+// The share API confirms the session itself, so every request beneath
+// /shares brings the caller and their session token.
+func TestTheShareAPIReceivesTheCallersOwnSession(t *testing.T) {
+	p := newContentProduct(t, files.Options{}, nil)
+	var reached []string
 	probe := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls++
+		reached = append(reached, r.URL.Path)
 		actor, ok := accounts.UserFrom(r.Context())
-		if !ok || actor.ID != owner.ID || accounts.SessionToken(r.Context()) == "" {
-			t.Errorf("lost original caller: %+v", actor)
+		if session, err := p.accounts.ResolveSession(r.Context(), accounts.SessionToken(r.Context())); !ok || actor.ID != p.aliceUser.ID || err != nil || session.User.ID != p.aliceUser.ID {
+			t.Errorf("%s came from %+v with the session of %+v, %v; want alice's", r.URL.Path, actor, session.User, err)
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
-	// The probe stands in for the share API, so the exchanges are not the
+	// The probe stands in for the share API, so the answers are not the
 	// specified ones.
-	handler := httpapi.NewProduct(httpapi.ProductDependencies{Accounts: users, Shares: probe})
-	account := signIn(t, handler, "owner", "correct horse battery staple")
-	for _, path := range []string{"/api/v1/shares", "/api/v1/shares/id/messages", "/api/v1/shares/id/save", "/api/v1/shares/id/revoke"} {
-		anonymous := httptest.NewRecorder()
-		handler.ServeHTTP(anonymous, httptest.NewRequest(http.MethodPost, path, nil))
-		if anonymous.Code != 401 {
-			t.Fatalf("anonymous %s: %d", path, anonymous.Code)
-		}
-		request := httptest.NewRequest(http.MethodPost, path, nil)
-		request.AddCookie(account.cookie)
-		forged := httptest.NewRecorder()
-		handler.ServeHTTP(forged, request)
-		if forged.Code != 403 {
-			t.Fatalf("missing CSRF %s: %d", path, forged.Code)
-		}
-		if response := account.call(t, "POST", path, ""); response.Code != 204 {
-			t.Fatalf("authorized %s: %d %s", path, response.Code, response.Body.String())
+	alice := signIn(t, httpapi.NewProduct(httpapi.ProductDependencies{Accounts: p.accounts, Shares: probe}), "alice", contentPassword)
+	paths := []string{"/api/v1/shares", "/api/v1/shares/id/messages", "/api/v1/shares/id/save", "/api/v1/shares/id/revoke"}
+	for _, path := range paths {
+		if answer := alice.call(t, http.MethodPost, path, ""); answer.Code != http.StatusNoContent {
+			t.Errorf("POST %s = %d %s", path, answer.Code, answer.Body)
 		}
 	}
-	if calls != 4 {
-		t.Fatalf("unauthorized calls reached sharing: %d", calls)
+	if len(reached) != len(paths) {
+		t.Errorf("the share API was asked for %v, want %v", reached, paths)
 	}
 }

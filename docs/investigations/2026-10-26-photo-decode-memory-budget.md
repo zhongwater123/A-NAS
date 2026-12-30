@@ -7,7 +7,7 @@
 
 [#187](https://github.com/zhongwater123/A-NAS/issues/187) 在 `8f3c0c4` 仍成立：导入只检查 `1 << 28` 像素，16384 × 16384 的 16 位 RGBA PNG 因此可以通过；Go PNG 解码器生成的 NRGBA64 像素本身需要 2 GiB，已等于相册服务硬上限，还没有计算缩放、索引和数据库。该路径没有与助手看图、AI 输入预取及搜索共用的并发限制。
 
-`TestImportRejectsPhotoDecodeBudgetBeforeAllocatingPixels` 只提交合法 PNG 头部，不构造真实大图。修复前四例均返回成功：2 GiB RGBA16、512 MiB RGBA16、9000 × 9000 RGB8 和极端宽的单行 PNG。用例同时要求拒绝后没有 staging 和对象文件。
+当时的测试只提交合法 PNG 头部，不构造真实大图。修复前四例均返回成功：2 GiB RGBA16、512 MiB RGBA16、9000 × 9000 RGB8 和极端宽的单行 PNG。用例同时要求拒绝后没有 staging 和对象文件。现在由 `TestImportRefusesWhatItCannotKeepAndStoresNothing`（导入时拒绝，不留文件）和 `TestImageDecodeBudget`（各种像素格式的预算）覆盖。
 
 ## 根因与边界
 

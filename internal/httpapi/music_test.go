@@ -1,25 +1,22 @@
 package httpapi_test
 
 import (
-	"bytes"
 	"context"
 	"encoding/binary"
-	"encoding/json"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/zhongwater123/A-NAS/internal/accounts"
 	"github.com/zhongwater123/A-NAS/internal/ffmpegworker"
 	"github.com/zhongwater123/A-NAS/internal/files"
-	"github.com/zhongwater123/A-NAS/internal/hoststate/fake"
 	"github.com/zhongwater123/A-NAS/internal/httpapi"
 	"github.com/zhongwater123/A-NAS/internal/music"
 	"github.com/zhongwater123/A-NAS/internal/openapitest"
@@ -97,156 +94,132 @@ func (c *contractClient) do(method, path, body string, headers map[string]string
 	return recorder
 }
 
-func TestMusicAPIScansStreamsAndKeepsUserData(t *testing.T) {
-	dir := t.TempDir()
-	store, err := accounts.OpenSQLite(filepath.Join(dir, "accounts.db"))
+// openMusic opens a music library in p.dir.
+func (p *contentProduct) openMusic(t *testing.T) *music.Service {
+	t.Helper()
+	store, err := music.OpenSQLite(filepath.Join(p.dir, "music.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	accountService := accounts.NewService(store, apiCredentials{}, accounts.Options{PasswordCost: fixturePasswordCost})
-	fileStore, err := files.OpenSQLite(filepath.Join(dir, "files.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = fileStore.Close() })
-	volume := filepath.Join(dir, "volume")
-	fileService := files.NewLocalService(fileStore, volume, accountService, files.Options{DisableCapacityReserve: true, AllowUnverifiedVolume: true})
-	musicStore, err := music.OpenSQLite(filepath.Join(dir, "music.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = musicStore.Close() })
-	library := music.New(musicStore, filepath.Join(dir, "covers"), fileService, accountService, music.Options{Worker: decodingWorker{}})
+	library := music.New(store, filepath.Join(p.dir, "covers"), p.files, p.accounts, music.Options{Worker: decodingWorker{}})
 	t.Cleanup(library.Close)
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	handler := checkedProduct(t, httpapi.ProductDependencies{
-		Reader: fake.NewHealthy(), DataSource: httpapi.DataSourceSimulated, Accounts: accountService, Files: fileService,
-		Music: library, Logger: logger,
-	})
-	client := &contractClient{t: t, handler: handler}
+	return library
+}
 
-	unauthenticated := httptest.NewRecorder()
-	handler.ServeHTTP(unauthenticated, httptest.NewRequest(http.MethodGet, "/api/v1/music/tracks", nil))
-	if unauthenticated.Code != http.StatusUnauthorized {
-		t.Fatalf("unauthenticated tracks status = %d", unauthenticated.Code)
-	}
-	setup := httptest.NewRequest(http.MethodPost, "/api/v1/setup/admin", bytes.NewBufferString(`{"username":"owner","password":"correct horse battery staple"}`))
-	setup.Header.Set("Content-Type", "application/json")
-	fromLocalConsole(setup)
-	created := httptest.NewRecorder()
-	handler.ServeHTTP(created, setup)
-	var session struct {
-		CSRFToken string `json:"csrfToken"`
-	}
-	if err := json.Unmarshal(created.Body.Bytes(), &session); err != nil || created.Code != http.StatusCreated {
-		t.Fatalf("setup = %d %s", created.Code, created.Body.String())
-	}
-	client.cookie, client.csrf = created.Result().Cookies()[0], session.CSRFToken
+const musicPath = "/api/v1/music"
 
-	song := filepath.Join(volume, "spaces", "shared", "Music", "song.mp3")
-	if err := os.MkdirAll(filepath.Dir(song), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(song, silentMP3("Song", 40), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(filepath.Dir(song), "lossless.ape"), []byte("MAC "), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	csrf := client.csrf
-	client.csrf = ""
-	missingCSRF := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodPost, "/api/v1/music/library/scan", nil)
-	request.AddCookie(client.cookie)
-	handler.ServeHTTP(missingCSRF, request)
-	if !refusedForCSRF(missingCSRF) {
-		t.Fatalf("scan without CSRF status = %d", missingCSRF.Code)
-	}
-	client.csrf = csrf
-
-	client.do(http.MethodPost, "/api/v1/music/library/scan", "", nil, http.StatusAccepted)
-	deadline := time.Now().Add(10 * time.Second)
+// scanMusic scans the member's library and returns its tracks' IDs by title.
+func scanMusic(t *testing.T, client contentClient) map[string]string {
+	t.Helper()
+	client.do(http.MethodPost, musicPath+"/library/scan", "", nil, http.StatusAccepted)
 	var status music.Status
-	for {
-		if err := json.Unmarshal(client.do(http.MethodGet, "/api/v1/music/library", "", nil, http.StatusOK).Body.Bytes(), &status); err != nil {
-			t.Fatal(err)
-		}
-		if status.Scan.State == "idle" || time.Now().After(deadline) {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
+	waitForContent(t, "the music scan", func() bool {
+		decode(t, client.do(http.MethodGet, musicPath+"/library", "", nil, http.StatusOK).Body, &status)
+		return status.Scan.State == "idle"
+	})
+	var library music.Library
+	decode(t, client.do(http.MethodGet, musicPath+"/tracks", "", nil, http.StatusOK).Body, &library)
+	if status.Tracks != len(library.Items) {
+		t.Fatalf("library status = %+v, tracks = %+v", status, library.Items)
 	}
-	if status.Tracks != 2 {
-		t.Fatalf("library status = %+v", status)
+	tracks := map[string]string{}
+	for _, track := range library.Items {
+		tracks[track.Title] = track.ID
 	}
-	var tracks music.Library
-	if err := json.Unmarshal(client.do(http.MethodGet, "/api/v1/music/tracks", "", nil, http.StatusOK).Body.Bytes(), &tracks); err != nil || len(tracks.Items) != 2 {
-		t.Fatalf("tracks = %+v, %v", tracks, err)
-	}
-	var id, decodedID string
-	for _, track := range tracks.Items {
-		if track.Transcode {
-			decodedID = track.ID
-		} else {
-			id = track.ID
-		}
-	}
-	decoded := client.do(http.MethodGet, "/api/v1/music/tracks/"+decodedID+"/stream?start=12.5", "", map[string]string{"Range": "bytes=0-"}, http.StatusOK)
-	if decoded.Body.String() != "fLaC from 12.5" || decoded.Header().Get("Content-Type") != "audio/flac" || decoded.Header().Get("Accept-Ranges") != "none" {
-		t.Errorf("decoded stream = %q as %q", decoded.Body.String(), decoded.Header().Get("Content-Type"))
-	}
-	client.do(http.MethodGet, "/api/v1/music/tracks/"+decodedID+"/stream?start=999", "", nil, http.StatusUnprocessableEntity)
+	return tracks
+}
 
-	partial := client.do(http.MethodGet, "/api/v1/music/tracks/"+id+"/stream", "", map[string]string{"Range": "bytes=0-2"}, http.StatusPartialContent)
+func TestTheMusicLibraryPlaysAndKeepsWhatAMemberDoes(t *testing.T) {
+	p := newContentProduct(t, files.Options{}, func(p *contentProduct, to *httpapi.ProductDependencies) { to.Music = p.openMusic(t) })
+	p.write(t, "shared/Music/song.mp3", silentMP3("Song", 40))
+	p.write(t, "shared/Music/lossless.ape", []byte("MAC "))
+	tracks := scanMusic(t, p.owner)
+	song, lossless := tracks["Song"], tracks["Lossless"]
+	if len(tracks) != 2 || song == "" || lossless == "" {
+		t.Fatalf("tracks = %v", tracks)
+	}
+
+	// A browser plays the one as it is, with Range, and the other decoded
+	// from where it asks, without.
+	partial := p.owner.do(http.MethodGet, musicPath+"/tracks/"+song+"/stream", "", map[string]string{"Range": "bytes=0-2"}, http.StatusPartialContent)
 	if partial.Body.String() != "ID3" || partial.Header().Get("Content-Type") != "audio/mpeg" {
-		t.Errorf("stream range = %q as %q", partial.Body.String(), partial.Header().Get("Content-Type"))
+		t.Errorf("range of the song = %q %v", partial.Body, partial.Header())
 	}
-	client.do(http.MethodGet, "/api/v1/music/tracks/file:missing/stream", "", nil, http.StatusNotFound)
-	client.do(http.MethodGet, "/api/v1/music/tracks/"+id+"/lyrics", "", nil, http.StatusNotFound)
-	client.do(http.MethodGet, "/api/v1/music/covers/0123456789abcdef0123456789abcdef", "", nil, http.StatusNotFound)
-	// The contract rejects this request, so it is sent without validation.
-	badSize := httptest.NewRecorder()
-	request = httptest.NewRequest(http.MethodGet, "/api/v1/music/covers/0123456789abcdef0123456789abcdef?size=huge", nil)
-	request.AddCookie(client.cookie)
-	handler.ServeHTTP(badSize, request)
-	if badSize.Code != http.StatusBadRequest {
-		t.Errorf("cover size huge status = %d", badSize.Code)
+	decoded := p.owner.do(http.MethodGet, musicPath+"/tracks/"+lossless+"/stream?start=12.5", "", map[string]string{"Range": "bytes=0-"}, http.StatusOK)
+	if decoded.Body.String() != "fLaC from 12.5" || decoded.Header().Get("Content-Type") != "audio/flac" || decoded.Header().Get("Accept-Ranges") != "none" {
+		t.Errorf("decoded track = %q %v", decoded.Body, decoded.Header())
 	}
+	const cover = musicPath + "/covers/0123456789abcdef0123456789abcdef"
+	p.owner.refused(http.MethodGet, musicPath+"/tracks/"+lossless+"/stream?start=999", "", http.StatusUnprocessableEntity, "validation_failed")
+	p.owner.refused(http.MethodGet, musicPath+"/tracks/"+lossless+"/stream?start=-1", "", http.StatusBadRequest, "invalid_request")
+	p.owner.refused(http.MethodGet, musicPath+"/tracks/file:missing/stream", "", http.StatusNotFound, "not_found")
+	p.owner.refused(http.MethodGet, musicPath+"/tracks/"+song+"/lyrics", "", http.StatusNotFound, "not_found")
+	p.owner.refused(http.MethodGet, cover, "", http.StatusNotFound, "not_found")
+	p.owner.refused(http.MethodGet, cover+"?size=huge", "", http.StatusBadRequest, "invalid_request")
 
-	client.do(http.MethodPut, "/api/v1/music/favorites/"+id, "", nil, http.StatusNoContent)
-	client.do(http.MethodGet, "/api/v1/music/favorites", "", nil, http.StatusOK)
-	client.do(http.MethodDelete, "/api/v1/music/favorites/"+id, "", nil, http.StatusNoContent)
-	client.do(http.MethodPost, "/api/v1/music/plays", `{"trackId":"`+id+`"}`, nil, http.StatusNoContent)
-	client.do(http.MethodGet, "/api/v1/music/recent", "", nil, http.StatusOK)
-	client.do(http.MethodDelete, "/api/v1/music/recent", "", nil, http.StatusNoContent)
+	// listed is the track IDs on a list of the member's.
+	listed := func(client contentClient, list string) []string {
+		t.Helper()
+		var answer struct {
+			Items []struct {
+				TrackID string `json:"trackId"`
+			} `json:"items"`
+		}
+		decode(t, client.do(http.MethodGet, musicPath+list, "", nil, http.StatusOK).Body, &answer)
+		ids := []string{}
+		for _, item := range answer.Items {
+			ids = append(ids, item.TrackID)
+		}
+		return ids
+	}
+	p.owner.do(http.MethodPut, musicPath+"/favorites/"+song, "", nil, http.StatusNoContent)
+	p.owner.do(http.MethodPost, musicPath+"/plays", `{"trackId":"`+song+`"}`, nil, http.StatusNoContent)
+	for _, list := range []string{"/favorites", "/recent"} {
+		if mine, others := listed(p.owner, list), listed(p.alice, list); !slices.Equal(mine, []string{song}) || len(others) != 0 {
+			t.Errorf("%s = %v, another member's %v", list, mine, others)
+		}
+	}
+	p.owner.do(http.MethodDelete, musicPath+"/favorites/"+song, "", nil, http.StatusNoContent)
+	p.owner.do(http.MethodDelete, musicPath+"/recent", "", nil, http.StatusNoContent)
+	if favorites, recent := listed(p.owner, "/favorites"), listed(p.owner, "/recent"); len(favorites)+len(recent) != 0 {
+		t.Errorf("after removing them: favorites %v, recent %v", favorites, recent)
+	}
 
 	var playlist music.Playlist
-	if err := json.Unmarshal(client.do(http.MethodPost, "/api/v1/music/playlists", `{"name":"Mix","trackIds":["`+id+`"]}`, nil, http.StatusCreated).Body.Bytes(), &playlist); err != nil {
-		t.Fatal(err)
+	decode(t, p.owner.do(http.MethodPost, musicPath+"/playlists", `{"name":"Mix","trackIds":["`+song+`"]}`, nil, http.StatusCreated).Body, &playlist)
+	path, made := musicPath+"/playlists/"+playlist.ID, playlist.UpdatedAt.Format(time.RFC3339Nano)
+	decode(t, p.owner.do(http.MethodPost, path+"/tracks", `{"trackIds":["`+lossless+`"]}`, nil, http.StatusOK).Body, &playlist)
+	// The order of a list another browser has added to is not saved.
+	p.owner.refused(http.MethodPatch, path, `{"trackIds":[],"updatedAt":"`+made+`"}`, http.StatusConflict, "playlist_changed")
+	p.owner.refused(http.MethodPost, path+"/tracks", `{"trackIds":[""]}`, http.StatusUnprocessableEntity, "validation_failed")
+	p.owner.refused(http.MethodPatch, path, `{"name":" "}`, http.StatusUnprocessableEntity, "validation_failed")
+	var playlists struct {
+		Items []music.Playlist `json:"items"`
 	}
-	made := playlist.UpdatedAt.Format(time.RFC3339Nano)
-	if err := json.Unmarshal(client.do(http.MethodPost, "/api/v1/music/playlists/"+playlist.ID+"/tracks", `{"trackIds":["`+id+`"]}`, nil, http.StatusOK).Body.Bytes(), &playlist); err != nil {
-		t.Fatal(err)
+	decode(t, p.owner.do(http.MethodGet, musicPath+"/playlists", "", nil, http.StatusOK).Body, &playlists)
+	if len(playlists.Items) != 1 || !reflect.DeepEqual(playlists.Items[0], playlist) || playlist.Name != "Mix" || !slices.Equal(playlist.TrackIDs, []string{song, lossless}) {
+		t.Fatalf("playlists = %+v, want %+v", playlists.Items, playlist)
 	}
-	badTrack := client.do(http.MethodPost, "/api/v1/music/playlists/"+playlist.ID+"/tracks", `{"trackIds":[""]}`, nil, http.StatusUnprocessableEntity)
-	if code := answerCode(badTrack); code != "validation_failed" {
-		t.Fatalf("invalid track code = %q, want validation_failed", code)
+	decode(t, p.owner.do(http.MethodPatch, path, `{"name":"Evening","trackIds":[],"updatedAt":"`+playlist.UpdatedAt.Format(time.RFC3339Nano)+`"}`, nil, http.StatusOK).Body, &playlist)
+	if playlist.Name != "Evening" || len(playlist.TrackIDs) != 0 {
+		t.Fatalf("changed playlist = %+v", playlist)
 	}
-	stale := client.do(http.MethodPatch, "/api/v1/music/playlists/"+playlist.ID, `{"trackIds":[],"updatedAt":"`+made+`"}`, nil, http.StatusConflict)
-	if code := answerCode(stale); code != "playlist_changed" {
-		t.Fatalf("stale order code = %q, want playlist_changed", code)
-	}
-	client.do(http.MethodPatch, "/api/v1/music/playlists/"+playlist.ID, `{"name":"Evening","trackIds":[],"updatedAt":"`+playlist.UpdatedAt.Format(time.RFC3339Nano)+`"}`, nil, http.StatusOK)
-	client.do(http.MethodPatch, "/api/v1/music/playlists/"+playlist.ID, `{"name":" "}`, nil, http.StatusUnprocessableEntity)
-	client.do(http.MethodGet, "/api/v1/music/playlists", "", nil, http.StatusOK)
-	client.do(http.MethodDelete, "/api/v1/music/playlists/"+playlist.ID, "", nil, http.StatusNoContent)
-	client.do(http.MethodDelete, "/api/v1/music/playlists/"+playlist.ID, "", nil, http.StatusNotFound)
+	p.owner.do(http.MethodDelete, path, "", nil, http.StatusNoContent)
+	p.owner.refused(http.MethodDelete, path, "", http.StatusNotFound, "not_found")
 
-	client.do(http.MethodGet, "/api/v1/music/sources", "", nil, http.StatusOK)
-	client.do(http.MethodPut, "/api/v1/music/sources", `{"custom":true,"items":[{"spaceId":"space:unknown"}]}`, nil, http.StatusNotFound)
-	client.do(http.MethodPut, "/api/v1/music/sources", `{"custom":false}`, nil, http.StatusOK)
+	const sources = musicPath + "/sources"
+	p.owner.refused(http.MethodPut, sources, `{"custom":true,"items":[{"spaceId":"space:unknown"}]}`, http.StatusNotFound, "not_found")
+	var folders music.Sources
+	decode(t, p.owner.do(http.MethodPut, sources, `{"custom":true,"items":[{"spaceId":"`+p.shared.ID+`"}]}`, nil, http.StatusOK).Body, &folders)
+	if !folders.Custom || len(folders.Items) != 1 || folders.Items[0].SpaceID != p.shared.ID {
+		t.Fatalf("chosen sources = %+v", folders)
+	}
+	p.owner.do(http.MethodPut, sources, `{"custom":false}`, nil, http.StatusOK)
+	decode(t, p.owner.do(http.MethodGet, sources, "", nil, http.StatusOK).Body, &folders)
+	if folders.Custom {
+		t.Fatalf("default sources = %+v", folders)
+	}
 }
 
 // decodingWorker stands in for the media worker: an APE file probes as a

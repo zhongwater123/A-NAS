@@ -2,6 +2,7 @@ package photos
 
 import (
 	"context"
+	"database/sql"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -17,78 +18,71 @@ func idleService(t *testing.T) *Service {
 	return service
 }
 
+func currentState(t *testing.T, service *Service) catalogState {
+	t.Helper()
+	state, err := service.catalogState(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return state
+}
+
+// addObject writes a row whose ID is all letter through db.
+func addObject(t *testing.T, db *sql.DB, letter string) {
+	t.Helper()
+	if _, err := db.Exec("INSERT INTO objects(id, size_bytes, media_type, created_at) VALUES(?, 1, 'image/jpeg', '')",
+		strings.Repeat(letter, 64)); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A row written by this service or by another connection changes the state; a
 // read does not.
 func TestTheCatalogStateFollowsEveryWrite(t *testing.T) {
-	ctx := context.Background()
 	service := idleService(t)
-	state := func() catalogState {
-		t.Helper()
-		state, err := service.catalogState(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return state
-	}
-	before := state()
-	if before == (catalogState{}) {
-		t.Fatal("a new Catalog has the zero state")
-	}
-	if _, err := service.Libraries(ctx, Principal{UserID: "user:alice"}); err != nil {
+	if _, err := service.Libraries(context.Background(), Principal{UserID: "user:alice"}); err != nil {
 		t.Fatal(err)
 	}
-	before = state()
-	if again := state(); again != before {
-		t.Fatalf("state after reads = %+v, want %+v", again, before)
-	}
-	const insert = "INSERT INTO objects(id, size_bytes, media_type, created_at) VALUES(?, 1, 'image/jpeg', '')"
-	if _, err := service.db.ExecContext(ctx, insert, strings.Repeat("a", 64)); err != nil {
-		t.Fatal(err)
-	}
-	after := state()
-	if after == before {
-		t.Fatal("the service's own write left the state as it was")
+	before := currentState(t, service)
+	if again := currentState(t, service); again != before || before == (catalogState{}) {
+		t.Fatalf("state after a read = %+v, then %+v; want the same, and not the zero state", before, again)
 	}
 	other, err := openCatalog(filepath.Join(service.rootPath, "catalog.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = other.Close() }()
-	if _, err := other.ExecContext(ctx, insert, strings.Repeat("b", 64)); err != nil {
-		t.Fatal(err)
-	}
-	if state() == after {
-		t.Fatal("another connection's write left the state as it was")
+	for letter, db := range map[string]*sql.DB{"a": service.db, "b": other} {
+		addObject(t, db, letter)
+		after := currentState(t, service)
+		if after == before {
+			t.Fatalf("the write of %s left the state as it was", letter)
+		}
+		before = after
 	}
 }
 
 // Open photo windows ask for the progress every 15 seconds: the library is
 // counted once for each state of the Catalog.
 func TestTheProgressIsCountedOncePerCatalogState(t *testing.T) {
-	ctx := context.Background()
 	service := idleService(t)
-	alice := Principal{UserID: "user:alice"}
 	status := func() AIStatus {
 		t.Helper()
-		status, err := service.AIStatus(ctx, alice)
+		status, err := service.AIStatus(context.Background(), Principal{UserID: "user:alice"})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return status
 	}
 	status()
-	if len(service.organised.counts) != 1 {
-		t.Fatalf("counts = %v, want the one just counted", service.organised.counts)
-	}
+	// What was just counted is marked, to tell it from a new count.
 	for key := range service.organised.counts {
 		service.organised.counts[key] = organisedCount{total: 7, ready: 5, failed: 1}
 	}
 	if got := status(); got.Ready != 5 || got.Failed != 1 || got.Pending != 1 {
 		t.Fatalf("status = %+v, want the stored count", got)
 	}
-	if _, err := service.db.ExecContext(ctx, "INSERT INTO objects(id, size_bytes, media_type, created_at) VALUES(?, 1, 'image/jpeg', '')", strings.Repeat("a", 64)); err != nil {
-		t.Fatal(err)
-	}
+	addObject(t, service.db, "a")
 	if got := status(); got.Ready != 0 || got.Failed != 0 || got.Pending != 0 {
 		t.Fatalf("status after a write = %+v, want a new count", got)
 	}
@@ -99,30 +93,18 @@ func TestTheProgressIsCountedOncePerCatalogState(t *testing.T) {
 func TestIdleClusteringWaitsForAChange(t *testing.T) {
 	ctx := context.Background()
 	service := idleService(t)
-	if changed, err := service.clusterPeople(ctx); changed || err != nil {
-		t.Fatalf("clusterPeople() = %v, %v", changed, err)
-	}
-	state, err := service.catalogState(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !service.ai.peopleSettled(state) {
-		t.Fatal("clustering that found nothing to place did not settle")
+	if changed, err := service.clusterPeople(ctx); changed || err != nil || !service.ai.peopleSettled(currentState(t, service)) {
+		t.Fatalf("clusterPeople() of nothing = %v, %v; want it settled", changed, err)
 	}
 	// Without the table of faces the look itself would fail.
 	if _, err := service.db.ExecContext(ctx, "ALTER TABLE occurrences RENAME TO occurrences_away"); err != nil {
 		t.Fatal(err)
 	}
-	if state, err = service.catalogState(ctx); err != nil {
-		t.Fatal(err)
-	}
-	service.ai.settlePeople(state)
+	service.ai.settlePeople(currentState(t, service))
 	if _, err := service.clusterPeople(ctx); err != nil {
 		t.Fatalf("a settled Catalog was read again: %v", err)
 	}
-	if _, err := service.db.ExecContext(ctx, "INSERT INTO objects(id, size_bytes, media_type, created_at) VALUES(?, 1, 'image/jpeg', '')", strings.Repeat("a", 64)); err != nil {
-		t.Fatal(err)
-	}
+	addObject(t, service.db, "a")
 	if _, err := service.clusterPeople(ctx); err == nil {
 		t.Fatal("a changed Catalog was not looked at")
 	}

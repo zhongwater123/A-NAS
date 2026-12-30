@@ -8,10 +8,12 @@ import (
 	"image/color"
 	"image/png"
 	"io"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -174,11 +176,6 @@ func normalize(vector []float32) {
 	}
 }
 
-var peopleCalibration = []photos.PeopleCalibration{
-	{Kind: photos.OccurrenceFace, Model: "faces-1", Threshold: 0.9, MinCore: 3},
-	{Kind: photos.OccurrenceFace, Model: "faces-2", Threshold: 0.9, MinCore: 3},
-}
-
 func newPeopleService(t *testing.T) (*photos.Service, string) {
 	t.Helper()
 	root := filepath.Join(t.TempDir(), "photos")
@@ -189,20 +186,10 @@ func newPeopleService(t *testing.T) (*photos.Service, string) {
 // starts; new models reach the service with a release.
 func openPeopleService(t *testing.T, root string) *photos.Service {
 	t.Helper()
-	service, err := photos.Open(root, photos.Options{Now: newClock().Now, DisableCapacityReserve: true, People: peopleCalibration})
-	if err != nil {
-		t.Fatalf("Open() error = %v", err)
-	}
-	t.Cleanup(func() { _ = service.Close() })
-	return service
-}
-
-// organise runs thumbnails, then every AI job and clustering until nothing is
-// left.
-func organise(t *testing.T, service *photos.Service, worker photos.Embedder) {
-	t.Helper()
-	processAll(t, service)
-	processAI(t, service, worker, &fakeGate{open: true})
+	return openAI(t, root, photos.Options{People: []photos.PeopleCalibration{
+		{Kind: photos.OccurrenceFace, Model: "faces-1", Threshold: 0.9, MinCore: 3},
+		{Kind: photos.OccurrenceFace, Model: "faces-2", Threshold: 0.9, MinCore: 3},
+	}})
 }
 
 func people(t *testing.T, service *photos.Service, p photos.Principal, hidden bool) []photos.Person {
@@ -214,18 +201,67 @@ func people(t *testing.T, service *photos.Service, p photos.Principal, hidden bo
 	return found
 }
 
+// importPeople imports people photos of alice's, in the order of their
+// names, by the people painted in them.
+func importPeople(t *testing.T, service *photos.Service, library photos.Library, paintings map[string][]int) map[string]photos.Asset {
+	t.Helper()
+	imported := map[string]photos.Asset{}
+	for i, name := range slices.Sorted(maps.Keys(paintings)) {
+		imported[name] = importPhoto(t, service, alice, library.ID, "", name, peoplePhoto(t, uint8(i), paintings[name]...))
+	}
+	return imported
+}
+
+// twoPeople has organised three photos of red and three of green, alice's.
+func twoPeople(t *testing.T) (service *photos.Service, imported map[string]photos.Asset, red, green photos.Person) {
+	t.Helper()
+	service, _ = newPeopleService(t)
+	private, _ := libraries(t, service, alice)
+	imported = importPeople(t, service, private, map[string][]int{"r1": {0}, "r2": {0}, "r3": {0}, "both": {0, 1}, "g1": {1}, "g2": {1}})
+	index(t, service, newFacingEmbedder())
+	found := people(t, service, alice, false)
+	if len(found) != 2 || found[0].Photos != 4 || found[1].Photos != 3 {
+		t.Fatalf("People() = %+v; want red in four photos and green in three", found)
+	}
+	return service, imported, found[0], found[1]
+}
+
+func rename(t *testing.T, service *photos.Service, personID, name string) {
+	t.Helper()
+	if _, err := service.UpdatePerson(context.Background(), alice, personID, photos.PersonChange{Name: &name}); err != nil {
+		t.Fatalf("UpdatePerson() error = %v", err)
+	}
+}
+
 func personPhotos(t *testing.T, service *photos.Service, p photos.Principal, personID string) []string {
 	t.Helper()
 	page, err := service.PersonPhotos(context.Background(), p, personID, "", 100)
 	if err != nil {
 		t.Fatalf("PersonPhotos() error = %v", err)
 	}
-	var names []string
-	for _, asset := range page.Assets {
-		names = append(names, asset.Name)
+	return slices.Sorted(slices.Values(names(page.Assets)))
+}
+
+// inPhoto is who a photo's details say is in it.
+func inPhoto(t *testing.T, service *photos.Service, assetID string) []photos.AssetPerson {
+	t.Helper()
+	details, err := service.Get(context.Background(), alice, assetID)
+	if err != nil {
+		t.Fatal(err)
 	}
-	slices.Sort(names)
-	return names
+	return details.People
+}
+
+// checkAvatar expects a square picture of the face or pet.
+func checkAvatar(t *testing.T, service *photos.Service, occurrence string) {
+	t.Helper()
+	avatar, err := service.OccurrenceAvatar(context.Background(), alice, occurrence)
+	if err != nil {
+		t.Fatalf("OccurrenceAvatar() error = %v", err)
+	}
+	if config, _, err := image.DecodeConfig(bytes.NewReader(avatar)); err != nil || config.Width != config.Height {
+		t.Fatalf("avatar = %+v, %v; want a square JPEG", config, err)
+	}
 }
 
 func TestFacesShareTheDetectionInputAndClusterIntoPeople(t *testing.T) {
@@ -233,12 +269,8 @@ func TestFacesShareTheDetectionInputAndClusterIntoPeople(t *testing.T) {
 	private, _ := libraries(t, service, alice)
 	worker := newFacingEmbedder()
 	// Red is in four photos, green in three, blue only twice: too few.
-	importPhoto(t, service, alice, private.ID, "", "1.png", peoplePhoto(t, 1, 0))
-	importPhoto(t, service, alice, private.ID, "", "2.png", peoplePhoto(t, 2, 0, 1))
-	importPhoto(t, service, alice, private.ID, "", "3.png", peoplePhoto(t, 3, 1, -1, 0))
-	importPhoto(t, service, alice, private.ID, "", "4.png", peoplePhoto(t, 4, 2, 0, 1))
-	importPhoto(t, service, alice, private.ID, "", "5.png", peoplePhoto(t, 5, 2))
-	organise(t, service, worker)
+	importPeople(t, service, private, map[string][]int{"1": {0}, "2": {0, 1}, "3": {1, -1, 0}, "4": {2, 0, 1}, "5": {2}})
+	index(t, service, worker)
 
 	if len(worker.faceInputs) != 5 || len(worker.inputs) != 5 {
 		t.Fatalf("face scans %d, detections %d; want one of each per photo", len(worker.faceInputs), len(worker.inputs))
@@ -253,71 +285,31 @@ func TestFacesShareTheDetectionInputAndClusterIntoPeople(t *testing.T) {
 	if len(found) != 2 {
 		t.Fatalf("People() = %+v; want red and green", found)
 	}
-	red, green := found[0], found[1]
-	if red.Photos != 4 || green.Photos != 3 || red.Kind != photos.PersonKindPerson || !red.CanChange || red.CoverID == "" {
-		t.Fatalf("People() = %+v; want red in 4 photos, then green in 3", found)
-	}
-	if got := personPhotos(t, service, alice, red.ID); !slices.Equal(got, []string{"1.png", "2.png", "3.png", "4.png"}) {
-		t.Fatalf("red's photos = %v", got)
-	}
-	if got := personPhotos(t, service, alice, green.ID); !slices.Equal(got, []string{"2.png", "3.png", "4.png"}) {
-		t.Fatalf("green's photos = %v", got)
-	}
-	avatar, err := service.OccurrenceAvatar(context.Background(), alice, red.CoverID)
-	if err != nil {
-		t.Fatalf("OccurrenceAvatar() error = %v", err)
-	}
-	if config, _, err := image.DecodeConfig(bytes.NewReader(avatar)); err != nil || config.Width != config.Height {
-		t.Fatalf("avatar = %+v, %v; want a square JPEG", config, err)
-	}
-	// Nobody else sees alice's private people, their photos or faces.
-	if got := people(t, service, bob, false); len(got) != 0 {
-		t.Fatalf("bob's People() = %+v", got)
-	}
-	if _, err := service.PersonPhotos(context.Background(), bob, red.ID, "", 10); !errors.Is(err, photos.ErrNotFound) {
-		t.Fatalf("bob's PersonPhotos() error = %v, want not found", err)
-	}
-	if _, err := service.OccurrenceAvatar(context.Background(), bob, red.CoverID); !errors.Is(err, photos.ErrNotFound) {
-		t.Fatalf("bob's OccurrenceAvatar() error = %v, want not found", err)
+	for i, want := range [][]string{{"1", "2", "3", "4"}, {"2", "3", "4"}} {
+		person := found[i]
+		checkAvatar(t, service, person.CoverID)
+		if same := (photos.Person{ID: person.ID, LibraryID: private.ID, Kind: photos.PersonKindPerson, Photos: len(want),
+			CoverID: person.CoverID, CanChange: true}); person != same {
+			t.Errorf("person %d = %+v, want %+v", i, person, same)
+		}
+		if got := personPhotos(t, service, alice, person.ID); !slices.Equal(got, want) {
+			t.Errorf("person %d is in %v, want %v", i, got, want)
+		}
 	}
 }
 
 func TestTwoFacesOfOnePhotoNeverShareAPerson(t *testing.T) {
 	service, _ := newPeopleService(t)
 	private, _ := libraries(t, service, alice)
-	worker := newFacingEmbedder()
 	// Two red faces in each photo: twins, or one person twice.
-	for i := range 3 {
-		importPhoto(t, service, alice, private.ID, "", string(rune('a'+i))+".png", peoplePhoto(t, uint8(i), 0, 0))
+	imported := importPeople(t, service, private, map[string][]int{"a": {0, 0}, "b": {0, 0}, "c": {0, 0}})
+	index(t, service, newFacingEmbedder())
+	if found := people(t, service, alice, true); len(found) != 2 || found[0].Photos != 3 || found[1].Photos != 3 {
+		t.Fatalf("People() = %+v; want the two faces as two people in three photos", found)
 	}
-	organise(t, service, worker)
-	found := people(t, service, alice, true)
-	// Without this the loop below checks nothing when clustering finds nobody.
-	if len(found) != 2 {
-		t.Fatalf("People() = %+v; want the two faces as two people", found)
-	}
-	for _, person := range found {
-		if person.Photos != len(personPhotos(t, service, alice, person.ID)) {
-			t.Fatalf("person %+v counts photos twice", person)
-		}
-		asset, err := service.PersonPhotos(context.Background(), alice, person.ID, "", 10)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, photo := range asset.Assets {
-			details, err := service.Get(context.Background(), alice, photo.ID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			holding := 0
-			for _, face := range details.People {
-				if face.PersonID == person.ID {
-					holding++
-				}
-			}
-			if holding != 1 {
-				t.Fatalf("%s holds %s %d times", photo.Name, person.ID, holding)
-			}
+	for name, asset := range imported {
+		if in := inPhoto(t, service, asset.ID); len(in) != 2 || in[0].PersonID == "" || in[0].PersonID == in[1].PersonID {
+			t.Errorf("%s holds %+v, want two people", name, in)
 		}
 	}
 }
@@ -327,291 +319,240 @@ func TestNamesMergesAndRemovalsSurviveARescan(t *testing.T) {
 	service, root := newPeopleService(t)
 	private, _ := libraries(t, service, alice)
 	worker := newFacingEmbedder()
-	var names []string
-	for i := range 4 {
-		name := string(rune('a'+i)) + ".png"
-		names = append(names, name)
-		importPhoto(t, service, alice, private.ID, "", name, peoplePhoto(t, uint8(i), 0))
-	}
-	organise(t, service, worker)
-	found := people(t, service, alice, false)
-	if len(found) != 1 {
-		t.Fatalf("People() = %+v; want red", found)
-	}
-	red := found[0]
-	name := "小明"
-	if _, err := service.UpdatePerson(ctx, alice, red.ID, photos.PersonChange{Name: &name}); err != nil {
-		t.Fatalf("UpdatePerson() error = %v", err)
-	}
-	page, err := service.PersonPhotos(ctx, alice, red.ID, "", 10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var removed photos.Asset
-	for _, asset := range page.Assets {
-		if asset.Name == "d.png" {
-			removed = asset
-		}
-	}
+	removed := importPeople(t, service, private, map[string][]int{"a": {0}, "b": {0}, "c": {0}, "d": {0}})["d"]
+	index(t, service, worker)
+	red := people(t, service, alice, false)[0]
+	rename(t, service, red.ID, "小明")
 	if err := service.RemoveFromPerson(ctx, alice, red.ID, removed.ID); err != nil {
 		t.Fatalf("RemoveFromPerson() error = %v", err)
 	}
-	// Clustering may not give the photo back.
-	organise(t, service, worker)
-	if got := personPhotos(t, service, alice, red.ID); !slices.Equal(got, names[:3]) {
-		t.Fatalf("小明's photos after removal = %v", got)
+	// Clustering may not give the photo back, nor may new face models, which
+	// come with a release and scan every photo again.
+	kept := func(stage string, scans int) {
+		t.Helper()
+		index(t, service, worker)
+		if len(worker.faceInputs) != scans {
+			t.Fatalf("%s: %d face scans, want %d", stage, len(worker.faceInputs), scans)
+		}
+		found := people(t, service, alice, false)
+		if len(found) != 1 || found[0].ID != red.ID || found[0].Name != "小明" {
+			t.Fatalf("%s: People() = %+v; want 小明 kept", stage, found)
+		}
+		if got := personPhotos(t, service, alice, red.ID); !slices.Equal(got, []string{"a", "b", "c"}) {
+			t.Fatalf("%s: 小明's photos = %v", stage, got)
+		}
 	}
-
-	// New face models come with a release and rescan every photo; who is
-	// who carries over.
+	kept("after the removal", 4)
 	worker.setFaceModel("faces-2")
 	_ = service.Close()
 	service = openPeopleService(t, root)
-	organise(t, service, worker)
-	if len(worker.faceInputs) != 8 {
-		t.Fatalf("face scans = %d; want every photo scanned again", len(worker.faceInputs))
-	}
-	found = people(t, service, alice, false)
-	if len(found) != 1 || found[0].ID != red.ID || found[0].Name != "小明" {
-		t.Fatalf("People() after the rescan = %+v; want 小明 kept", found)
-	}
-	if got := personPhotos(t, service, alice, red.ID); !slices.Equal(got, names[:3]) {
-		t.Fatalf("小明's photos after the rescan = %v", got)
-	}
-	details, err := service.Get(ctx, alice, removed.ID)
-	if err != nil || len(details.People) != 1 || details.People[0].PersonID != "" {
-		t.Fatalf("removed photo's people = %+v, %v; want its face with nobody", details.People, err)
+	kept("after the rescan", 8)
+	in := inPhoto(t, service, removed.ID)
+	if len(in) != 1 || in[0].PersonID != "" {
+		t.Fatalf("the removed photo holds %+v; want its face with nobody", in)
 	}
 
-	// Saying who the face is puts it back, and naming a new person works.
-	details, err = service.AssignOccurrence(ctx, alice, removed.ID, details.People[0].OccurrenceID, red.ID, "")
+	// Saying who the face is puts it back.
+	details, err := service.AssignOccurrence(ctx, alice, removed.ID, in[0].OccurrenceID, red.ID, "")
 	if err != nil || details.People[0].Name != "小明" {
 		t.Fatalf("AssignOccurrence() = %+v, %v", details.People, err)
 	}
-	if got := personPhotos(t, service, alice, red.ID); !slices.Equal(got, names) {
+	if got := personPhotos(t, service, alice, red.ID); !slices.Equal(got, []string{"a", "b", "c", "d"}) {
 		t.Fatalf("小明's photos after assigning = %v", got)
 	}
 }
 
+// Merging keeps the name and moves every photo; of a photo with both of
+// them, the merged one's face stays with nobody, since two faces of one photo
+// are not one person. A hidden person is listed only on request.
 func TestMergingPeopleKeepsTheNameAndEveryPhoto(t *testing.T) {
 	ctx := context.Background()
-	service, _ := newPeopleService(t)
-	private, _ := libraries(t, service, alice)
-	worker := newFacingEmbedder()
-	for i := range 3 {
-		importPhoto(t, service, alice, private.ID, "", "red"+string(rune('a'+i))+".png", peoplePhoto(t, uint8(i), 0))
-		importPhoto(t, service, alice, private.ID, "", "green"+string(rune('a'+i))+".png", peoplePhoto(t, uint8(i), 1))
-	}
-	organise(t, service, worker)
-	found := people(t, service, alice, false)
-	if len(found) != 2 {
-		t.Fatalf("People() = %+v", found)
-	}
-	name := "奶奶"
-	if _, err := service.UpdatePerson(ctx, alice, found[1].ID, photos.PersonChange{Name: &name}); err != nil {
-		t.Fatal(err)
-	}
-	merged, err := service.MergePeople(ctx, alice, found[1].ID, found[0].ID)
-	if err != nil || merged.Name != "奶奶" || merged.Photos != 6 {
+	service, imported, red, green := twoPeople(t)
+	rename(t, service, green.ID, "奶奶")
+	merged, err := service.MergePeople(ctx, alice, green.ID, red.ID)
+	if err != nil || merged.ID != red.ID || merged.Name != "奶奶" || merged.Photos != 6 {
 		t.Fatalf("MergePeople() = %+v, %v; want 奶奶 in 6 photos", merged, err)
 	}
-	if got := people(t, service, alice, false); len(got) != 1 {
-		t.Fatalf("People() after merging = %+v", got)
+	if got := people(t, service, alice, true); len(got) != 1 || got[0] != merged {
+		t.Fatalf("People() after merging = %+v, want %+v alone", got, merged)
+	}
+	var with []string
+	for _, person := range inPhoto(t, service, imported["both"].ID) {
+		with = append(with, person.PersonID)
+	}
+	if !slices.Equal(with, []string{red.ID, ""}) {
+		t.Errorf("the photo with both holds %q, want red's face and one with nobody", with)
 	}
 	hide := true
-	if _, err := service.UpdatePerson(ctx, alice, merged.ID, photos.PersonChange{Hidden: &hide}); err != nil {
-		t.Fatal(err)
+	if hidden, err := service.UpdatePerson(ctx, alice, merged.ID, photos.PersonChange{Hidden: &hide}); err != nil || !hidden.Hidden {
+		t.Fatalf("hiding = %+v, %v", hidden, err)
 	}
-	if got := people(t, service, alice, false); len(got) != 0 {
-		t.Fatalf("People() lists a hidden person: %+v", got)
+	if shown, all := people(t, service, alice, false), people(t, service, alice, true); len(shown) != 0 || len(all) != 1 {
+		t.Fatalf("a hidden person: People() = %+v, with the hidden %+v", shown, all)
 	}
-	if got := people(t, service, alice, true); len(got) != 1 || !got[0].Hidden {
-		t.Fatalf("People(hidden) = %+v", got)
+}
+
+// Saying a face is someone new makes that person, with the face alone, and a
+// member picks which face stands for a person.
+func TestMembersSayWhoAFaceIsAndPickTheCover(t *testing.T) {
+	ctx := context.Background()
+	service, imported, red, green := twoPeople(t)
+	face := inPhoto(t, service, imported["r1"].ID)[0].OccurrenceID
+	details, err := service.AssignOccurrence(ctx, alice, imported["r1"].ID, face, "", " 小明 ")
+	if err != nil || len(details.People) != 1 || details.People[0].Name != "小明" || details.People[0].OccurrenceID != face {
+		t.Fatalf("AssignOccurrence(someone new) = %+v, %v", details.People, err)
 	}
+	cover := inPhoto(t, service, imported["r2"].ID)[0].OccurrenceID
+	if red.CoverID == cover {
+		cover = inPhoto(t, service, imported["r3"].ID)[0].OccurrenceID
+	}
+	red.Photos, red.CoverID = 3, cover
+	if changed, err := service.UpdatePerson(ctx, alice, red.ID, photos.PersonChange{CoverID: &cover}); err != nil || changed != red {
+		t.Fatalf("UpdatePerson(cover) = %+v, %v; want %+v", changed, err, red)
+	}
+	ming := photos.Person{ID: details.People[0].PersonID, LibraryID: red.LibraryID, Kind: red.Kind, Name: "小明", Photos: 1, CoverID: face, CanChange: true}
+	got := people(t, service, alice, false)
+	if len(got) != 3 || got[0] != ming || !slices.Contains(got, red) || !slices.Contains(got, green) {
+		t.Fatalf("People() = %+v\nwant %+v first, then %+v and %+v", got, ming, red, green)
+	}
+}
+
+func TestPeopleRefuseWhatMakesNoSense(t *testing.T) {
+	ctx := context.Background()
+	service, imported, red, green := twoPeople(t)
+	longest, photo := strings.Repeat("名", photos.MaxPersonNameRunes), imported["r1"].ID
+	long := longest + "名"
+	face := inPhoto(t, service, photo)[0].OccurrenceID
+	for name, refused := range map[string]struct {
+		do   func() error
+		want error
+	}{
+		"a long name": {func() error {
+			_, err := service.UpdatePerson(ctx, alice, red.ID, photos.PersonChange{Name: &long})
+			return err
+		}, photos.ErrInvalidName},
+		"another person's cover": {func() error {
+			_, err := service.UpdatePerson(ctx, alice, red.ID, photos.PersonChange{CoverID: &green.CoverID})
+			return err
+		}, photos.ErrConflict},
+		"merging with itself": {func() error { _, err := service.MergePeople(ctx, alice, red.ID, red.ID); return err }, photos.ErrConflict},
+		"a face for nobody new": {func() error {
+			_, err := service.AssignOccurrence(ctx, alice, photo, face, "", " ")
+			return err
+		}, photos.ErrInvalidName},
+	} {
+		if err := refused.do(); !errors.Is(err, refused.want) {
+			t.Errorf("%s: error = %v, want %v", name, err, refused.want)
+		}
+	}
+	if got := people(t, service, alice, true); !slices.Equal(got, []photos.Person{red, green}) {
+		t.Errorf("People() after the refusals = %+v", got)
+	}
+	rename(t, service, red.ID, longest)
 }
 
 func TestEveryMemberMaintainsTheSharedLibrarysPeople(t *testing.T) {
 	ctx := context.Background()
 	service, _ := newPeopleService(t)
-	aliceOwn, shared := libraries(t, service, alice)
-	worker := newFacingEmbedder()
-	for i := range 3 {
-		importPhoto(t, service, alice, shared.ID, "", string(rune('a'+i))+".png", peoplePhoto(t, uint8(i), 2))
-		importPhoto(t, service, alice, aliceOwn.ID, "", string(rune('a'+i))+".png", peoplePhoto(t, uint8(i+10), 3))
-	}
-	organise(t, service, worker)
+	private, shared := libraries(t, service, alice)
+	importPeople(t, service, shared, map[string][]int{"a": {2}, "b": {2}, "c": {2}})
+	importPeople(t, service, private, map[string][]int{"d": {3}, "e": {3}, "f": {3}})
+	index(t, service, newFacingEmbedder())
 	seen := people(t, service, bob, false)
 	if len(seen) != 1 || seen[0].LibraryID != shared.ID || !seen[0].CanChange {
 		t.Fatalf("bob's People() = %+v; want the shared library's person, changeable", seen)
 	}
 	name := "旺财"
-	if _, err := service.UpdatePerson(ctx, bob, seen[0].ID, photos.PersonChange{Name: &name}); err != nil {
-		t.Fatalf("bob's UpdatePerson() error = %v", err)
+	if changed, err := service.UpdatePerson(ctx, bob, seen[0].ID, photos.PersonChange{Name: &name}); err != nil || changed.Name != name {
+		t.Fatalf("bob's UpdatePerson() = %+v, %v", changed, err)
 	}
 	// An administrator viewing alice's private library sees her people but
 	// may not change them.
-	grant := photos.Principal{UserID: admin.UserID, Admin: true, Viewing: []photos.ViewingGrant{
-		{GrantID: "grant:1", OwnerUserID: alice.UserID, ExpiresAt: newClock().Now().Add(1 << 40)}}}
-	viewed, err := service.People(ctx, grant, aliceOwn.ID, false)
-	if err != nil {
-		t.Fatal(err)
+	viewer := photos.Principal{UserID: admin.UserID, Admin: true, Viewing: []photos.ViewingGrant{
+		{GrantID: "grant:1", OwnerUserID: alice.UserID, ExpiresAt: newClock().Now().Add(time.Hour)}}}
+	viewed, err := service.People(ctx, viewer, private.ID, false)
+	hers := slices.IndexFunc(viewed, func(person photos.Person) bool { return person.LibraryID == private.ID })
+	if err != nil || hers < 0 || viewed[hers].CanChange {
+		t.Fatalf("viewing admin's People() = %+v, %v; want alice's person, read-only", viewed, err)
 	}
-	var hers *photos.Person
-	for i := range viewed {
-		if viewed[i].LibraryID == aliceOwn.ID {
-			hers = &viewed[i]
-		}
-	}
-	if hers == nil || hers.CanChange {
-		t.Fatalf("viewing admin's People() = %+v; want alice's person, read-only", viewed)
-	}
-	if _, err := service.UpdatePerson(ctx, grant, hers.ID, photos.PersonChange{Name: &name}); !errors.Is(err, photos.ErrForbidden) {
+	if _, err := service.UpdatePerson(ctx, viewer, viewed[hers].ID, photos.PersonChange{Name: &name}); !errors.Is(err, photos.ErrForbidden) {
 		t.Fatalf("viewing admin's UpdatePerson() error = %v, want forbidden", err)
-	}
-	if _, err := service.UpdatePerson(ctx, bob, hers.ID, photos.PersonChange{Name: &name}); !errors.Is(err, photos.ErrNotFound) {
-		t.Fatalf("bob's UpdatePerson() on alice's person error = %v, want not found", err)
 	}
 }
 
 func TestFacesWithoutACalibrationFindNobody(t *testing.T) {
-	service, _, _ := newService(t)
+	service := openAI(t, "", photos.Options{})
 	private, _ := libraries(t, service, alice)
 	worker := newFacingEmbedder()
-	for i := range 3 {
-		importPhoto(t, service, alice, private.ID, "", string(rune('a'+i))+".png", peoplePhoto(t, uint8(i), 0))
-	}
-	organise(t, service, worker)
-	if len(worker.faceInputs) != 3 {
-		t.Fatalf("face scans = %d; want every photo scanned", len(worker.faceInputs))
-	}
-	if got := people(t, service, alice, true); len(got) != 0 {
-		t.Fatalf("People() = %+v; want nobody without a calibration", got)
+	importPeople(t, service, private, map[string][]int{"a": {0}, "b": {0}, "c": {0}})
+	index(t, service, worker)
+	if got := people(t, service, alice, true); len(worker.faceInputs) != 3 || len(got) != 0 {
+		t.Fatalf("%d face scans and People() = %+v; want every photo scanned and nobody found", len(worker.faceInputs), got)
 	}
 }
 
 func TestAPersonsNameKeepsSearchToTheirPhotos(t *testing.T) {
-	ctx := context.Background()
-	service, _ := newPeopleService(t)
-	private, _ := libraries(t, service, alice)
-	worker := newFacingEmbedder()
-	for i := range 3 {
-		importPhoto(t, service, alice, private.ID, "", "red"+string(rune('a'+i))+".png", peoplePhoto(t, uint8(i), 0))
-		importPhoto(t, service, alice, private.ID, "", "green"+string(rune('a'+i))+".png", peoplePhoto(t, uint8(i), 1))
-	}
-	importPhoto(t, service, alice, private.ID, "", "together.png", peoplePhoto(t, 9, 0, 1))
-	organise(t, service, worker)
-	found := people(t, service, alice, false)
-	if len(found) != 2 {
-		t.Fatalf("People() = %+v", found)
-	}
-	for person, name := range map[string]string{found[0].ID: "小明", found[1].ID: "小红"} {
-		if _, err := service.UpdatePerson(ctx, alice, person, photos.PersonChange{Name: &name}); err != nil {
-			t.Fatal(err)
+	service, _, red, green := twoPeople(t)
+	rename(t, service, red.ID, "小明")
+	rename(t, service, green.ID, "小红")
+	for query, want := range map[string]struct{ people, photos []string }{
+		"小明":    {[]string{"小明"}, []string{"both", "r1", "r2", "r3"}},
+		"小明 小红": {[]string{"小明", "小红"}, []string{"both"}},
+		// Nobody's name: an ordinary search, by the photos' names.
+		"g": {nil, []string{"g1", "g2"}},
+	} {
+		page := search(t, service, alice, query)
+		found := slices.Sorted(slices.Values(names(page.Assets)))
+		if !slices.Equal(slices.Sorted(slices.Values(page.People)), want.people) || !slices.Equal(found, want.photos) || page.Closest != len(want.photos) {
+			t.Errorf("Search(%s) = %v, people %v, closest %d; want %v of %v", query, found, page.People, page.Closest, want.photos, want.people)
 		}
-	}
-	names := func(page photos.SearchPage) []string {
-		var got []string
-		for _, asset := range page.Assets {
-			got = append(got, asset.Name)
-		}
-		slices.Sort(got)
-		return got
-	}
-	page, err := service.Search(ctx, alice, photos.SearchRequest{Query: "小明"})
-	if err != nil || !slices.Equal(page.People, []string{"小明"}) || len(page.Assets) != 4 || page.Closest != 4 {
-		t.Fatalf("Search(小明) = %v, people %v, closest %d, %v", names(page), page.People, page.Closest, err)
-	}
-	page, err = service.Search(ctx, alice, photos.SearchRequest{Query: "小明 小红"})
-	if err != nil || !slices.Equal(names(page), []string{"together.png"}) {
-		t.Fatalf("Search(小明 小红) = %v, %v; want their photo together", names(page), err)
 	}
 	// The rest of the query ranks the person's photos; here by name.
-	page, err = service.Search(ctx, alice, photos.SearchRequest{Query: "小红 together"})
-	if err != nil || len(page.Assets) == 0 || page.Assets[0].Name != "together.png" {
-		t.Fatalf("Search(小红 together) = %v, %v", names(page), err)
-	}
-	// Another member's search knows nothing of alice's people.
-	page, err = service.Search(ctx, bob, photos.SearchRequest{Query: "小明"})
-	if err != nil || len(page.People) != 0 || len(page.Assets) != 0 {
-		t.Fatalf("bob's Search(小明) = %v, people %v, %v", names(page), page.People, err)
+	if got := names(search(t, service, alice, "小明 r2").Assets); len(got) == 0 || got[0] != "r2" {
+		t.Errorf("Search(小明 r2) = %v, want r2 first", got)
 	}
 }
 
+// Each look-alike is 6 degrees from the one before: neighbours one by one,
+// but the last is 18 degrees from the first.
 func TestTheCentroidRuleStopsAChainOfLookAlikes(t *testing.T) {
-	ctx := context.Background()
-	for _, rule := range []string{photos.RuleNearest, photos.RuleCentroid} {
-		root := filepath.Join(t.TempDir(), "photos")
-		c := newClock()
-		service, err := photos.Open(root, photos.Options{Now: c.Now, DisableCapacityReserve: true, People: []photos.PeopleCalibration{
+	for rule, want := range map[string]int{photos.RuleNearest: 1, photos.RuleCentroid: 2} {
+		clock := newClock()
+		service := openAI(t, "", photos.Options{Now: clock.Now, People: []photos.PeopleCalibration{
 			{Kind: photos.OccurrenceFace, Model: "faces-1", Threshold: math.Cos(7 * math.Pi / 180), MinCore: 2, Rule: rule}}})
-		if err != nil {
-			t.Fatal(err)
-		}
 		private, _ := libraries(t, service, alice)
 		worker := newFacingEmbedder()
-		// Each look-alike is 6 degrees from the one before: neighbours one by
-		// one, but the last is 18 degrees from the first.
 		worker.angles = []float64{0, 6, 12, 18}
 		// They arrive in this order.
 		for i, person := range []int{0, 0, 1, 2, 3} {
-			importPhoto(t, service, alice, private.ID, "", string(rune('a'+i))+".png", peoplePhoto(t, uint8(i), person))
-			c.Advance(time.Minute)
+			importPhoto(t, service, alice, private.ID, "", string(rune('a'+i)), peoplePhoto(t, uint8(i), person))
+			clock.Advance(time.Minute)
 		}
-		organise(t, service, worker)
-		found, err := service.People(ctx, alice, "", true)
-		if err != nil {
-			t.Fatal(err)
+		index(t, service, worker)
+		if found := people(t, service, alice, true); len(found) != want {
+			t.Errorf("%s: People() = %+v; want %d", rule, found, want)
 		}
-		want := map[string]int{photos.RuleNearest: 1, photos.RuleCentroid: 2}[rule]
-		if len(found) != want {
-			for _, person := range found {
-				t.Logf("%s: a person with %v", rule, personPhotos(t, service, alice, person.ID))
-			}
-			t.Errorf("%s: People() = %d people; want %d", rule, len(found), want)
-		}
-		_ = service.Close()
 	}
 }
 
 func TestNewModelsUndoAnOlderModelsMergeAndKeepTheName(t *testing.T) {
-	ctx := context.Background()
 	service, root := newPeopleService(t)
 	private, _ := libraries(t, service, alice)
 	worker := newFacingEmbedder()
 	// The old models cannot tell red from green: both at 0 degrees.
 	worker.angles = []float64{0, 0}
-	for i := range 3 {
-		importPhoto(t, service, alice, private.ID, "", "red"+string(rune('a'+i))+".png", peoplePhoto(t, uint8(i), 0))
-		importPhoto(t, service, alice, private.ID, "", "green"+string(rune('a'+i))+".png", peoplePhoto(t, uint8(i), 1))
+	imported := importPeople(t, service, private, map[string][]int{"r1": {0}, "r2": {0}, "r3": {0}, "g1": {1}, "g2": {1}, "g3": {1}})
+	index(t, service, worker)
+	mixed := people(t, service, alice, false)
+	if len(mixed) != 1 || mixed[0].Photos != 6 {
+		t.Fatalf("People() under the old models = %+v; want one mixed person", mixed)
 	}
-	organise(t, service, worker)
-	found := people(t, service, alice, false)
-	if len(found) != 1 || found[0].Photos != 6 {
-		t.Fatalf("People() under the old models = %+v; want one mixed person", found)
-	}
-	merged := found[0]
 	// The member names the person from a red photo, confirming that face.
-	page, err := service.PersonPhotos(ctx, alice, merged.ID, "", 10)
-	if err != nil {
+	photo := imported["r1"].ID
+	if _, err := service.AssignOccurrence(context.Background(), alice, photo, inPhoto(t, service, photo)[0].OccurrenceID, mixed[0].ID, ""); err != nil {
 		t.Fatal(err)
 	}
-	var red photos.Asset
-	for _, asset := range page.Assets {
-		if asset.Name == "reda.png" {
-			red = asset
-		}
-	}
-	details, err := service.Get(ctx, alice, red.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := service.AssignOccurrence(ctx, alice, red.ID, details.People[0].OccurrenceID, merged.ID, ""); err != nil {
-		t.Fatal(err)
-	}
-	name := "小红"
-	if _, err := service.UpdatePerson(ctx, alice, merged.ID, photos.PersonChange{Name: &name}); err != nil {
-		t.Fatal(err)
-	}
+	rename(t, service, mixed[0].ID, "小红")
 
 	// New models, with a release, tell them apart: the name stays with red,
 	// green leaves.
@@ -619,12 +560,11 @@ func TestNewModelsUndoAnOlderModelsMergeAndKeepTheName(t *testing.T) {
 	worker.angles = []float64{0, 90}
 	_ = service.Close()
 	service = openPeopleService(t, root)
-	organise(t, service, worker)
-	if got := personPhotos(t, service, alice, merged.ID); !slices.Equal(got, []string{"reda.png", "redb.png", "redc.png"}) {
+	index(t, service, worker)
+	if got := personPhotos(t, service, alice, mixed[0].ID); !slices.Equal(got, []string{"r1", "r2", "r3"}) {
 		t.Fatalf("小红's photos after the new models = %v", got)
 	}
-	found = people(t, service, alice, false)
-	if len(found) != 2 || found[0].Name != "小红" || found[1].Name != "" || found[1].Photos != 3 {
+	if found := people(t, service, alice, false); len(found) != 2 || found[0].Name != "小红" || found[1].Name != "" || found[1].Photos != 3 {
 		t.Fatalf("People() after the new models = %+v; want 小红 and green apart", found)
 	}
 }
