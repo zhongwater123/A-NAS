@@ -417,9 +417,9 @@ func (s *Store) readVenus(ctx context.Context, q venusQueryer, owner, id string)
 			return nil, err
 		}
 	}
-	var kept venusSettingsKept
-	if err := json.Unmarshal([]byte(row.Settings), &kept); err != nil {
-		return nil, fmt.Errorf("project %s settings: %w", id, err)
+	kept, err := venusSettingsOf(row)
+	if err != nil {
+		return nil, err
 	}
 	project.settings, project.before, project.recovery = kept.VenusSettings, kept.Before, kept.Recovery
 	// An imported song is read as its analysis stands now, a song of the

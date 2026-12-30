@@ -25,7 +25,15 @@ func VenusStylePrompt(settings VenusSettings) string {
 	return venusStyleWords[settings.Style]
 }
 
-// VenusPlanning is what a project's style asks of the planning, in the
+// VenusPlanning is what the planning of a project made now is asked: what
+// its style asks, or, of a style not open, what 智能推荐 does
+// (VenusOpenStyle). The project keeps the style it chose.
+func VenusPlanning(settings VenusSettings) JobSettings {
+	settings.Style = VenusOpenStyle(settings.Style)
+	return VenusStylePlanning(settings)
+}
+
+// VenusStylePlanning is what a style asks of the planning, open or not, in the
 // terms a VideoCut job already takes (JobSettings, ai/anas_videocut/ops/
 // brief.py): the style's words are the member's ask, put after the default
 // instruction, and only 时间顺序 keeps the shooting order that instruction
@@ -34,6 +42,6 @@ func VenusStylePrompt(settings VenusSettings) string {
 // ai/anas_videocut/prompts/plan-cutting.md). Both are words in the prompt, not
 // rules of their own (#778). The job that plans a Venus film takes these
 // two fields; the song and the rest are the job's.
-func VenusPlanning(settings VenusSettings) JobSettings {
+func VenusStylePlanning(settings VenusSettings) JobSettings {
 	return JobSettings{Ask: VenusStylePrompt(settings), Chronological: settings.Style == VenusStyleChronological}
 }

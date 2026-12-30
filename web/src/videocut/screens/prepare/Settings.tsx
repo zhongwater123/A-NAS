@@ -302,14 +302,19 @@ export function LengthPicker({ work }: { work: Project }) {
 /**
  * 剪辑风格 (M4-4): the presets only. 自定义 and the words that followed any
  * style are gone from this version (用户 12-11); a project that has them
- * keeps them, and 生成设置 still shows them.
+ * keeps them, and 生成设置 still shows them. A preset the catalog has not
+ * open is greyed and says 未开放 (用户 12-30): aria-disabled, so the keyboard
+ * still reaches it and a screen reader says so.
  */
 export function StylePicker({ work }: { work: Project }) {
   const catalog = useCatalog().data;
   const { settings } = usePrepareScreen();
   const { style } = work.settings;
-  // A saved 自定义 shows the catalog default (用户 12-11, 交叉评审 #1076).
-  const selectedStyle = catalog?.styles.some((item) => item.id === style) ? style : catalog?.defaults.style;
+  // A saved 自定义 (用户 12-11, 交叉评审 #1076) or preset not open shows the
+  // catalog default, which is what the server makes the film as.
+  const selectedStyle = catalog?.styles.some((item) => item.open && item.id === style)
+    ? style
+    : catalog?.defaults.style;
   return (
     <section className={styles.setting} aria-label={messages.style}>
       <h3>{messages.style}</h3>
@@ -320,10 +325,17 @@ export function StylePicker({ work }: { work: Project }) {
             type="button"
             role="radio"
             aria-checked={selectedStyle === item.id}
+            aria-disabled={!item.open || undefined}
             disabled={!editable(work.state)}
-            onClick={() => void settings.set({ style: item.id })}
+            onClick={() => item.open && void settings.set({ style: item.id })}
           >
-            {item.label}
+            <span>{item.label}</span>
+            {!item.open && (
+              <>
+                {" "}
+                <small>{messages.styleNotOpen}</small>
+              </>
+            )}
           </button>
         ))}
       </div>

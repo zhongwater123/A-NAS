@@ -252,8 +252,8 @@
       Other changes are only allowed while importing or pending (project_state, 409 otherwise). Choosing an aspect makes aspectMode manual; aspectMode
       auto has the server set it by the selected files again, so an aspect with aspectMode auto is validation_failed
       (400). length and lengthMode go the same way: choosing a length makes lengthMode manual, auto has the server set it
-      again, and a length with lengthMode auto is validation_failed (400). style is a preset of the catalog or custom;
-      styleText follows any of them. Once generating was asked for the settings are its snapshot, and changing them is
+      again, and a length with lengthMode auto is validation_failed (400). style is an open preset of the catalog or custom;
+      one not open is validation_failed (400). styleText follows any of them. Once generating was asked for the settings are its snapshot, and changing them is
       project_state (409).
     parameters: [{ $ref: "../components/videocut.yaml#/parameters/VideoCutProjectID" }, { $ref: "../components/common.yaml#/parameters/CSRFToken" }]
     requestBody:

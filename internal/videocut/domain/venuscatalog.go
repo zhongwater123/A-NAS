@@ -82,10 +82,19 @@ type VenusCatalogSong struct {
 	Pinned         bool    `json:"pinned"`
 }
 
-// VenusCatalogItem is an aspect or a style (VideoCutCatalogItem).
+// VenusCatalogItem is an aspect (VideoCutCatalogItem).
 type VenusCatalogItem struct {
 	ID    string `json:"id"`
 	Label string `json:"label"`
+}
+
+// VenusCatalogStyle is a style preset (VideoCutCatalogStyle). One not Open
+// is shown as 未开放: no project can choose it, and one that chose it before
+// is planned as the default (VenusOpenStyle).
+type VenusCatalogStyle struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+	Open  bool   `json:"open"`
 }
 
 // VenusCatalogDefaults are what a new project starts with.
@@ -99,14 +108,22 @@ type VenusCatalogDefaults struct {
 type VenusCatalog struct {
 	Songs    []VenusCatalogSong   `json:"songs"`
 	Aspects  []VenusCatalogItem   `json:"aspects"`
-	Styles   []VenusCatalogItem   `json:"styles"`
+	Styles   []VenusCatalogStyle  `json:"styles"`
 	Defaults VenusCatalogDefaults `json:"defaults"`
 }
 
-// The aspects (M4-2) and style presets (M4-4) a film can take.
+// The aspects (M4-2) and style presets (M4-4) of the catalog. Which styles
+// are open is said here alone: the server and the page both go by it. Only
+// 智能推荐 is, as the others' effect was never compared on real footage
+// (docs/decisions/2026-12-30-venus-styles-not-open.md).
 var (
 	VenusAspects = []VenusCatalogItem{{VenusLandscape, "横屏 16:9"}, {VenusPortrait, "竖屏 9:16"}}
-	VenusStyles  = []VenusCatalogItem{{VenusStyleSmart, "智能推荐"}, {VenusStylePeople, "人物优先"}, {VenusStyleScenery, "风景优先"}, {VenusStyleChronological, "时间顺序"}}
+	VenusStyles  = []VenusCatalogStyle{
+		{ID: VenusStyleSmart, Label: "智能推荐", Open: true},
+		{ID: VenusStylePeople, Label: "人物优先"},
+		{ID: VenusStyleScenery, Label: "风景优先"},
+		{ID: VenusStyleChronological, Label: "时间顺序"},
+	}
 )
 
 // VenusBuiltinSong is a song of the catalog with what a project needs of it.
@@ -289,9 +306,19 @@ func (c *VenusSongs) Initial() VenusBuiltinSong {
 	return song
 }
 
-// VenusStyle reports whether style is a preset of the catalog or custom.
+// VenusStyle reports whether a project can choose style: an open preset of
+// the catalog, or custom.
 func VenusStyle(style string) bool {
-	return style == VenusStyleCustom || slices.ContainsFunc(VenusStyles, func(item VenusCatalogItem) bool { return item.ID == style })
+	return style == VenusStyleCustom || VenusOpenStyle(style) == style
+}
+
+// VenusOpenStyle is the preset a project whose settings name style is planned
+// by: style itself while it is open, else 智能推荐, the default.
+func VenusOpenStyle(style string) string {
+	if slices.ContainsFunc(VenusStyles, func(item VenusCatalogStyle) bool { return item.Open && item.ID == style }) {
+		return style
+	}
+	return VenusStyleSmart
 }
 
 // Limits of a song, built in or imported (docs/specs/venus-start-prepare.md,

@@ -259,7 +259,7 @@ describe("生成设置", () => {
     expect(await within(length).findAllByRole("radio")).toHaveLength(3);
   });
 
-  it("shows the four styles without 自定义 or words (M4-4, 用户 12-11)", async () => {
+  it("offers 智能推荐 alone, the other three greyed as 未开放 (用户 12-30)", async () => {
     await open();
     const style = screen.getByRole("region", { name: "剪辑风格" });
     expect(await within(style).findByRole("radio", { name: "智能推荐" })).toHaveAttribute("aria-checked", "true");
@@ -267,11 +267,26 @@ describe("生成设置", () => {
       within(style)
         .getAllByRole("radio")
         .map((radio) => radio.textContent),
-    ).toEqual(["智能推荐", "人物优先", "风景优先", "时间顺序"]);
+    ).toEqual(["智能推荐", "人物优先 未开放", "风景优先 未开放", "时间顺序 未开放"]);
     expect(within(style).queryByRole("textbox")).toBeNull();
-    await userEvent.click(within(style).getByRole("radio", { name: "人物优先" }));
-    await waitFor(() => expect(fake.project(workId).settings.style).toBe("people"));
-    expect(within(style).getByRole("radio", { name: "人物优先" })).toHaveAttribute("aria-checked", "true");
+    const smart = within(style).getByRole("radio", { name: "智能推荐" });
+    expect(smart).not.toHaveAttribute("aria-disabled");
+    const change = vi.spyOn(fake, "settings");
+    for (const name of ["人物优先 未开放", "风景优先 未开放", "时间顺序 未开放"]) {
+      const closed = within(style).getByRole("radio", { name });
+      expect(closed).toHaveAttribute("aria-disabled", "true");
+      expect(closed).toHaveAttribute("aria-checked", "false");
+      await userEvent.click(closed);
+      // The keyboard reaches it, and pressing it does nothing either.
+      closed.focus();
+      expect(closed).toHaveFocus();
+      await userEvent.keyboard("{Enter} ");
+    }
+    // One that can be chosen goes through, and nothing did before it.
+    await userEvent.click(smart);
+    await waitFor(() => expect(change).toHaveBeenCalled());
+    expect(change.mock.calls).toEqual([[workId, { style: "smart" }]]);
+    expect(smart).toHaveAttribute("aria-checked", "true");
   });
 
   it("shows the film's length while the catalog is not in (交叉评审)", async () => {
@@ -294,12 +309,22 @@ describe("生成设置", () => {
     expect(fake.project(workId).settings).toMatchObject(saved);
   });
 
+  it("shows 智能推荐 for a style chosen before it was closed, and keeps it (用户 12-30)", async () => {
+    fake.project(workId).settings.style = "scenery";
+    await open();
+    const style = screen.getByRole("radiogroup", { name: "剪辑风格" });
+    expect(await within(style).findByRole("radio", { name: "智能推荐" })).toHaveAttribute("aria-checked", "true");
+    expect(within(style).getByRole("radio", { name: /风景优先/ })).toHaveAttribute("aria-checked", "false");
+    expect(fake.project(workId).settings.style).toBe("scenery");
+  });
+
   it("reads only once generating was asked for", async () => {
     fake.generate(workId, "g");
     fake.interrupt(workId);
     await open();
     expect(await screen.findByRole("radio", { name: "竖屏 9:16" })).toBeDisabled();
-    expect(screen.getByRole("radio", { name: "人物优先" })).toBeDisabled();
+    expect(screen.getByRole("radio", { name: "智能推荐" })).toBeDisabled();
+    expect(screen.getByRole("radio", { name: /人物优先/ })).toBeDisabled();
     expect(screen.getByRole("radio", { name: /一段主歌/ })).toBeDisabled();
     expect(screen.queryByRole("button", { name: "音乐库" })).toBeNull();
   });

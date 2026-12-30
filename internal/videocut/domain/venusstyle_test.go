@@ -12,6 +12,8 @@ import (
 func TestTheStyleIsWordsForThePlanningModel(t *testing.T) {
 	// 智能推荐 says nothing, and 时间顺序 keeps the shooting order instead
 	// (VenusPlanning).
+	// What a style says is held to whether it is open or not, so that opening
+	// one takes only its Open.
 	for _, style := range domain.VenusStyles {
 		said := domain.VenusStylePrompt(domain.VenusSettings{Style: style.ID})
 		quiet := style.ID == domain.VenusStyleSmart || style.ID == domain.VenusStyleChronological
@@ -36,9 +38,9 @@ func TestTheStyleIsWordsForThePlanningModel(t *testing.T) {
 	}
 }
 
-// The style's planning fields, as the compute Worker's tests read them too
-// (ai/tests/test_videocut_worker.py): the same sample on both sides of the
-// plan_brief request (docs/development/testing.md, 跨进程契约).
+// The planning fields each style asks for, open or not, and those a project
+// made now is planned by: a style not open plans as 智能推荐, though the
+// project keeps it (用户 2026-12-30).
 func TestTheStyleIsTheAskOfThePlanningJob(t *testing.T) {
 	raw, err := os.ReadFile("testdata/venus-style-planning.json")
 	if err != nil {
@@ -57,9 +59,13 @@ func TestTheStyleIsTheAskOfThePlanningJob(t *testing.T) {
 	covered := map[string]bool{}
 	for _, sample := range samples {
 		covered[sample.Settings.Style] = true
-		got := domain.VenusPlanning(sample.Settings)
+		got := domain.VenusStylePlanning(sample.Settings)
 		if got.Ask != sample.Planning.Ask || got.Chronological != sample.Planning.Chronological {
-			t.Errorf("%+v plans as %q, %v; the sample says %+v", sample.Settings, got.Ask, got.Chronological, sample.Planning)
+			t.Errorf("%+v asks for %q, %v; the sample says %+v", sample.Settings, got.Ask, got.Chronological, sample.Planning)
+		}
+		// Only 智能推荐 is open, and it asks for nothing.
+		if now := domain.VenusPlanning(sample.Settings); now.Ask != "" || now.Chronological {
+			t.Errorf("%+v plans as %q, %v", sample.Settings, now.Ask, now.Chronological)
 		}
 	}
 	for _, style := range domain.VenusStyles {
@@ -69,5 +75,23 @@ func TestTheStyleIsTheAskOfThePlanningJob(t *testing.T) {
 	}
 	if !covered[domain.VenusStyleCustom] {
 		t.Error("the sample has no custom")
+	}
+}
+
+func TestOnlySmartIsOpenAndTheDefaultIs(t *testing.T) {
+	for _, style := range domain.VenusStyles {
+		if open := style.ID == domain.VenusStyleSmart; style.Open != open || domain.VenusStyle(style.ID) != open {
+			t.Errorf("%s: open %v, can be chosen %v", style.ID, style.Open, domain.VenusStyle(style.ID))
+		}
+		if got := domain.VenusOpenStyle(style.ID); got != domain.VenusStyleSmart {
+			t.Errorf("%s is planned as %s", style.ID, got)
+		}
+	}
+	// A new project starts with a style it could choose.
+	if style := domain.DefaultVenusSettings().Style; !domain.VenusStyle(style) {
+		t.Errorf("a new project starts with %s", style)
+	}
+	if !domain.VenusStyle(domain.VenusStyleCustom) || domain.VenusStyle("fast") {
+		t.Error("custom is refused, or a style the catalog does not have taken")
 	}
 }

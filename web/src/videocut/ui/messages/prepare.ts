@@ -100,4 +100,5 @@ export const prepare = {
   },
   recommended: "推荐",
   style: "剪辑风格",
+  styleNotOpen: "未开放",
 } as const;

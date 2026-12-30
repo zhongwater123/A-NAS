@@ -3025,7 +3025,7 @@ export interface paths {
         head?: never;
         /**
          * The project name, aspect, length, style, or one of the catalog's songs (M4), saved as they change. An id the catalog does not have is validation_failed (400)
-         * @description Send name alone to rename in any state. The name is trimmed, nonblank and need not be unique. Other changes are only allowed while importing or pending (project_state, 409 otherwise). Choosing an aspect makes aspectMode manual; aspectMode auto has the server set it by the selected files again, so an aspect with aspectMode auto is validation_failed (400). length and lengthMode go the same way: choosing a length makes lengthMode manual, auto has the server set it again, and a length with lengthMode auto is validation_failed (400). style is a preset of the catalog or custom; styleText follows any of them. Once generating was asked for the settings are its snapshot, and changing them is project_state (409).
+         * @description Send name alone to rename in any state. The name is trimmed, nonblank and need not be unique. Other changes are only allowed while importing or pending (project_state, 409 otherwise). Choosing an aspect makes aspectMode manual; aspectMode auto has the server set it by the selected files again, so an aspect with aspectMode auto is validation_failed (400). length and lengthMode go the same way: choosing a length makes lengthMode manual, auto has the server set it again, and a length with lengthMode auto is validation_failed (400). style is an open preset of the catalog or custom; one not open is validation_failed (400). styleText follows any of them. Once generating was asked for the settings are its snapshot, and changing them is project_state (409).
          */
         patch: operations["updateVideoCutSettings"];
         trace?: never;
@@ -9750,12 +9750,18 @@ export interface components {
             id: string;
             label: string;
         };
+        VideoCutCatalogStyle: {
+            id: string;
+            label: string;
+            /** @description Whether a project can choose it. One not open is shown as 未开放; a project that chose it before keeps it, and is made as the default style from now on. */
+            open: boolean;
+        };
         VideoCutCatalog: {
             /** @description The songs VideoCut has (M4-1), 10 to 20 once all are in: the default first, then as the installed catalog lists them. */
             songs: components["schemas"]["VideoCutCatalogSong"][];
             aspects: components["schemas"]["VideoCutCatalogItem"][];
             /** @description The presets (M4-4): 智能推荐, 人物优先, 风景优先, 时间顺序. 自定义 is not one of them: its id is custom. */
-            styles: components["schemas"]["VideoCutCatalogItem"][];
+            styles: components["schemas"]["VideoCutCatalogStyle"][];
             /** @description What a new project starts with. */
             defaults: {
                 /** @description A builtin song's id. */
@@ -9953,7 +9959,7 @@ export interface components {
              * @enum {string}
              */
             aspectMode: "auto" | "manual";
-            /** @description A style's id from the catalog, or custom: styleText then says what the member wants. */
+            /** @description A style's id from the catalog, or custom: styleText then says what the member wants. One the catalog has not open, chosen before it was closed, is kept here; what is made from now on is made as the catalog's default style. */
             style: string;
             /** @description The member's own words, put after the chosen preset's sentence whatever the style; with custom they are all the style says, and empty, it is as 智能推荐. */
             styleText?: string;
@@ -10875,6 +10881,7 @@ export type WorkspaceMemberList = components['schemas']['WorkspaceMemberList'];
 export type WorkspaceTransferSaved = components['schemas']['WorkspaceTransferSaved'];
 export type VideoCutCatalogSong = components['schemas']['VideoCutCatalogSong'];
 export type VideoCutCatalogItem = components['schemas']['VideoCutCatalogItem'];
+export type VideoCutCatalogStyle = components['schemas']['VideoCutCatalogStyle'];
 export type VideoCutCatalog = components['schemas']['VideoCutCatalog'];
 export type VideoCutProjectState = components['schemas']['VideoCutProjectState'];
 export type VideoCutProgress = components['schemas']['VideoCutProgress'];

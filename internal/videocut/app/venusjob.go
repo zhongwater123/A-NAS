@@ -83,8 +83,11 @@ func (s *Store) venusJobFor(ctx context.Context, tx *db.Tx, projectID string) er
 		return err
 	case state == JobFailed:
 		// Tried again: the same job goes on, the steps done with the same
-		// input not done again, its planning counted from none (决策 6). This
+		// input not done again, its planning counted from none (决策 6). The
 		// prepare page discards a failed job if generation inputs change.
+		if err := s.planByOpenStyle(ctx, tx, projectID, jobID); err != nil {
+			return err
+		}
 		if _, err := tx.ReopenVenusJob(ctx, jobID, s.now()); err != nil {
 			return err
 		}
@@ -127,9 +130,9 @@ func (s *Store) venusJobFor(ctx context.Context, tx *db.Tx, projectID string) er
 			return nil
 		}
 	}
-	var kept venusSettingsKept
-	if err := json.Unmarshal([]byte(row.Settings), &kept); err != nil {
-		return fmt.Errorf("project %s settings: %w", projectID, err)
+	kept, err := venusSettingsOf(row)
+	if err != nil {
+		return err
 	}
 	settings := domain.VenusPlanning(kept.VenusSettings)
 	settings.ProjectName = row.Name
@@ -158,6 +161,45 @@ func (s *Store) venusJobFor(ctx context.Context, tx *db.Tx, projectID string) er
 		}
 	}
 	return s.recordGenerationStart(ctx, tx, row, false)
+}
+
+// venusSettingsOf are row's settings as they are kept.
+func venusSettingsOf(row db.VenusProjectRow) (venusSettingsKept, error) {
+	var kept venusSettingsKept
+	if err := json.Unmarshal([]byte(row.Settings), &kept); err != nil {
+		return kept, fmt.Errorf("project %s settings: %w", row.ID, err)
+	}
+	return kept, nil
+}
+
+// planByOpenStyle has failed jobID, about to go on, plan as a job of its
+// project made now would: it may be from before its style was closed
+// (docs/decisions/2026-12-30-venus-styles-not-open.md). A job whose style
+// asks the same is left as it is, and so are its steps' keys. A job not
+// failed keeps what it started with.
+func (s *Store) planByOpenStyle(ctx context.Context, tx *db.Tx, projectID, jobID string) error {
+	row, err := tx.VenusProjectByID(ctx, projectID)
+	if err != nil {
+		return err
+	}
+	kept, err := venusSettingsOf(row)
+	if err != nil {
+		return err
+	}
+	settings, err := jobSettings(ctx, tx, jobID)
+	if err != nil {
+		return err
+	}
+	now := domain.VenusPlanning(kept.VenusSettings)
+	if settings.Ask == now.Ask && settings.Chronological == now.Chronological {
+		return nil
+	}
+	settings.Ask, settings.Chronological = now.Ask, now.Chronological
+	encoded, err := json.Marshal(settings)
+	if err != nil {
+		return err
+	}
+	return tx.SetVenusJobSettings(ctx, jobID, string(encoded))
 }
 
 // startQueuedVenus is 让位 with the job of the project it starts, built in
