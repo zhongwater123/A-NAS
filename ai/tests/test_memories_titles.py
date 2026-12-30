@@ -2,8 +2,6 @@
 
 import dataclasses
 import json
-import os
-import tempfile
 import unittest
 from datetime import date, datetime
 from unittest import mock
@@ -903,42 +901,6 @@ class WriteStoryTest(unittest.TestCase):
             raise OSError("connection refused")
 
         self.assertEqual(titles.write_story(self.story, KEYS, down)["source"], "template")
-
-
-class BlindTest(unittest.TestCase):
-    def test_sheet_hides_the_order_and_score_reads_it_back(self):
-        directory = tempfile.mkdtemp()
-        results = [{"key": f"s{i}", "title": f"模型{i}", "subtitle": "", "source": "model",
-                    "template_title": f"模板{i}", "template_subtitle": ""} for i in range(6)]
-        sheet = os.path.join(directory, "sheet.csv")
-        titles.blind_sheet(results, sheet)
-        import csv
-        with open(sheet, encoding="utf-8", newline="") as file:
-            rows = list(csv.DictReader(file))
-        judged = os.path.join(directory, "judged.csv")
-        with open(judged, "w", encoding="utf-8", newline="") as file:
-            file.write("story,prefer\n")
-            for row in rows:  # always pick the model's title
-                file.write(f"{row['story']},{'A' if row['A'].startswith('模型') else 'B'}\n")
-        score = titles.blind_score(sheet, judged)
-        self.assertEqual((score["version"], score["judged"], score["wins"]), ("model", 6, 6))
-        # The judges' file shows no order; the key file beside it does.
-        with open(sheet, encoding="utf-8", newline="") as file:
-            self.assertEqual(next(csv.reader(file)), ["story", "A", "B"])
-        with open(titles.key_path(sheet), encoding="utf-8", newline="") as file:
-            orders = {row["story"]: row["order"] for row in csv.DictReader(file)}
-        self.assertEqual(set(orders), {f"s{i}" for i in range(6)})
-        self.assertLessEqual(set(orders.values()), {"model-first", "template-first"})
-        # A sheet written before the order moved out still scores from its own column.
-        old = os.path.join(directory, "old.csv")
-        with open(old, "w", encoding="utf-8", newline="") as file:
-            file.write("story,A,B,order\n" + "".join(f"{s},x,y,{o}\n" for s, o in orders.items()))
-        self.assertEqual(titles.blind_score(old, judged)["wins"], 6)
-        # An order it does not know is refused, not counted as a win for B.
-        with open(old, "a", encoding="utf-8", newline="") as file:
-            file.write("s9,x,y,other-first\n")
-        with self.assertRaisesRegex(ValueError, "cannot tell which version is A"):
-            titles.blind_score(old, judged)
 
 
 class LlamaClientTest(unittest.TestCase):

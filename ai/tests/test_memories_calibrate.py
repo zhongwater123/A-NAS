@@ -63,24 +63,6 @@ class CalibrateTest(unittest.TestCase):
         self.assertEqual({cal.half(k) for k in labels}, {"calibration", "test"})
 
 
-class AgreementTest(unittest.TestCase):
-    def test_spearman_known_values(self):
-        self.assertAlmostEqual(cal.spearman([1, 2, 3, 4, 5], [5, 6, 7, 8, 7])["rho"], 0.8208, places=3)
-        self.assertEqual(cal.spearman([1, 2, 3], [1, 2, 3])["rho"], None)
-        constant = cal.spearman(list(range(100)), [0.5] * 100)  # a scorer that says the same for every photo
-        self.assertEqual((constant["rho"], constant["low"], constant["high"]), (None, None, None))
-        result = cal.spearman(list(range(50)), list(range(50)))
-        self.assertAlmostEqual(result["rho"], 1.0)
-        self.assertLessEqual(result["low"], result["rho"])
-
-    def test_pair_agreement_skips_missing_and_ties(self):
-        scores = {"a": 0.9, "b": 0.1, "c": 0.5, "d": 0.5}
-        # prefer names the first (a) or second (b) photo of the pair.
-        pairs = [("a", "b", "a"), ("b", "a", "b"), ("a", "b", "b"), ("c", "d", "a"), ("a", "x", "a")]
-        result = cal.pair_agreement(scores, pairs)
-        self.assertEqual((result["judged"], result["agree"]), (3, 2))
-
-
 class FilesTest(unittest.TestCase):
     def test_csv_round_trip_and_report(self):
         directory = tempfile.mkdtemp()

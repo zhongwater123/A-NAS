@@ -61,16 +61,9 @@ MAX_COS = 0.95  # V1 hard line: no two picks closer than this (near copies were 
 # R2: a gap this long splits a day into scenes (照片不该放在一起). 3 h until 2026-12-09;
 # an owner's recheck of the 1.5 h stories of her library (the library with most
 # 照片不该放在一起 marks) found 31 of 34 right, against 25 of 30 known at 3 h.
+# Splitting where the photos change as well was not clearly better, so it was dropped
+# (docs/research/photo-memories-offline-experiment.md, 阶段 2).
 SCENE_GAP_HOURS = 1.5
-# R2 by time and content (2026-12-07): a gap of SCENE_SHORT hours or more splits
-# when the photos change more than SCENE_RANK of the library's own within-day
-# changes do; a gap of SCENE_LONG hours or more always splits. On the stage-2
-# boundary labels it beats any fixed gap on both libraries (r1-scene-cut-sweep),
-# F1 0.53 / 0.41 against 0.30 / 0.33 at 3 h, but it cuts more: camroll's on this
-# day falls to 617 (675 at 3 h). An option for now; 3 h stays the rule.
-SCENE_SHORT, SCENE_RANK, SCENE_LONG = 1.0, 0.6, 4.0
-SCENE_K = 3  # photos each side whose mean vectors are compared (memories_boundaries.K)
-SCENE_MIN_GAP = 1 / 3  # hours: the within-day gaps stage 2 asked about, and the scale's sample
 S3_DOC_LINE = 0.72  # S3: document score at or above this leaves the photo out
 MIN_SHOWN_PICKS = 3  # under the hard line a story with fewer picks is not shown
 # R6 by shared photos: a story sharing any picked photo with one shown in the last
@@ -150,66 +143,12 @@ def build_story(kind, key, members, photos, scores, anchor, max_cos=None, phash_
             "pick_index": picks, "cover": photos[cover].key, "content": content}
 
 
-def visual_change(members, photos, j, k=SCENE_K):
-    """1 - cosine of the mean vectors of up to `k` members before position `j` and
-    `k` from it (members sorted by time); None when either side has no vector."""
-    before = [photos[i].vector for i in members[max(0, j - k):j] if photos[i].vector is not None]
-    after = [photos[i].vector for i in members[j:j + k] if photos[i].vector is not None]
-    if not before or not after:
-        return None
-    a, b = np.mean(before, 0), np.mean(after, 0)
-    return 1 - float(a @ b / (np.linalg.norm(a) * np.linalg.norm(b)))
-
-
-def change_scale(photos):
-    """The library's visual changes at every within-day gap of SCENE_MIN_GAP hours
-    or more, sorted: a change is judged against the owner's own photos, since
-    the same change line does not carry from one library to another."""
-    days = defaultdict(list)
-    for i, p in enumerate(photos):
-        if p.taken_at is not None:
-            days[recall.story_day(p.taken_at)].append(i)
-    values = []
-    for members in days.values():
-        members.sort(key=lambda i: (photos[i].taken_at, photos[i].key))
-        for j in range(1, len(members)):
-            gap = (photos[members[j]].taken_at - photos[members[j - 1]].taken_at).total_seconds() / 3600
-            if gap >= SCENE_MIN_GAP:
-                change = visual_change(members, photos, j)
-                if change is not None:
-                    values.append(change)
-    return np.sort(np.array(values, dtype=np.float64))
-
-
-class ContentCut:
-    """R2 by time and content: split at a gap of `long` hours or more, or of `short`
-    hours or more where the visual change ranks at `rank` or above in `scale`.
-    A gap without a change (no vectors, or no scale) splits at SCENE_GAP_HOURS."""
-
-    def __init__(self, scale, short=SCENE_SHORT, rank=SCENE_RANK, long=SCENE_LONG):
-        self.scale, self.short, self.rank, self.long = scale, short, rank, long
-
-    def __call__(self, members, photos, j):
-        gap = (photos[members[j]].taken_at - photos[members[j - 1]].taken_at).total_seconds() / 3600
-        if gap >= self.long:
-            return True
-        if gap < self.short:
-            return False
-        change = visual_change(members, photos, j)
-        if change is None or not len(self.scale):
-            return gap >= SCENE_GAP_HOURS
-        return np.searchsorted(self.scale, change, side="left") / len(self.scale) >= self.rank
-
-
-def scenes(members, photos, gap_hours, cut=None):
+def scenes(members, photos, gap_hours):
     """Member indexes (sorted by capture time) split where two neighbours are at
-    least `gap_hours` apart, or, with `cut` (a ContentCut), where it says so."""
+    least `gap_hours` apart."""
     out = []
     for j, i in enumerate(members):
-        if cut is not None:
-            split = j > 0 and cut(members, photos, j)
-        else:
-            split = j > 0 and (photos[i].taken_at - photos[members[j - 1]].taken_at).total_seconds() >= gap_hours * 3600
+        split = j > 0 and (photos[i].taken_at - photos[members[j - 1]].taken_at).total_seconds() >= gap_hours * 3600
         if out and not split:
             out[-1].append(i)
         else:
@@ -217,13 +156,13 @@ def scenes(members, photos, gap_hours, cut=None):
     return out
 
 
-def one_scene(members, photos, scores, gap_hours, cut=None):
+def one_scene(members, photos, scores, gap_hours):
     """R2 on one day: the scene with the largest sum of K1 scores. Owners marked
     whole-day stories that jump from a station to a bar as 照片不该放在一起. A scene
     too small for a story is not topped up from another scene (the caller drops
     the day): on the 106 answers, topping up put back 4 of the 11 marked stories."""
     members = sorted(members, key=lambda i: (photos[i].taken_at, photos[i].key))
-    return max(scenes(members, photos, gap_hours, cut), key=lambda g: sum(scores[i] for i in g))
+    return max(scenes(members, photos, gap_hours), key=lambda g: sum(scores[i] for i in g))
 
 
 def s3_reason(photo, doc_line=S3_DOC_LINE):
@@ -317,8 +256,7 @@ def standing_entries(photos, weights, stacks, trips, start, kinds=("trip",), max
 
 
 def run_user(photos, weights, stacks, start, days, trips=(), exit=None,
-             after_day=None, max_cos=None, scene_gap=None, scene_content=None, phash_bits=None, burst=None,
-             shared_days=None):
+             after_day=None, max_cos=None, scene_gap=None, phash_bits=None, burst=None, shared_days=None):
     """One library, `days` days from `start`. R6 also compares a candidate with every
     story shown in the last STORY_COOLDOWN days: one that shares half its picks with
     a shown story counts as already shown.
@@ -326,11 +264,9 @@ def run_user(photos, weights, stacks, start, days, trips=(), exit=None,
     it may be shown, or None; every candidate passes it before R6 and V2, so a
     story the member's controls stop frees its slot. `after_day(today, scored,
     chosen)` lets the other surfaces take the day's stories (P1-1). `max_cos` is V1's
-    near-copy line; with `scene_gap` (hours), on this day keeps one scene of the day;
-    `scene_content` (short, rank, long) splits the scenes by time and content
-    instead (ContentCut, against this library's change_scale). `phash_bits` adds
-    V1's composition check to the near-copy line (photos need their pHash), `burst`
-    (seconds, cosine) its burst check (select.near_copies). With `shared_days`, a
+    near-copy line; with `scene_gap` (hours), on this day keeps one scene of the day.
+    `phash_bits` adds V1's composition check to the near-copy line (photos need their
+    pHash), `burst` (seconds, cosine) its burst check (select.near_copies). With `shared_days`, a
     story that shares a picked photo with one shown that day or in the days before
     it (fewer than `shared_days` days ago) is not shown that day.
     K5's sharpness line is the library's median, worked out once for every story."""
@@ -341,7 +277,6 @@ def run_user(photos, weights, stacks, start, days, trips=(), exit=None,
     # filtering and sorting the library again.
     by_day = recall.on_this_day_index(kept)
     by_key = {p.key: i for i, p in enumerate(photos)}
-    cut = ContentCut(change_scale(photos), *scene_content) if scene_content is not None else None
     last_kind, last_story, shown_days, log, recent = {}, {}, 0, [], []
     produced, below = Counter(), defaultdict(set)  # below: distinct stories under the quality line
     for offset in range(days):
@@ -350,8 +285,8 @@ def run_user(photos, weights, stacks, start, days, trips=(), exit=None,
         for year, members in recall.on_this_day(by_day, today).items():
             if len(members) >= MIN_ON_THIS_DAY:
                 indexes = [by_key[p.key] for p in members]
-                if scene_gap is not None or cut is not None:
-                    indexes = one_scene(indexes, photos, scores, scene_gap, cut)
+                if scene_gap is not None:
+                    indexes = one_scene(indexes, photos, scores, scene_gap)
                     if len(indexes) < MIN_ON_THIS_DAY:
                         continue
                 story = build_story("on_this_day", recall.on_this_day_key(today, year), indexes, photos, scores,
@@ -465,9 +400,6 @@ def main():
                         help=f"V1 near-copy hard line (bare flag: {MAX_COS})")
     parser.add_argument("--scene-gap", type=float, nargs="?", const=SCENE_GAP_HOURS, default=None,
                         help=f"on this day keeps one scene; hours that split scenes (bare flag: {SCENE_GAP_HOURS})")
-    parser.add_argument("--scene-content", type=float, nargs="*", default=None, metavar="SHORT RANK LONG",
-                        help=f"on this day keeps one scene split by time and content (bare flag: "
-                             f"{SCENE_SHORT:g} {SCENE_RANK:g} {SCENE_LONG:g})")
     parser.add_argument("--phash", metavar="FILE",
                         help=f"memories_layout's pHash table: with --max-cos, two picks whose hashes differ in at "
                              f"most {layout.PHASH_BITS} bits are near copies too")
@@ -484,10 +416,6 @@ def main():
     parser.add_argument("--standing", action="store_true",
                         help="write every standing trip story with its picks instead of running the days")
     args = parser.parse_args()
-    if args.scene_content is not None:
-        if args.scene_content and len(args.scene_content) != 3:
-            parser.error("--scene-content takes SHORT RANK LONG, or nothing for the defaults")
-        args.scene_content = tuple(args.scene_content) or (SCENE_SHORT, SCENE_RANK, SCENE_LONG)
     if args.phash and args.max_cos is None:
         parser.error("--phash is part of V1's hard line: pass --max-cos with it")
     blocked = read_blocked(args.blocked) if args.blocked else set()
@@ -509,8 +437,7 @@ def main():
     weights = dict(select.WEIGHTS)
     head = importance_head.load_head(args.head) if args.head else None
     report, all_logs = {"weights": weights, "max_cos": args.max_cos, "scene_gap": args.scene_gap,
-                        "scene_content": args.scene_content, "phash_bits": phash_bits, "burst": burst, "shared_days": args.shared,
-                        "s3": args.s3,
+                        "phash_bits": phash_bits, "burst": burst, "shared_days": args.shared, "s3": args.s3,
                         "users": {}}, []
     for user, photos in sorted(load_photos(table, vectors).items()):
         photos = drop_blocked(photos, blocked)
@@ -531,8 +458,7 @@ def main():
                 max_cos=args.max_cos, phash_bits=phash_bits, burst=burst))
             continue
         summary, log = run_user(photos, weights, stacks_by_user.get(user, []), start, 365, trips_by_user.get(user, []),
-                                max_cos=args.max_cos, scene_gap=args.scene_gap,
-                                scene_content=args.scene_content, phash_bits=phash_bits, burst=burst,
+                                max_cos=args.max_cos, scene_gap=args.scene_gap, phash_bits=phash_bits, burst=burst,
                                 shared_days=args.shared)
         report["users"][user] = summary
         all_logs.extend(dict(entry, user=user) for entry in log)
@@ -542,8 +468,7 @@ def main():
         f"-ph{phash_bits}" if phash_bits is not None else "") + (
         f"-burst{burst[0]}s{burst[1]:g}" if burst is not None else "") + (
         f"-share{args.shared}" if args.shared else "") + (
-        f"-gap{args.scene_gap:g}" if args.scene_gap is not None else "") + (
-        "-scene{:g},{:g},{:g}".format(*args.scene_content) if args.scene_content is not None else "")
+        f"-gap{args.scene_gap:g}" if args.scene_gap is not None else "")
     prefix = "" if args.set == "camroll" else f"{args.set}-"
     if args.standing:
         path = os.path.join(RUNS, f"{prefix}standing-trips-card" + ("-head" if args.head else "")

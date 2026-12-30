@@ -244,28 +244,6 @@ class OwnerReviewRulesTest(unittest.TestCase):
         # a scene too small for a story is not topped up from another one
         self.assertEqual(pipeline.one_scene([0, 1, 6, 7, 8], photos, [5.0, 5.0] + [0] * 4 + [1.0] * 3, 3.0), [0, 1])
 
-    def test_content_cut_splits_where_the_photos_change(self):
-        a, b = [1, 0, 0, 0], [0, 1, 0, 0]
-        day = datetime(2023, 3, 3)
-        stamps = [(9, a), (9.1, a), (9.2, a),          # same content after 1.3 h: no split
-                  (10.5, a), (10.6, a), (10.7, a),     # changed content after 1.3 h: split
-                  (12, b), (12.1, b), (12.2, b),       # same content after 4.8 h (>= long): split
-                  (17, b), (17.1, b), (17.2, b)]
-        photos = [self.photo(f"u/{i}", day + timedelta(hours=h), v) for i, (h, v) in enumerate(stamps)]
-        cut = pipeline.ContentCut(np.linspace(0, 1, 11))
-        self.assertEqual([len(g) for g in pipeline.scenes(list(range(12)), photos, None, cut)], [6, 3, 3])
-        self.assertEqual([len(g) for g in pipeline.scenes(list(range(12)), photos, 3.0)], [9, 3])
-        # without vectors a gap falls back to SCENE_GAP_HOURS
-        bare = [Photo(p.key, "u", p.taken_at) for p in photos]
-        self.assertEqual([len(g) for g in pipeline.scenes(list(range(12)), bare, None, cut)], [9, 3])
-
-    def test_change_scale_samples_within_day_gaps_of_20_minutes_or_more(self):
-        day = datetime(2023, 3, 3, 9)
-        photos = [self.photo(f"u/{i}", day + timedelta(minutes=m), [1, i % 2 * 0.5])
-                  for i, m in enumerate((0, 5, 40, 45, 120))]
-        photos.append(self.photo("u/next", datetime(2023, 3, 4, 9), [0, 1]))  # another day: no gap
-        self.assertEqual(len(pipeline.change_scale(photos)), 2)
-
     def test_a_run_with_the_rules_shows_one_scene_per_day(self):
         rng = np.random.default_rng(3)
         photos = [self.photo(f"u/{h}-{i}", datetime(2023, 3, 3, h, 5 * i), rng.normal(size=8))

@@ -13,8 +13,7 @@ and a cap on parallel connections bound the run.
 The reader is written out here instead of using SQLite itself (root AGENTS.md asks for
 the reason): opening a remote file with the library needs a custom VFS, which Python's
 sqlite3 does not offer; apsw does, but it would be a new binary dependency for a one-off
-extraction, and memories_yfcc_scan reads leaf pages out of byte ranges that are not a
-database SQLite would open. It reads two page types of one known file, and
+extraction. It reads two page types of one known file, and
 tests/test_memories_yfcc.py fuzzes it: flipped bytes and cut files either read or raise
 the parser's own errors, within the byte budget.
 

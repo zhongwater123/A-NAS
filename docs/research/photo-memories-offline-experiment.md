@@ -1,7 +1,7 @@
 # 相册回忆的选型与离线实验
 
 > 状态：离线实验进行中（8 个阶段完成 6 个）；代码进入 `ai/eval/`，相册服务里没有任何实现  
-> 更新日期：2026-12-24（进度截至 2026-12-09）  
+> 更新日期：2026-12-25（进度截至 2026-12-09）  
 > 适用范围：EmbeddingGemma 2 图像向量（512 px 缩略图）、本机 Qwen3.5-4B（照片描述与标题）；公开数据 CUFED 镜像、camroll-yfcc20、PhotoBench，以及同事自愿上传到实验 NAS 的团队图库  
 > 关联：[回忆方案（draft）](../specs/photo-memories.md)、[团队图库主人评审分析](photo-memories-owner-review-2026-12.md)、[开源借鉴调研](photo-memories-prior-art.md)、[精读与新玩法](photo-memories-feature-review.md)、[重要性小头](photo-importance-head.md)
 
@@ -127,6 +127,17 @@
 - 用另一套独立标注复核：AlbumBench 上随机 0.614、提示词美学分 0.607、小头 0.729，放进 K1 后 0.721。
 - 限制：小头在 CUFED 上训练和验证，是同分布内的成绩，美学模型都是零样本；家庭随手拍上要另外验证。训练与评估的细节见[重要性小头](photo-importance-head.md)。
 
+换成 CUFED 论文的口径看量级（2026-12-03）：每个相册把人工分最高的 5% 或 10% 当作重要照片，算平均精度（MAP）。
+
+| 打分方法 | MAP@5% | MAP@10% |
+| --- | --- | --- |
+| 随机 | 0.118 | 0.168 |
+| 提示词美学分 | 0.130 | 0.201 |
+| LAION 美学头 | 0.152 | 0.214 |
+| 重要性小头（按相册交叉验证） | **0.257** | **0.340** |
+
+论文在自己的 479 个测试相册上，MAP@5% 是随机 0.122、美学模型 0.139、Pre-SVM 0.252、集成 0.305、人 0.328。镜像只有 133 个测试相册，所以只能比量级，不算复现。算这张表的脚本没有留在仓库，要重做时看 [#1386](https://github.com/zhongwater123/A-NAS/pull/1386)。
+
 美学与画质模型的比较（40 个抽样相册、1,585 张；“加在小头上”是和小头一起放进 K1 交叉验证、与只用小头相比的差）：
 
 | 候选 | 单用：重要度 | 单用：主题评分 | 加在小头上：重要度 | 加在小头上：主题评分 |
@@ -177,6 +188,20 @@ Qwen3.5-4B 美学打分器是同事训练的发行包 `qwen35-4b-aesthetic-score
 
 验证库上候选规则和固定 1 小时一样，精确率只有 0.22，会把一天切得太碎，所以照旧用 6 小时。画面内容变化的区分度（AUC）在第一个库是 0.76，在验证库后半段只有 0.57：那一段更像摄影作品，不是叙事型的照片流。
 
+那年今日把一天切成几段（R2）时，另试过一种按时间加画面内容的规则：间隔 1 小时以上、画面变化又在本人图库里排前 40% 就切，间隔 4 小时以上一定切。它没有明显更好，所以没有采用，代码也已删掉。同一批标注上的 F1（2026-12-25 重算）：
+
+| 切法 | 定参数的库 | 验证库 |
+| --- | --- | --- |
+| 固定 3 小时（2026-12-07 至 12-09 用） | 0.30 | 0.33 |
+| 固定 1.5 小时（现行） | 0.43 | 0.31 |
+| 固定 1 小时 | 0.49 | 0.34 |
+| 时间加内容，参数就在这两个库上挑 | 0.53 | 0.41 |
+| 时间加内容，参数在另一个库上挑 | 0.48 | 0.36 |
+
+- 第四行是用同一批标注挑参数又打分，偏高，不能当证据。换一个库挑参数后（第五行），比现行的 1.5 小时高 0.05，和 1 小时打平；这四个差值的 95% 区间都包含 0。
+- 它切得更碎：和 3 小时比，一年模拟里 camroll 的那年今日 675 → 617 个，团队图库 85 → 80 个。
+- 现行的 1.5 小时不是按这张表选的，是图库主人复看后定的（见[主人评审明细](photo-memories-owner-review-2026-12.md#修正后的估算)）。
+
 ### 阶段 5：生成
 
 - 照片描述：173/180 正确（96%，下限 0.93）；51 个故事各有三个标题（带描述、不带描述、模板），盲选时 42 个选了带描述的。
@@ -200,7 +225,7 @@ Qwen3.5-4B 美学打分器是同事训练的发行包 `qwen35-4b-aesthetic-score
 | 再翻三倍 | 46,821 | 3.9 秒 | 176 MiB |
 
 - 产品里这一遍用单线程跑：NumPy 多线程在 CPU 被抢时会空转，旁边开着模型服务时 2 万张量出 15 秒，限成单线程只要 0.46 秒。
-- 每天只读存好的分数和当天几百张候选的向量，和“每天让向量库对全库重算”结果一样，快几十倍。
+- 每天只读存好的分数和当天几百张候选的向量，和“每天让向量库对全库重算”结果一样，快 31 到 72 倍；和“每天把全部向量读进内存”比，快 4 到 6 倍，主要省的是内存（见本节末的表）。
 - 模型部分（开发机插电、6 线程）：单张照片描述中位 13.7 秒，写一个故事中位 33.9 秒；一个故事约 1.3 分钟，每天最多 3 个约 4 分钟。模型服务的匿名内存约 2.94 GB，和文字识别在实验 NAS 上测的 3.5 GiB 同量级。
 - 开发机是笔记本处理器，这些数只看量级。
 - 原来准备的测量包要把评测照片和向量缓存拷到 NAS，违反 [`ai/AGENTS.md`](../../ai/AGENTS.md)“数据集与缓存只在开发机，不进仓库、NAS 或发行包”，已连同打包和测量脚本一起删掉，不要再用。
@@ -214,6 +239,24 @@ Qwen3.5-4B 美学打分器是同事训练的发行包 `qwen35-4b-aesthetic-score
 | 10 万张 | 8.3 秒 | 635 MiB |
 
 2026-12-11 第一次量时没有限制线程，记下的 2.4、8.6、39 秒是 NumPy 几个线程的 CPU 时间加在一起，偏大。现在 `memories_cost` 给每次测量设好单线程，并把实际线程数写进结果。
+
+读向量的三种做法，结果一致，开销不同。A 是现在的设计：平时读存好的分数，只取当天 300 张候选的向量；B 每天让 Qdrant 对全库重算；C 每天把全部向量读进内存。
+
+| 照片数 | 做法 | 耗时 | CPU 时间 | 峰值内存 |
+| --- | --- | --- | --- | --- |
+| 15,607 | A | 0.12 秒 | 0.35 秒 | 54 MiB |
+| 15,607 | B | 3.6 秒 | 5.0 秒 | 194 MiB，另加 Qdrant 900 MiB |
+| 15,607 | C | 0.61 秒 | 1.7 秒 | 234 MiB |
+| 46,821 | A | 0.24 秒 | 1.0 秒 | 69 MiB |
+| 46,821 | B | 8.6 秒 | 11.0 秒 | 493 MiB，另加 Qdrant 1,087 MiB |
+| 46,821 | C | 1.1 秒 | 2.8 秒 | 604 MiB |
+| 109,249 | A | 0.27 秒 | 0.90 秒 | 98 MiB |
+| 109,249 | B | 19.7 秒 | 28.5 秒 | 1,132 MiB，另加 Qdrant 2,349 MiB |
+| 109,249 | C | 1.6 秒 | 3.6 秒 | 1,341 MiB |
+
+- 开发机的容器里量，8 个核，每格是 3 次的中位数；大图库是 camroll 20 个合一后复制 3 份和 7 份。A、C 是 2026-11-26 量的；B 是 2026-11-30 合并索引分段后重量的，和长期运行的索引一样，不合并时是 10.0、13.0、29.5 秒。
+- B 从 Python 走 REST，传输比产品里的 gRPC 费，数偏大。A 另外在照片入库时每张多花约 1–3 毫秒。
+- 量这张表的脚本没有留在仓库，要重做时看 [#1386](https://github.com/zhongwater123/A-NAS/pull/1386)。
 
 实验 NAS 上还没跑：要先有 NAS 的开发账号。“载入模型后还剩 1 GiB 内存”那一半也要在 NAS 上量。
 
@@ -272,6 +315,7 @@ Qwen3.5-4B 美学打分器是同事训练的发行包 `qwen35-4b-aesthetic-score
 - 人物（R3）和主题（R4）故事、人物分（K2）、闭眼（S4）、反馈学习（L1–L3）没有在真实数据上评过。
 - 闸门 ③ 没有正式结果；闸门 ① 已测的项目零违反，人物相关的两项（标题里的隐藏人名、真实的隐藏人物标记）未测，还没过完。
 - AADB 上的美学相关性、CEW 上的闭眼阈值没有做；S6 已据选片结果不启用，S4 只用于排序。
+- 从 YFCC100M 另找有出游的用户没有做成，有多少个没有得出。2026-11-19 试扫元数据，原计划读 1 GB，读到 36 MiB 停下：数据页在文件里不按照片 ID 的顺序存放，读一段只得到随机抽样（54,142 行分属 29,958 个用户），拼不出一个人完整的照片流；要拼得读完 65.6 GB，按当时每秒 0.2–0.4 MiB 约 60 小时。出游补测改用了 PhotoBench（见“阶段 5”）。
 - 宝宝月龄（R7）没有定。
 - 没有写任何产品代码，也没有把权重放进模型清单。
 
@@ -287,5 +331,5 @@ Qwen3.5-4B 美学打分器是同事训练的发行包 `qwen35-4b-aesthetic-score
   - 选片：[`memories_cufed.py`](../../ai/eval/memories_cufed.py)、[`importance_head.py`](../../ai/eval/importance_head.py)
   - 切分：[`memories_boundaries.py`](../../ai/eval/memories_boundaries.py)
   - 生成与评审：[`memories_titles.py`](../../ai/eval/memories_titles.py)、[`memories_generate.py`](../../ai/eval/memories_generate.py)、[`memories_judge.py`](../../ai/eval/memories_judge.py)、[`memories_review.py`](../../ai/eval/memories_review.py)
-  - 开销：[`memories_cost.py`](../../ai/eval/memories_cost.py)、[`memories_vector_paths.py`](../../ai/eval/memories_vector_paths.py)、[`memories_synth.py`](../../ai/eval/memories_synth.py)（合成图库）、[`memories_nas_cost.sh`](../../ai/eval/memories_nas_cost.sh)（实验 NAS 上的量法，见“阶段 7”）
+  - 开销：[`memories_cost.py`](../../ai/eval/memories_cost.py)、[`memories_synth.py`](../../ai/eval/memories_synth.py)（合成图库）、[`memories_nas_cost.sh`](../../ai/eval/memories_nas_cost.sh)（实验 NAS 上的量法，见“阶段 7”）
 - 测试：[`ai/tests/test_memories_pipeline.py`](../../ai/tests/test_memories_pipeline.py)、[`test_memories_select.py`](../../ai/tests/test_memories_select.py)、[`test_memories_signals.py`](../../ai/tests/test_memories_signals.py)、[`test_memories_trips.py`](../../ai/tests/test_memories_trips.py)、[`test_memories_titles.py`](../../ai/tests/test_memories_titles.py)、[`test_memories_review.py`](../../ai/tests/test_memories_review.py)、[`test_memories_controls.py`](../../ai/tests/test_memories_controls.py)
