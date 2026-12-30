@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { Shot } from "../api/client";
-import { blendStyles, NO_BLEND, runAt } from "./transitions";
+import { blendStyles, dimmed, litAt, NO_BLEND, runAt } from "./transitions";
 
 const shot = (change: Partial<Shot> = {}): Shot => ({
   slot: 2,
@@ -54,5 +54,44 @@ describe("blendStyles", () => {
     const white = blendStyles("flash", 0.2);
     for (const { filter } of [white.out, white.into]) expect(filter).toMatch(/^contrast\(0\.0\d+\) brightness\(/);
     expect(blendStyles("flash", 1).into).toMatchObject({ opacity: "1", filter: "contrast(1.000) brightness(1.000)" });
+  });
+});
+
+describe("the fade at the film's end", () => {
+  it("takes the last second, or half of a shot under two, counted from where its transition starts", () => {
+    expect([2, 3, 3.25, 3.9, 4, 4.1].map((t) => litAt(shot(), t).toFixed(2))).toEqual([
+      "1.00",
+      "1.00",
+      "0.75",
+      "0.10",
+      "0.00",
+      "0.00",
+    ]);
+    const short = shot({ start: 3 });
+    expect(litAt(short, 3.5)).toBe(1);
+    expect(litAt(short, 3.75)).toBe(0.5);
+    // 0.2 s more before its start: 1.2 s in all, faded over the last 0.6.
+    const blended = shot({ start: 3, transition: { kind: "dissolve", duration: 0.4 } });
+    expect(litAt(blended, 3.4)).toBe(1);
+    expect(litAt(blended, 3.7)).toBeCloseTo(0.5);
+  });
+
+  // The grey shown of a plain 160 of 255, that many frames into the export's
+  // fade of 30, as FFmpeg rendered it.
+  it("is as dark as the export at every step", () => {
+    const exported = [
+      [4, 139],
+      [9, 112],
+      [14, 85],
+      [19, 58],
+      [24, 31],
+      [27, 16],
+      [29, 6],
+    ];
+    for (const [frame, grey] of exported) {
+      const [, brightness] = /^brightness\((.*)\)$/.exec(dimmed(1 - frame / 30)) ?? [];
+      expect(Math.abs(160 * Number(brightness) - grey)).toBeLessThan(1.5);
+    }
+    expect(dimmed(1)).toBe("");
   });
 });

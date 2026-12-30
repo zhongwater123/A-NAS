@@ -1,6 +1,7 @@
-// How the preview draws a transition between two shots, as the export
-// renders it (internal/ffmpegworker, Transition: FFmpeg's fade, smoothleft
-// and fadewhite). Pure functions, for the player (model/player.ts).
+// How the preview draws a transition between two shots and the film's fade
+// to black at its end, as the export renders them (internal/ffmpegworker,
+// Transition: FFmpeg's fade, smoothleft and fadewhite; FadeFrames). Pure
+// functions, for the player (model/player.ts).
 import type { Shot } from "../api/client";
 
 type Kind = NonNullable<Shot["transition"]>["kind"];
@@ -67,4 +68,24 @@ export function blendStyles(kind: Kind, done: number): { out: BlendStyle; into: 
     }
   }
   return { out, into };
+}
+
+// How long the film's last shot fades to black, in seconds: endingFade in
+// internal/videocut/app/render.go.
+const ENDING = 1;
+
+/**
+ * How much of the film's last shot is left of its fade to black t seconds
+ * into the film: 1 until the fade starts, 0 at the end. A shot too short
+ * fades over half of it, counted as the export does, from where its
+ * transition has it come in.
+ */
+export function litAt(shot: Shot, t: number): number {
+  const length = shot.end - shot.start + (shot.transition?.duration ?? 0) / 2;
+  return Math.min(1, Math.max(0, (shot.end - t) / Math.min(ENDING, length / 2)));
+}
+
+/** The filter of a picture faded to lit of itself: evenly, as FFmpeg's fade. */
+export function dimmed(lit: number): string {
+  return lit >= 1 ? "" : `brightness(${lit.toFixed(3)})`;
 }
