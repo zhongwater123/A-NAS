@@ -22,6 +22,14 @@
 | [系统测试](testing.md#系统测试) | 比对检查点和顺序，核对跨场景状态、失败计数、退出状态与清理。循环产生的运行次数要与静态检查点分开 | 普通失败应计入最终结果，前置条件失败应停止。失败或软件包变化时不能留下可用的成功凭证 |
 | 文档 | 逐节核对去向、原锚点、引用和相对链接，列出依据源码修正的内容 | 跑 `make docs-check`，从原入口确认能找到唯一的权威说明 |
 
+## CSS 比对工具怎样选
+
+用项目锁定的 Vite 构建，保留 `css.modules.localsConvention`。先用默认配置检查导出键和运行时引用，再在隔离构建中用 [`getJSON` 与 `generateScopedName`](https://vite.dev/config/shared-options#css-modules)对照映射。给每个入口及局部名分配稳定且互不冲突的标识，保留全局类和组合关系。用 PostCSS 按原顺序比较未压缩产物的规则、嵌套条件和声明。多入口还要核对页面实际加载顺序。
+
+- [设置](../../web/src/settings/settings.module.css)、[影视](../../web/src/media/media.module.css)、[相册](../../web/src/photos/photos.module.css)的纯拆分都改变了默认哈希。稳定标识后，三组导出和有序规则都一致。删除类、改成只导出驼峰名、删除容器查询或调换同优先级规则时，至少一项应报差异。
+- Biome 的 `noDuplicateSelectors` 和 `noDuplicateProperties` 可用于排查重复。相同选择器分段定义不同属性也会被报告，合并前要检查夹在中间的规则。只在临时配置试验，不改变仓库的检查范围。
+- 最后用浏览器验证真实组件。例如在[头像对话框](../../web/src/settings/AvatarDialog.tsx)选择本机图片，检查裁剪框边框和遮罩。仅删除 `cropAreaClassName` 传参，CSS 文件完全不变，Chromium 中边框却从 2px 变为 1px。可用 [Playwright](https://playwright.dev/docs/test-assertions)读取计算样式，无需把整页截图提交进仓库。
+
 ## 关联
 
 - [大改动](large-changes.md)、[评审](review.md)、[测试与验证](testing.md)
