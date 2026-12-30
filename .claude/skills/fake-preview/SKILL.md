@@ -31,7 +31,7 @@ description: 在开发机上启动一套 Fake 模式的 A-NAS 预览栈：模拟
    # Use the same copy lock as the WSL check, but only through the build.
    exec 8>"$locks/$checkout"
    if ! flock -n 8; then echo "waiting for checkout copy $dst"; flock 8; fi
-   rsync -a --delete --exclude .git --exclude web/node_modules --exclude build "$src"/ "$dst"/
+   rsync -a --delete --exclude .git --exclude web/node_modules --exclude /build "$src"/ "$dst"/
    cd "$dst"
    make web-build > "$state/build.log" 2>&1
    go build -o "$state/anas-api" ./cmd/anas-api >> "$state/build.log" 2>&1

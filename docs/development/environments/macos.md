@@ -57,7 +57,7 @@ set -euo pipefail
 . ~/.anas-env
 src=$1 dst=~/anas-check/$(basename "$1")
 mkdir -p "$dst"
-rsync -a --delete --exclude .git --exclude web/node_modules --exclude tools/openapi/node_modules --exclude build \
+rsync -a --delete --exclude .git --exclude web/node_modules --exclude tools/openapi/node_modules --exclude /build \
   --include internal/webui/dist/.keep --exclude 'internal/webui/dist/*' "$src"/ "$dst"/
 cd "$dst"
 # The vector index tests run the pinned Qdrant, as in CI.
@@ -79,7 +79,7 @@ set -euo pipefail
 . ~/.anas-env
 src=$1 dst=~/anas-check/$(basename "$1") state=~/anas-preview/$2
 mkdir -p "$dst" "$state"
-rsync -a --delete --exclude .git --exclude web/node_modules --exclude tools/openapi/node_modules --exclude build \
+rsync -a --delete --exclude .git --exclude web/node_modules --exclude tools/openapi/node_modules --exclude /build \
   --include internal/webui/dist/.keep --exclude 'internal/webui/dist/*' "$src"/ "$dst"/
 cd "$dst"
 make build-binaries > "$state/build.log" 2>&1
