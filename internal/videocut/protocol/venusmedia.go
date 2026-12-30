@@ -2,8 +2,11 @@ package protocol
 
 import (
 	"errors"
+	"fmt"
+	"math"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/accounts"
@@ -73,5 +76,27 @@ func (h *handler) venusProxy(w http.ResponseWriter, r *http.Request, user accoun
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	// No modification time: the contract declares no 304 for it, and a proxy
 	// made again, as after one failed, keeps its address.
-	http.ServeContent(w, r, "", time.Time{}, file)
+	http.ServeContent(w, inPieces(r), "", time.Time{}, file)
+}
+
+// proxyPiece is the most of a proxy one open range is answered with: about
+// four seconds of the video, no more than a browser reads ahead.
+const proxyPiece = 2 << 20
+
+// inPieces ends a range with no end ("bytes=N-", what Chromium asks for a
+// <video>) after proxyPiece. Answered to the end of the file, a long video
+// kept its connection for as long as the browser had read enough of it, and
+// the film page's pictures and song took all six a browser opens to one
+// host over HTTP/1.1: a cut's video, and every other request, waited for
+// seconds. A 206 says what it holds, and the browser asks for the rest when
+// it needs it.
+func inPieces(r *http.Request) *http.Request {
+	from, isOpen := strings.CutSuffix(strings.TrimPrefix(r.Header.Get("Range"), "bytes="), "-")
+	start, err := strconv.ParseInt(from, 10, 64)
+	if !isOpen || err != nil || start < 0 || start > math.MaxInt64-proxyPiece {
+		return r
+	}
+	piece := r.Clone(r.Context())
+	piece.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, start+proxyPiece-1))
+	return piece
 }
