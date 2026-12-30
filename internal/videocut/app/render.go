@@ -35,7 +35,8 @@ const (
 	durationTolerance = 0.1
 	filmFile          = "film.mp4"
 	segmentsFile      = "segments.ts"
-	// endingFade fades the last shot to black, in frames (one second).
+	// endingFade fades the last shot to black, in frames (one second); the
+	// film page's preview fades as long (ENDING, web/src/videocut/lib/transitions.ts).
 	endingFade = domain.FilmRate
 )
 

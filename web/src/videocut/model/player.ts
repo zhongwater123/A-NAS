@@ -29,7 +29,8 @@
 // elements and data (docs/specs/videocut-web-layers.md, step 5).
 import type { ProjectAsset, Shot } from "../api/client";
 import { rateOf, SAME, SLOWEST, shotAt, shotIndexAt, sourceAt } from "../lib/shots";
-import { blendStyles, NO_BLEND, runAt } from "../lib/transitions";
+import { songGain } from "../lib/songFade";
+import { blendStyles, dimmed, litAt, NO_BLEND, runAt } from "../lib/transitions";
 import { projectSongURL, proxyURL, releaseMedia } from "./media";
 
 // A picture this far from where the song says it should be is put back there.
@@ -142,6 +143,7 @@ interface Picture {
   // seek is done, what shows is the shot before (#919 review).
   framed: boolean;
   sentTo?: number; // where in its video it was last sent to wait for its shot (load, comeIn)
+  lit: number; // how much of it the fade at the film's end leaves (darken)
 }
 
 // hasFrame is whether a picture has the frame at its current time loaded.
@@ -341,7 +343,14 @@ export class FilmPlayer {
   /** Gives the player its song and pictures; it answers how to take them back, let go. */
   attach(audio: HTMLAudioElement, ...videos: HTMLVideoElement[]): () => void {
     this.audio = audio;
-    this.pictures = videos.map((element) => ({ element, used: 0, failed: false, framed: false, prefetched: false }));
+    this.pictures = videos.map((element) => ({
+      element,
+      used: 0,
+      failed: false,
+      framed: false,
+      prefetched: false,
+      lit: 1,
+    }));
     const off: (() => void)[] = [];
     const on = (target: EventTarget, type: string, listener: () => void) => {
       target.addEventListener(type, listener);
@@ -349,6 +358,7 @@ export class FilmPlayer {
     };
     on(audio, "timeupdate", () => this.tick());
     on(audio, "ended", () => this.finish());
+    on(audio, "seeked", () => this.level());
     // A song that cannot be loaded, or breaks off as it plays, is told now,
     // paused or not (PRD A.3: 配乐加载或播放失败); play pressed on it later
     // is refused and told again.
@@ -439,6 +449,7 @@ export class FilmPlayer {
     if (!before || before.workId !== film.workId || before.songFrom !== film.songFrom) {
       this.seek(this.store.get().playhead);
     } else {
+      this.level();
       this.show(this.written, true);
     }
   }
@@ -592,7 +603,23 @@ export class FilmPlayer {
   // written, and it would seek the song back to it.
   private write(t: number) {
     this.written = t;
+    this.level();
     this.store.set({ playhead: t, ...this.turnTo(t) });
+  }
+
+  // level sets how loud the song is where the playhead is. It is written with
+  // every playhead, so a hidden page, which draws no frames, still fades by
+  // the song's timeupdate, some four times a second. The element's own volume
+  // leaves the song's clock alone, which Web Audio's output would add a delay
+  // to. A seek may let a little of the place left be heard: quieter is set at
+  // once, louder only once the seek is done. Muting is the element's muted,
+  // not touched here.
+  private level() {
+    const { audio, film } = this;
+    if (!audio || !film) return;
+    const gain = songGain(this.written, film.duration);
+    if (audio.seeking && gain > audio.volume) return;
+    audio.volume = gain;
   }
 
   // turnTo is the change that shows the playhead's part on the shot track
@@ -762,6 +789,33 @@ export class FilmPlayer {
     const styles = blendStyles(transition.kind, (t - coming.start) / transition.duration + 0.5);
     Object.assign(out.element.style, styles.out);
     Object.assign(into.element.style, styles.into);
+    // A last shot so short fades while its transition still runs: both do.
+    const dim = dimmed(this.litNow());
+    if (dim) for (const { element } of [out, into]) element.style.filter = `${element.style.filter} ${dim}`.trim();
+  }
+
+  // litNow is how much the fade at the film's end leaves of the picture in front.
+  private litNow() {
+    const shots = this.film?.shots;
+    const shot = shots?.[this.shown];
+    return shot && this.shown === shots.length - 1 ? litAt(shot, this.written) : 1;
+  }
+
+  // darken fades the picture in front to black at the film's end, as the
+  // export does: by the playhead alone, so it stays as it is while paused
+  // and goes with a drag, a jump or playing again. The frame on screen stays
+  // through a seek, so a picture on screen gets lighter only once that is
+  // done, or the film's last frame would flash up on the way back from the
+  // end. One not on screen is lit at once: the browser may show its new frame,
+  // which puts it on screen, before it says the seek is done. One held through
+  // a jump keeps its fade.
+  private darken() {
+    const front = this.pictures[this.view.front];
+    if (!front || this.blend) return;
+    const lit = this.litNow();
+    if (this.view.visible === this.view.front && front.element.seeking && lit > front.lit) return;
+    front.lit = lit;
+    front.element.style.filter = dimmed(lit);
   }
 
   // comeIn is the next shot's transition once the song is in it. Before, it
@@ -976,6 +1030,7 @@ export class FilmPlayer {
     } catch {
       return false;
     }
+    canvas.style.filter = video.style.filter;
     this.setView({ visible: -1, still: true });
     this.letGo(keep);
     return true;
@@ -1262,6 +1317,7 @@ export class FilmPlayer {
   private lookAgain() {
     const picture = this.pictures[this.view.front];
     if (picture && hasFrame(picture)) picture.framed = true;
+    this.darken();
     this.settle();
     const shows = !!picture && !picture.failed && picture.framed && !this.landing;
     const shot = this.showing;
