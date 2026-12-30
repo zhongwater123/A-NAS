@@ -146,6 +146,30 @@ func (s *Service) SearchWindows(ctx context.Context, owner Principal, grantID st
 	return matches, nil
 }
 
+// PrepareWindowSearch starts what SearchWindows needs ahead of a search, the
+// AI Worker with the text encoder and the vector index, and answers once the
+// encoder runs. Asked again within a minute, it keeps both from stopping when
+// idle.
+func (s *Service) PrepareWindowSearch(ctx context.Context, owner Principal, grantID string) error {
+	if err := s.usableGrant(ctx, owner, grantID); err != nil {
+		return err
+	}
+	s.PrepareVectors()
+	_, err := s.queryEncoder(ctx)
+	return err
+}
+
+// ReleaseBackgroundModels unloads the models background AI work loaded, not
+// the text encoder a search needs, and reports whether there were any. That
+// work loads them again once its gate finds the memory.
+func (s *Service) ReleaseBackgroundModels(ctx context.Context) (bool, error) {
+	detector, ok := s.embedder.(Detector)
+	if !ok {
+		return false, nil
+	}
+	return s.ai.yieldModels(ctx, detector)
+}
+
 // searchedVideos reads the grant's videos as its owner sees them now: those
 // whose window analysis is done, which a search ranks, and every identity
 // of the windows the available ones have, done or not.
