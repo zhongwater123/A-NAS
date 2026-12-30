@@ -1,139 +1,108 @@
 package family
 
 import (
-	"context"
-	"errors"
+	"strings"
 	"testing"
 	"time"
 )
 
-func TestVisitorModeNeedsAWiFiAndEndsByItself(t *testing.T) {
+func TestVisitorModeShowsTheSavedWiFiForFourHours(t *testing.T) {
 	f := newFixture(t)
-	ctx := context.Background()
-	if state := must(f.store.VisitorState(ctx)); state.SSID != "" || state.Until != nil {
-		t.Fatalf("before anything is saved: %+v", state)
+	ctx := t.Context()
+	// The screens print the end and wake at it on the NAS's own clock.
+	f.now = time.Date(2026, 10, 29, 15, 0, 0, 0, time.FixedZone("NAS", 9*3600+1800))
+	until := f.now.Add(4 * time.Hour)
+	// expect checks what the settings answered and show, and the page on the
+	// screens, which is none while visitor mode is off.
+	expect := func(step string, answered, want Visitor, page VisitorPage) {
+		t.Helper()
+		wantEqual(t, step+", the answer", answered, want)
+		wantEqual(t, step+", the settings", must(f.store.VisitorState(ctx)), want)
+		got, on, err := f.store.ScreenVisitor(ctx)
+		if err != nil || on != (want.Until != nil) || on && got != page {
+			t.Fatalf("%s: the screens show %+v, on %v, %v", step, got, on, err)
+		}
 	}
-	if _, err := f.store.OpenVisitor(ctx, true); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("turned on without a Wi-Fi: err = %v", err)
-	}
-	if _, err := f.store.OpenVisitor(ctx, false); err != nil {
-		t.Fatalf("turning off what was never on: %v", err)
-	}
-	password := "fixture-password"
-	saved := must(f.store.SetVisitorWiFi(ctx, "家里的访客网络", &password))
-	if saved.SSID != "家里的访客网络" || !saved.PasswordConfigured || saved.Until != nil {
-		t.Fatalf("saved %+v", saved)
-	}
-	if _, on := must2(f.store.ScreenVisitor(ctx)); on {
-		t.Fatal("on before anyone turned it on")
+	_, err := f.store.OpenVisitor(ctx, true)
+	wantErr(t, err, ErrInvalid)
+	expect("off before anything is saved", must(f.store.OpenVisitor(ctx, false)), Visitor{}, VisitorPage{})
+
+	off := Visitor{SSID: "家里的访客网络", PasswordConfigured: true}
+	expect("saved", must(f.store.SetVisitorWiFi(ctx, off.SSID, new("fixture-password"))), off, VisitorPage{})
+	on := off
+	on.Until = &until
+	page := VisitorPage{SSID: off.SSID, Password: "fixture-password", Until: until, Saved: 1}
+	expect("turned on", must(f.store.OpenVisitor(ctx, true)), on, page)
+	on.SSID, page.SSID, page.Saved = "访客", "访客", 2
+	expect("renamed, keeping the password", must(f.store.SetVisitorWiFi(ctx, "访客", nil)), on, page)
+	page.Password, page.Saved = "fixture-password-2", 3
+	expect("a new password", must(f.store.SetVisitorWiFi(ctx, "访客", new("fixture-password-2"))), on, page)
+	for ssid, password := range map[string]string{"别的": "short", " ": "fixture-password"} {
+		_, err = f.store.SetVisitorWiFi(ctx, ssid, &password)
+		wantErr(t, err, ErrInvalid)
+		expect("a refused Wi-Fi", on, on, page)
 	}
 
-	opened := must(f.store.OpenVisitor(ctx, true))
-	want := f.now.Add(VisitorHours * time.Hour)
-	if opened.Until == nil || !opened.Until.Equal(want) {
-		t.Fatalf("opened until %v, want %v", opened.Until, want)
-	}
-	page, on := must2(f.store.ScreenVisitor(ctx))
-	if !on || page.SSID != "家里的访客网络" || page.Password != password || !page.Until.Equal(want) {
-		t.Fatalf("page %+v, on %v", page, on)
-	}
-
-	// Keeping the password while renaming the network changes the page.
-	renamed := must(f.store.SetVisitorWiFi(ctx, "访客", nil))
-	if renamed.SSID != "访客" || !renamed.PasswordConfigured || renamed.Until == nil {
-		t.Fatalf("renamed %+v", renamed)
-	}
-	if next, _ := must2(f.store.ScreenVisitor(ctx)); next.Password != password || next.Key() == page.Key() {
-		t.Fatalf("after renaming: %+v", next)
-	}
-
-	// A new password alone changes the page too, though the key is not
-	// made from it.
-	renamedPage, _ := must2(f.store.ScreenVisitor(ctx))
-	newPassword := "fixture-password-2"
-	must(f.store.SetVisitorWiFi(ctx, "访客", &newPassword))
-	if next, _ := must2(f.store.ScreenVisitor(ctx)); next.Password != newPassword || next.Key() == renamedPage.Key() {
-		t.Fatalf("after a new password: %+v", next)
-	}
-	if a, b := (VisitorPage{SSID: "访客", Password: "one-password", Saved: 3}), (VisitorPage{SSID: "访客", Password: "another-password", Saved: 3}); a.Key() != b.Key() {
-		t.Fatal("the key depends on the password")
-	}
-
-	f.now = want
-	if _, on := must2(f.store.ScreenVisitor(ctx)); on {
-		t.Fatal("still on when its time is up")
-	}
-	if state := must(f.store.VisitorState(ctx)); state.Until != nil {
-		t.Fatalf("settings still show it on: %+v", state)
-	}
-
+	f.now = until
+	off.SSID = "访客"
+	expect("its time is up", off, off, VisitorPage{})
 	must(f.store.OpenVisitor(ctx, true))
-	if closed := must(f.store.OpenVisitor(ctx, false)); closed.Until != nil {
-		t.Fatalf("turned off: %+v", closed)
-	}
-	if _, on := must2(f.store.ScreenVisitor(ctx)); on {
-		t.Fatal("on after it was turned off")
+	expect("turned off", must(f.store.OpenVisitor(ctx, false)), off, VisitorPage{})
+	expect("an open network", must(f.store.SetVisitorWiFi(ctx, "访客", new(""))), Visitor{SSID: "访客"}, VisitorPage{})
+}
+
+// The key follows what the page shows, but the password only through the
+// times the Wi-Fi was saved: it is logged, and a password's hash can be
+// guessed back.
+func TestVisitorPageKey(t *testing.T) {
+	seven := time.Date(2026, 10, 29, 19, 0, 0, 0, time.UTC)
+	page := VisitorPage{SSID: "访客", Password: "one-password", Until: seven, Saved: 3}
+	for name, tc := range map[string]struct {
+		other VisitorPage
+		same  bool
+	}{
+		"another password": {VisitorPage{SSID: "访客", Password: "another-password", Until: seven, Saved: 3}, true},
+		"saved again":      {VisitorPage{SSID: "访客", Password: "one-password", Until: seven, Saved: 4}, false},
+		"another name":     {VisitorPage{SSID: "客人", Password: "one-password", Until: seven, Saved: 3}, false},
+		"another end":      {VisitorPage{SSID: "访客", Password: "one-password", Until: seven.Add(time.Minute), Saved: 3}, false},
+	} {
+		if got := tc.other.Key() == page.Key(); got != tc.same {
+			t.Errorf("%s: the same key %v, want %v", name, got, tc.same)
+		}
 	}
 }
 
 func TestVisitorWiFiIsChecked(t *testing.T) {
-	f := newFixture(t)
-	ctx := context.Background()
-	text := func(s string) *string { return &s }
-	for _, bad := range []struct{ ssid, password string }{
-		{"", "fixture-password"},
-		{"   ", "fixture-password"},
-		{"一二三四五六七八九十一", "fixture-password"}, // 33 bytes
-		{"访客\n网络", "fixture-password"},
-		{"访客", "short"},
-		{"访客", "密码密码密码密码"},
-		{"访客", string(make([]byte, 64))},
+	for _, tc := range []struct {
+		ssid, password string
+		valid          bool
+	}{
+		{"访客", "", true},
+		{"一二三四五六七八九十ab", "8 chars.", true},
+		{"访客", strings.Repeat("p", 63), true},
+		{"", "fixture-password", false},
+		{"   ", "fixture-password", false},
+		{"一二三四五六七八九十abc", "fixture-password", false}, // 33 bytes
+		{"访客\n网络", "fixture-password", false},
+		{"访客", "7 chars", false},
+		{"访客", strings.Repeat("p", 64), false},
+		{"访客", "密码密码密码", false},
+		{"访客", "a tab\tin it", false},
 	} {
-		if _, err := f.store.SetVisitorWiFi(ctx, bad.ssid, text(bad.password)); !errors.Is(err, ErrInvalid) {
-			t.Errorf("%q / %q: err = %v", bad.ssid, bad.password, err)
+		if got := validVisitorWiFi(tc.ssid, tc.password); got != tc.valid {
+			t.Errorf("%q / %q: valid %v, want %v", tc.ssid, tc.password, got, tc.valid)
 		}
-	}
-	if open := must(f.store.SetVisitorWiFi(ctx, "访客", text(""))); open.PasswordConfigured {
-		t.Fatalf("an open network: %+v", open)
 	}
 }
 
 func TestVisitorQRCode(t *testing.T) {
-	for _, test := range []struct {
-		page VisitorPage
-		want string
-	}{
-		{VisitorPage{SSID: "访客", Password: "fixture-password"}, "WIFI:T:WPA;S:访客;P:fixture-password;;"},
-		{VisitorPage{SSID: "访客"}, "WIFI:T:nopass;S:访客;;"},
-		{VisitorPage{SSID: `a;b,c:d"e\f`, Password: `p;a,s:s"w\d`}, `WIFI:T:WPA;S:a\;b\,c\:d\"e\\f;P:p\;a\,s\:s\"w\\d;;`},
+	for want, page := range map[string]VisitorPage{
+		"WIFI:T:WPA;S:访客;P:fixture-password;;":               {SSID: "访客", Password: "fixture-password"},
+		"WIFI:T:nopass;S:访客;;":                               {SSID: "访客"},
+		`WIFI:T:WPA;S:a\;b\,c\:d\"e\\f;P:p\;a\,s\:s\"w\\d;;`: {SSID: `a;b,c:d"e\f`, Password: `p;a,s:s"w\d`},
 	} {
-		if got := test.page.QR(); got != test.want {
-			t.Errorf("QR() = %q, want %q", got, test.want)
+		if got := page.QR(); got != want {
+			t.Errorf("QR() = %q, want %q", got, want)
 		}
-	}
-}
-
-func must2[T, U any](t T, u U, err error) (T, U) {
-	if err != nil {
-		panic(err)
-	}
-	return t, u
-}
-
-// The end is read back on the NAS clock: the screens print its hour and the
-// firmware wakes at it without a timezone (Codex on #1094).
-func TestVisitorEndIsOnTheNASClock(t *testing.T) {
-	f := newFixture(t)
-	ctx := context.Background()
-	shanghai := time.FixedZone("UTC+8", 8*60*60)
-	f.now = time.Date(2026, 10, 29, 15, 0, 0, 0, shanghai)
-	must(f.store.SetVisitorWiFi(ctx, "访客", nil))
-	opened := must(f.store.OpenVisitor(ctx, true))
-	page, on := must2(f.store.ScreenVisitor(ctx))
-	if !on || page.Until.Location() != shanghai || page.Until.Format("15:04") != "19:00" {
-		t.Fatalf("page ends %v, want 19:00 in UTC+8", page.Until)
-	}
-	if opened.Until == nil || opened.Until.Location() != shanghai {
-		t.Fatalf("settings show the end as %v", opened.Until)
 	}
 }

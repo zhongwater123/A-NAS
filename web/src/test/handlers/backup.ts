@@ -12,7 +12,7 @@ import type {
   SnapshotScheduleSettings,
   Space,
 } from "../../api.generated";
-import { apiError, http } from "../server";
+import { apiError, http, server } from "../server";
 
 // schedule is a space's schedule as a space without one reports it: off, daily
 // at 03:00, keeping 14, and the caller may change it.
@@ -88,16 +88,17 @@ export function backupHandlers(options: BackupOptions = {}) {
 // scheduleSaves records the schedules saved and keeps each in schedules, the
 // list backupHandlers reads, as the server would.
 export function scheduleSaves(schedules: SnapshotSchedule[]) {
-  const sent: SnapshotScheduleSettings[] = [];
-  const handler = http.put("/api/v1/spaces/{spaceId}/snapshot-schedule", async ({ params, request, response }) => {
-    const settings = await request.json();
-    sent.push(settings);
-    const index = schedules.findIndex((item) => item.spaceId === params.spaceId);
-    if (index < 0) return response(403).json(apiError("forbidden", "not your space's schedule"));
-    schedules[index] = { ...schedules[index], ...settings, tiers: settings.tiers ?? schedules[index].tiers };
-    return response(200).json(schedules[index]);
-  });
-  return { sent, handler };
+  const sent: (SnapshotScheduleSettings & { spaceId: string })[] = [];
+  server.use(
+    http.put("/api/v1/spaces/{spaceId}/snapshot-schedule", async ({ params, request, response }) => {
+      const settings = await request.json();
+      sent.push({ spaceId: params.spaceId, ...settings });
+      const index = schedules.findIndex((item) => item.spaceId === params.spaceId);
+      schedules[index] = { ...schedules[index], ...settings, tiers: settings.tiers ?? schedules[index].tiers };
+      return response(200).json(schedules[index]);
+    }),
+  );
+  return sent;
 }
 
 export interface Restore {
@@ -108,20 +109,21 @@ export interface Restore {
 }
 
 // restores records the restores asked for, of an entry or a whole snapshot,
-// and answers each with the entry answer makes of it.
-export function restores(answer: (restore: Restore) => FileEntry) {
+// and answers each with the entry or the failure answer makes of it.
+export function restores(answer: (restore: Restore) => FileEntry | Response | Promise<FileEntry | Response>) {
   const sent: Restore[] = [];
+  const reply = async (restore: Restore) => {
+    sent.push(restore);
+    const made = await answer(restore);
+    return made instanceof Response ? made : Response.json(made, { status: 201 });
+  };
   const handlers = [
-    http.post("/api/v1/snapshots/{snapshotId}/entries/{entryId}/restore", async ({ params, request, response }) => {
-      const restore = { snapshotId: params.snapshotId, entryId: params.entryId, body: await request.json() };
-      sent.push(restore);
-      return response(201).json(answer(restore));
-    }),
-    http.post("/api/v1/snapshots/{snapshotId}/restore", async ({ params, request, response }) => {
-      const restore = { snapshotId: params.snapshotId, body: await request.json() };
-      sent.push(restore);
-      return response(201).json(answer(restore));
-    }),
+    http.post("/api/v1/snapshots/{snapshotId}/entries/{entryId}/restore", async ({ params, request, response }) =>
+      response.untyped(await reply({ ...params, body: await request.json() })),
+    ),
+    http.post("/api/v1/snapshots/{snapshotId}/restore", async ({ params, request, response }) =>
+      response.untyped(await reply({ ...params, body: await request.json() })),
+    ),
   ];
   return { sent, handlers };
 }

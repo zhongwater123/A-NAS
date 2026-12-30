@@ -1,20 +1,25 @@
-import { QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, renderHook, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { HttpResponse } from "msw";
-import type { ReactNode } from "react";
-import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { useState } from "react";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
-import { deferred } from "../test/deferred";
-import { memberShare, notice, readCursors, sharesHandlers } from "../test/handlers/shares";
-import { apiError, http, server } from "../test/server";
-import type { Share } from "./api";
-import { useThread } from "./Conversation";
-import { sharesQueryClient, threadKey } from "./queries";
+import type { MemberShare, MemberShareNotification } from "../api.generated";
+import {
+  memberShare,
+  message,
+  notice,
+  readCursors,
+  recipient,
+  type SharesOptions,
+  sharesHandlers,
+} from "../test/handlers/shares";
+import { apiError, http, pathOf, server } from "../test/server";
 import { SharesPanel } from "./SharesPanel";
 import { SharesProvider, useShares } from "./SharesProvider";
 
+beforeEach(() => vi.useFakeTimers());
 afterEach(() => {
-  vi.useRealTimers();
+  vi.restoreAllMocks();
   localStorage.clear();
 });
 
@@ -33,604 +38,391 @@ async function tick(ms = 0) {
   }
 }
 
-function page(state: DocumentVisibilityState) {
-  Object.defineProperty(document, "visibilityState", { configurable: true, value: state });
-  act(() => {
-    document.dispatchEvent(new Event("visibilitychange"));
-  });
+const refused = (status: number, code: string) => () => HttpResponse.json(apiError(code), { status });
+const unavailable = refused(503, "shares_unavailable");
+const unavailableText = "分享服务暂不可用，请稍后重试";
+
+// serve answers the shares. It returns the paths the desktop asks for after
+// /api/v1/shares, and the read positions it sends.
+function serve(options: SharesOptions = {}) {
+  const asked: string[] = [];
+  const reads = readCursors();
+  const note = ({ request }: { request: Request }) => asked.push(pathOf(request).replace("/api/v1/shares", ""));
+  server.events.on("request:start", note);
+  onTestFinished(() => server.events.removeListener("request:start", note));
+  server.use(...sharesHandlers(options), reads.handler);
+  return { asked, reads: reads.sent };
 }
 
-// paths records the path of each request the test makes from here on.
-function paths() {
-  const seen: string[] = [];
-  const track = ({ request }: { request: Request }) => seen.push(new URL(request.url).pathname);
-  server.events.on("request:start", track);
-  onTestFinished(() => server.events.removeListener("request:start", track));
-  return seen;
-}
-
-// queries gives a hook the query client SharesProvider gives the window.
-function queries(client = sharesQueryClient()) {
-  return ({ children }: { children: ReactNode }) => (
-    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+function Rail({ onOpen }: { onOpen: () => void }) {
+  const { unread } = useShares();
+  return (
+    <button onClick={onOpen}>
+      分享 {unread.received}/{unread.sent}
+    </button>
   );
 }
-
-const message = (id: number, recipient = "bob") => ({
-  id,
-  sender: { id: recipient, username: recipient },
-  text: `${recipient}-${id}`,
-  createdAt: "2026-10-20T00:00:00Z",
-});
-
-it("resumes a conversation from its last message across polls, refreshes and visibility changes", async () => {
-  vi.useFakeTimers();
-  const requests: { recipient: string; after: number }[] = [];
-  let newest = 2;
-  server.use(
-    http.get("/api/v1/shares/{shareId}/messages", ({ request, response }) => {
-      const url = new URL(request.url);
-      const after = Number(url.searchParams.get("after"));
-      const recipient = url.searchParams.get("recipientId") ?? "bob";
-      requests.push({ recipient, after });
-      return response(200).json({
-        items: Array.from({ length: newest }, (_, index) => message(index + 1, recipient)).filter(
-          (item) => item.id > after,
-        ),
-      });
-    }),
-  );
-  const client = sharesQueryClient();
-  const { result, rerender } = renderHook(({ recipient, visible }) => useThread("s1", recipient, visible), {
-    initialProps: { recipient: "bob", visible: true },
-    wrapper: queries(client),
-  });
-  await tick();
-  expect(result.current.messages.map((item) => item.id)).toEqual([1, 2]);
-  const firstMessage = result.current.messages[0];
-  newest = 3;
-  await tick(3000);
-  expect(requests.at(-1)).toEqual({ recipient: "bob", after: 2 });
-  expect(result.current.messages.map((item) => item.id)).toEqual([1, 2, 3]);
-  expect(result.current.messages[0]).toBe(firstMessage);
-  const unchanged = result.current.messages;
-  // A sent reply reads the conversation again this way.
-  act(() => void client.invalidateQueries({ queryKey: threadKey("s1", "bob"), exact: true }));
-  await tick();
-  expect(requests.at(-1)).toEqual({ recipient: "bob", after: 3 });
-  expect(result.current.messages).toBe(unchanged);
-  rerender({ recipient: "bob", visible: false });
-  const count = requests.length;
-  await tick(9000);
-  expect(requests).toHaveLength(count);
-  rerender({ recipient: "bob", visible: true });
-  await tick();
-  expect(requests.at(-1)).toEqual({ recipient: "bob", after: 3 });
-  rerender({ recipient: "carol", visible: true });
-  expect(result.current.messages).toEqual([]);
-  await tick();
-  expect(requests.at(-1)).toEqual({ recipient: "carol", after: 0 });
-  expect(result.current.messages.every((item) => item.sender.id === "carol")).toBe(true);
-});
-
-it("stops mounted share-window requests when minimized and refreshes on restore", async () => {
-  vi.useFakeTimers();
-  const share: Share = {
-    id: "s1",
-    sender: { id: "alice", username: "Alice" },
-    status: "published",
-    createdAt: "2026-10-20T00:00:00Z",
-    expiresAt: "2099-01-01T00:00:00Z",
-    preparedBytes: 2,
-    entries: [{ id: "e1", path: "计划.txt", isDir: false, size: 2 }],
-    recipients: [{ userId: "bob", readThrough: 0, senderReadThrough: 0, lastMessage: 1, saved: false, savedFiles: 0 }],
-  };
-  const requests: string[] = [];
-  server.use(...sharesHandlers({ received: [share], messages: () => [message(1)] }), readCursors().handler);
-  const track = ({ request }: { request: Request }) => requests.push(request.url);
-  server.events.on("request:start", track);
-  onTestFinished(() => server.events.removeListener("request:start", track));
-  const panel = (visible: boolean) => (
-    <SharesProvider userId="bob" active={false} windowVisible={visible} onOpen={() => undefined}>
-      <SharesPanel />
+// Desk is a desktop whose share window is open unless closed says otherwise,
+// in front and not minimized. Its rail counts the unread shares.
+function Desk({ userId = "bob", closed = false, inFront = true, minimized = false }) {
+  const [open, setOpen] = useState(!closed);
+  return (
+    <SharesProvider
+      userId={userId}
+      active={open && inFront}
+      windowVisible={open && !minimized}
+      onOpen={() => setOpen(true)}
+    >
+      <Rail onOpen={() => setOpen(true)} />
+      {open && <SharesPanel />}
     </SharesProvider>
   );
-  const { rerender } = render(panel(true));
-  await tick();
-  fireEvent.click(screen.getByRole("button", { name: /计划.txt/ }));
-  await tick();
-  expect(requests.some((url) => url.includes("/messages?"))).toBe(true);
-  rerender(panel(false));
-  await tick();
-  requests.length = 0;
-  await tick(60_000);
-  // Desktop notifications and the rail's count remain available while the window is closed.
-  expect(requests.filter((url) => !url.includes("/notifications") && !url.endsWith("/unread"))).toEqual([]);
-  expect(requests.filter((url) => url.endsWith("/unread"))).toHaveLength(2);
-  rerender(panel(true));
-  await tick();
-  expect(requests.some((url) => url.endsWith("/s1"))).toBe(true);
-  expect(requests.some((url) => url.includes("/messages?") && url.includes("after=1"))).toBe(true);
-});
+}
 
-it("retries a failed page without dropping history or skipping messages", async () => {
-  vi.useFakeTimers();
-  const cursors: number[] = [];
-  let fail = true;
-  server.use(
-    http.get("/api/v1/shares/{shareId}/messages", ({ query, response }) => {
-      const after = Number(query.get("after"));
-      cursors.push(after);
-      if (after === 100 && fail) return response("default").json(apiError("unavailable"), { status: 503 });
-      return response(200).json({
-        items: Array.from({ length: 102 }, (_, index) => message(index + 1))
-          .filter((item) => item.id > after)
-          .slice(0, 100),
-      });
-    }),
-  );
-  const { result } = renderHook(() => useThread("s1", "bob"), { wrapper: queries() });
+// press clicks the button of that name.
+async function press(name: string | RegExp, inside: HTMLElement = document.body) {
+  fireEvent.click(within(inside).getByRole("button", { name }));
   await tick();
-  expect(cursors).toEqual([0, 100]);
-  expect(result.current.loaded).toBe(false);
-  expect(result.current.messages).toEqual([]);
-  fail = false;
-  await tick(3000);
-  expect(cursors).toEqual([0, 100, 100]);
-  expect(result.current.messages.map((item) => item.id)).toEqual(Array.from({ length: 102 }, (_, index) => index + 1));
-  await tick(3000);
-  expect(cursors.at(-1)).toBe(102);
-  expect(result.current.messages).toHaveLength(102);
-});
-
-it("resumes after the pages a transient failure kept, also after the window was minimized", async () => {
-  vi.useFakeTimers();
-  const cursors: number[] = [];
-  let fail = true;
-  server.use(
-    http.get("/api/v1/shares/{shareId}/messages", ({ query, response }) => {
-      const after = Number(query.get("after"));
-      cursors.push(after);
-      if (after === 100 && fail) return response("default").json(apiError("unavailable"), { status: 503 });
-      return response(200).json({ items: pageAfter(after, 102) });
-    }),
-  );
-  const client = sharesQueryClient();
-  const { result, rerender } = renderHook(({ visible }) => useThread("s1", "bob", visible), {
-    initialProps: { visible: true },
-    wrapper: queries(client),
-  });
+}
+const list = () => screen.getByRole("navigation", { name: "分享列表" });
+const files = () => screen.getByRole("region", { name: "分享内容" });
+const log = () => screen.getByRole("log", { name: "分享私聊" });
+const said = () => Array.from(log().querySelectorAll("article p"), (line) => line.textContent);
+// open shows the share window with 计划.txt.
+async function open(desk = <Desk />) {
+  const view = render(desk);
   await tick();
-  expect(cursors).toEqual([0, 100]);
-  // The kept page belongs to the thread's query, but is neither shown nor read.
-  expect(client.getQueryData<{ pending?: unknown[] }>(threadKey("s1", "bob"))?.pending).toHaveLength(100);
-  expect(result.current.messages).toEqual([]);
-  expect(result.current.loaded).toBe(false);
-  expect(result.current.error).toBeTruthy();
-  rerender({ visible: false });
-  fail = false;
-  await tick(9000);
-  expect(cursors).toEqual([0, 100]);
-  rerender({ visible: true });
-  await tick();
-  expect(cursors).toEqual([0, 100, 100]);
-  expect(result.current.messages.map((item) => item.id)).toEqual(Array.from({ length: 102 }, (_, index) => index + 1));
-  expect(result.current.error).toBe("");
-});
+  await press(/计划.txt/, list());
+  return view;
+}
+const named = (id: string, path: string): MemberShare =>
+  memberShare({ id, entries: [{ id: "e1", path, isDir: false, size: 2 }] });
 
-it("cancels and forgets an unfinished visit when the window is minimized", async () => {
-  vi.useFakeTimers();
-  const cursors: number[] = [];
-  const tail = deferred();
-  let held: AbortSignal | undefined;
-  server.use(
-    http.get("/api/v1/shares/{shareId}/messages", async ({ query, request, response }) => {
-      const after = Number(query.get("after"));
-      cursors.push(after);
-      if (after === 100 && !held) {
-        held = request.signal;
-        await tail.promise;
-      }
-      return response(200).json({ items: pageAfter(after, 102) });
-    }),
-  );
-  const { result, rerender } = renderHook(({ visible }) => useThread("s1", "bob", visible), {
-    initialProps: { visible: true },
-    wrapper: queries(),
-  });
-  try {
-    await tick();
-    expect(cursors).toEqual([0, 100]);
-    expect(result.current.loaded).toBe(false);
-    expect(result.current.messages).toEqual([]);
-    rerender({ visible: false });
-    await tick(9000);
-    expect(held?.aborted).toBe(true);
-    expect(cursors).toEqual([0, 100]);
-    expect(result.current.loaded).toBe(false);
-    rerender({ visible: true });
-    await tick();
-    expect(cursors).toEqual([0, 100, 0, 100]);
-    expect(result.current.messages.map((item) => item.id)).toEqual(
-      pageAfter(0, 100)
-        .concat(pageAfter(100, 102))
-        .map((item) => item.id),
-    );
-    const settled = result.current.messages;
-    tail.resolve();
-    await tick();
-    expect(result.current.messages).toBe(settled);
-  } finally {
-    tail.resolve();
-  }
-});
-
-it.each([401, 403, 404] as const)(
-  "loses the committed and staged cursors after a current %i denial",
-  async (status) => {
-    vi.useFakeTimers();
-    const cursors: number[] = [];
-    let stage: "initial" | "catchup" | "recovered" = "initial";
+describe("the window", () => {
+  it("keeps the pages of the list up to date, and says while it cannot be read", async () => {
+    const newest = [named("s2", "新的.txt")];
+    let down = true;
+    serve();
     server.use(
-      http.get("/api/v1/shares/{shareId}/messages", ({ query, response }) => {
-        const after = Number(query.get("after"));
-        cursors.push(after);
-        if (stage === "initial") return response(200).json({ items: [message(1)] });
-        if (stage === "catchup") {
-          if (after === 101) return response("default").json(apiError("share_not_found"), { status });
-          return response(200).json({ items: pageAfter(after, 103) });
-        }
-        return response(200).json({ items: [] });
+      http.get("/api/v1/shares", ({ query, response }) => {
+        if (down) return response("default").json(apiError("shares_unavailable"), { status: 503 });
+        // A share that arrived between two pages moves the last one of the first to the second.
+        return query.get("offset") === "100"
+          ? response(200).json({ items: [named("s2", "重复.txt"), named("s1", "较早.txt")] })
+          : response(200).json({ items: newest, nextOffset: 100 });
       }),
     );
-    const { result } = renderHook(() => useThread("s1", "bob"), { wrapper: queries() });
+    render(<Desk />);
     await tick();
-    expect(result.current.messages.map((item) => item.id)).toEqual([1]);
-    stage = "catchup";
-    await tick(3000);
-    expect(cursors).toEqual([0, 1, 101]);
-    expect(result.current.error).toBeTruthy();
-    expect(result.current.loaded).toBe(false);
-    expect(result.current.messages).toEqual([]);
-    stage = "recovered";
-    await tick(3000);
-    expect(cursors).toEqual([0, 1, 101, 0]);
-    expect(result.current.error).toBe("");
-    expect(result.current.loaded).toBe(true);
-    expect(result.current.messages).toEqual([]);
-  },
-);
-
-it.each([
-  { name: "repeats the cursor", ids: [100] },
-  { name: "skips a message", ids: [102] },
-  { name: "reorders new IDs", ids: [102, 101] },
-])("does not publish or retain a batch when a 200 page $name", async ({ ids }) => {
-  vi.useFakeTimers();
-  const cursors: number[] = [];
-  let malformed = true;
-  server.use(
-    http.get("/api/v1/shares/{shareId}/messages", ({ query, response }) => {
-      const after = Number(query.get("after"));
-      cursors.push(after);
-      return response(200).json({
-        items: malformed && after === 100 ? ids.map((id) => message(id)) : pageAfter(after, 102),
-      });
-    }),
-  );
-  const { result } = renderHook(() => useThread("s1", "bob"), { wrapper: queries() });
-  await tick();
-  expect(cursors).toEqual([0, 100]);
-  expect(result.current.error).toBeTruthy();
-  expect(result.current.messages).toEqual([]);
-  expect(result.current.loaded).toBe(false);
-  malformed = false;
-  await tick(3000);
-  expect(cursors).toEqual([0, 100, 0, 100]);
-  expect(result.current.messages.map((item) => item.id)).toEqual(Array.from({ length: 102 }, (_, index) => index + 1));
-});
-
-function pageAfter(after: number, latest: number) {
-  return Array.from({ length: Math.min(100, Math.max(0, latest - after)) }, (_, index) => message(after + index + 1));
-}
-
-it("refreshes desktop unread counts with the share window closed and no new notifications", async () => {
-  vi.useFakeTimers();
-  let unread = true;
-  let reads = 0;
-  server.use(...sharesHandlers());
-  server.use(
-    http.get("/api/v1/shares/unread", ({ response }) => {
-      reads++;
-      return response(200).json({ received: unread ? 1 : 0, sent: 0 });
-    }),
-  );
-  function Badge() {
-    return <output>{useShares().unread.received}</output>;
-  }
-  render(
-    <SharesProvider userId="bob" active={false} windowVisible={false} onOpen={() => undefined}>
-      <Badge />
-    </SharesProvider>,
-  );
-  await tick();
-  expect(screen.getByRole("status").textContent).toBe("1");
-  unread = false;
-  await tick(30_000);
-  expect(screen.getByRole("status").textContent).toBe("0");
-  const before = reads;
-  Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
-  try {
-    await tick(30_000);
-    expect(reads).toBe(before);
-  } finally {
-    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
-  }
-});
-
-it("does not render share-window consumers when only a toast is dismissed", async () => {
-  vi.useFakeTimers();
-  let count = 1;
-  server.use(...sharesHandlers());
-  server.use(http.get("/api/v1/shares/unread", ({ response }) => response(200).json({ received: count, sent: 0 })));
-  const renders = vi.fn();
-  function Badge() {
-    const { unread } = useShares();
-    renders(unread.received);
-    return <output>{unread.received}</output>;
-  }
-  render(
-    <SharesProvider userId="bob" active={false} windowVisible={false} onOpen={() => undefined}>
-      <Badge />
-    </SharesProvider>,
-  );
-  await tick();
-  const close = screen.getByRole("button", { name: "关闭分享通知" });
-  renders.mockClear();
-  fireEvent.click(close);
-  expect(screen.queryByRole("button", { name: "关闭分享通知" })).not.toBeInTheDocument();
-  expect(renders).not.toHaveBeenCalled();
-  count = 2;
-  await tick(30_000);
-  expect(screen.getByRole("status")).toHaveTextContent("2");
-  expect(renders).toHaveBeenLastCalledWith(2);
-});
-
-it("keeps the last unread counts when the server answers counts outside the contract", async () => {
-  vi.useFakeTimers();
-  let malformed = false;
-  server.use(...sharesHandlers());
-  server.use(
-    // The contract has a number where the second answer has an object, which
-    // the rail would try to render.
-    http.untyped.get(`${window.location.origin}/api/v1/shares/unread`, () =>
-      HttpResponse.json(malformed ? { received: { count: 2 }, sent: 0 } : { received: 1, sent: 0 }),
-    ),
-  );
-  function Badge() {
-    return <output>{useShares().unread.received}</output>;
-  }
-  render(
-    <SharesProvider userId="bob" active={false} windowVisible={false} onOpen={() => undefined}>
-      <Badge />
-    </SharesProvider>,
-  );
-  await tick();
-  expect(screen.getByRole("status").textContent).toBe("1");
-  malformed = true;
-  await tick(30_000);
-  expect(screen.getByRole("status").textContent).toBe("1");
-});
-
-it("reads the open share and its save jobs again at once when the shares change", async () => {
-  vi.useFakeTimers();
-  server.use(...sharesHandlers({ received: [memberShare()] }));
-  function Refresh() {
-    const { refresh } = useShares();
-    return <button onClick={() => refresh()}>重新读取</button>;
-  }
-  render(
-    <SharesProvider userId="bob" active={false} onOpen={() => undefined}>
-      <SharesPanel />
-      <Refresh />
-    </SharesProvider>,
-  );
-  await tick();
-  fireEvent.click(screen.getByRole("button", { name: /计划.txt/ }));
-  await tick();
-  const requests = paths();
-  fireEvent.click(screen.getByRole("button", { name: "重新读取" }));
-  // Well inside the three seconds the share's own poll waits.
-  await tick();
-  expect(requests).toContain("/api/v1/shares/s1");
-  expect(requests).toContain("/api/v1/shares/s1/jobs");
-});
-
-it("sends a share's view receipt once, from the window in front, and again after a failed one", async () => {
-  vi.useFakeTimers();
-  let views = 0;
-  let fail = true;
-  server.use(...sharesHandlers({ received: [memberShare()] }));
-  server.use(
-    http.post("/api/v1/shares/{shareId}/view", ({ response }) => {
-      views++;
-      return fail
-        ? response("default").json(apiError("shares_unavailable"), { status: 503 })
-        : response(200).json(memberShare());
-    }),
-  );
-  const panel = (active: boolean) => (
-    <SharesProvider userId="bob" active={active} onOpen={() => undefined}>
-      <SharesPanel />
-    </SharesProvider>
-  );
-  const { rerender } = render(panel(false));
-  await tick();
-  fireEvent.click(screen.getByRole("button", { name: /计划.txt/ }));
-  await tick(3000);
-  expect(views).toBe(0);
-  rerender(panel(true));
-  await tick();
-  expect(views).toBe(1);
-  expect(screen.getByText("分享服务暂不可用，请稍后重试")).toBeTruthy();
-  fail = false;
-  await tick(3000);
-  expect(views).toBe(2);
-  expect(screen.queryByText("分享服务暂不可用，请稍后重试")).toBeNull();
-  await tick(9000);
-  expect(views).toBe(2);
-});
-
-it("starts desktop reads only when the page becomes visible and pauses them when hidden", async () => {
-  vi.useFakeTimers();
-  page("hidden");
-  onTestFinished(() => page("visible"));
-  server.use(...sharesHandlers());
-  const seen = paths();
-  const counts = () =>
-    ["notifications", "unread"].map((name) => seen.filter((p) => p === `/api/v1/shares/${name}`).length);
-  render(
-    <SharesProvider userId="bob" active={false} onOpen={() => undefined}>
-      <div />
-    </SharesProvider>,
-  );
-  await tick(30_000);
-  expect(counts()).toEqual([0, 0]);
-  page("visible");
-  await tick();
-  expect(counts()).toEqual([1, 1]);
-  page("hidden");
-  await tick(30_000);
-  expect(counts()).toEqual([1, 1]);
-  page("visible");
-  await tick();
-  expect(counts()).toEqual([2, 2]);
-});
-
-it("replays an interrupted notice page from the committed cursor when the page returns", async () => {
-  vi.useFakeTimers();
-  onTestFinished(() => page("visible"));
-  const key = "anas:shares:notifications:bob";
-  const requests: number[] = [];
-  let releasePage!: () => void;
-  const pending = new Promise<void>((resolve) => {
-    releasePage = resolve;
+    expect(screen.getByRole("alert")).toHaveTextContent(unavailableText);
+    down = false;
+    await tick(5000);
+    expect(screen.queryByRole("alert")).toBeNull();
+    await press("加载更多");
+    newest.unshift(named("s3", "刚到.txt"));
+    const names = () =>
+      within(list())
+        .getAllByText(/\.txt$/)
+        .map((name) => name.textContent);
+    expect(names()).toEqual(["新的.txt", "较早.txt"]);
+    await tick(5000);
+    expect(names()).toEqual(["刚到.txt", "新的.txt", "较早.txt"]);
   });
-  const items = Array.from({ length: 102 }, (_, i) => notice(i + 1, { messageId: i + 1 }));
-  server.use(...sharesHandlers());
-  server.use(
-    http.get("/api/v1/shares/notifications", async ({ query, response }) => {
-      const after = Number(query.get("after"));
-      requests.push(after);
-      if (after === 0) return response(200).json({ items: items.slice(0, 1) });
-      await pending;
-      return response(200).json({ items: items.slice(after, after + 100) });
-    }),
-  );
-  render(
-    <SharesProvider userId="bob" active={false} onOpen={() => undefined}>
-      <div />
-    </SharesProvider>,
-  );
-  await tick();
-  expect(localStorage.getItem(key)).toBe("1");
-  await tick(5000);
-  expect(requests).toEqual([0, 1]);
-  page("hidden");
-  releasePage();
-  await tick(5000);
-  expect(requests).toEqual([0, 1]);
-  expect(localStorage.getItem(key)).toBe("1");
-  expect(screen.queryByLabelText("关闭分享通知")).toBeNull();
-  page("visible");
-  await tick();
-  expect(requests).toEqual([0, 1, 1, 101]);
-  expect(localStorage.getItem(key)).toBe("102");
-  expect(screen.getByText("101 条")).toBeTruthy();
+
+  it("reads a share again until it has it, and records once that it was seen in front", async () => {
+    const { asked } = serve({ received: [memberShare()] });
+    const views = () => asked.filter((path) => path === "/s1/view").length;
+    server.use(
+      http.untyped.get("/api/v1/shares/s1", unavailable, { once: true }),
+      http.untyped.post("/api/v1/shares/s1/view", refused(429, "share_busy"), { once: true }),
+      // Without the saves the rest still goes on.
+      http.untyped.get("/api/v1/shares/s1/jobs", unavailable),
+    );
+    const { rerender } = await open(<Desk inFront={false} />);
+    expect(screen.getByRole("alert")).toHaveTextContent(unavailableText);
+    await tick(3000);
+    expect(files()).toBeVisible();
+    expect(views()).toBe(0);
+    rerender(<Desk />);
+    await tick();
+    expect(screen.getByRole("alert")).toHaveTextContent(`${unavailableText}；正在处理的分享任务较多，请稍后重试`);
+    expect(views()).toBe(1);
+    await tick(3000);
+    expect(screen.getByRole("alert").textContent).toBe(unavailableText);
+    await tick(9000);
+    expect(views()).toBe(2);
+  });
+
+  it("reads nothing while minimized but the notices and counts, and all of it again once restored", async () => {
+    const { asked } = serve({ received: [memberShare()], messages: () => [message(1, "请看")] });
+    const { rerender } = await open();
+    rerender(<Desk minimized />);
+    await tick();
+    asked.length = 0;
+    await tick(60_000);
+    const desktop = (path: string) => path === "/unread" || path.startsWith("/notifications");
+    expect(asked.filter((path) => !desktop(path))).toEqual([]);
+    expect(asked.filter((path) => path === "/unread")).toHaveLength(2);
+    asked.length = 0;
+    rerender(<Desk />);
+    await tick();
+    expect(asked.toSorted()).toEqual([
+      "/s1",
+      "/s1/jobs",
+      "/s1/messages?recipientId=bob&after=1&limit=100",
+      "?direction=received&offset=0&limit=100",
+    ]);
+  });
+
+  it("shows the next account nothing of the last one", async () => {
+    serve({ received: [memberShare()], messages: () => [message(1, "请看")] });
+    const { rerender } = await open();
+    expect(said()).toEqual(["请看"]);
+    rerender(<Desk userId="carol" />);
+    expect(screen.queryByText(/计划.txt|请看/)).toBeNull();
+  });
+
+  it("shows new messages after those it has, and none once they may not be read", async () => {
+    const messages = [message(1, "请看")];
+    const { asked } = serve({ received: [memberShare()], messages: () => messages });
+    await open();
+    messages.push(message(2, "第二页"));
+    await tick(3000);
+    expect(said()).toEqual(["请看", "第二页"]);
+    // The NAS answers so for a share the account may not see.
+    server.use(http.untyped.get("/api/v1/shares/s1/messages", refused(404, "share_not_found"), { once: true }));
+    await tick(3000);
+    expect(said()).toEqual([]);
+    expect(screen.getByRole("alert")).toHaveTextContent("找不到这次分享，可能已被删除");
+    await tick(3000);
+    expect(screen.queryByRole("alert")).toBeNull();
+    const starts = asked.flatMap((path) => /messages.*after=(\d+)/.exec(path)?.[1] ?? []);
+    expect(starts).toEqual(["0", "1", "2", "0"]);
+  });
+
+  it.each([
+    { wrong: "fails", answer: unavailable, starts: ["0", "100", "100"] },
+    {
+      wrong: "misses a message",
+      answer: () => HttpResponse.json({ items: [message(102, "102")] }),
+      starts: ["0", "100", "0", "100"],
+    },
+  ])("shows a long conversation once it is whole when a page $wrong", async ({ answer, starts }) => {
+    const all = Array.from({ length: 102 }, (_, index) => message(index + 1, `${index + 1}`));
+    const read: string[] = [];
+    serve({ received: [memberShare()] });
+    server.use(
+      http.untyped.get("/api/v1/shares/s1/messages", ({ request }) => {
+        const after = new URL(request.url).searchParams.get("after")!;
+        if (read.push(after) === 2) return answer();
+        return HttpResponse.json({ items: all.slice(Number(after), Number(after) + 100) });
+      }),
+    );
+    await open();
+    expect(said()).toEqual([]);
+    expect(screen.getByRole("alert")).toBeVisible();
+    await tick(3000);
+    expect(said()).toEqual(all.map(({ text }) => text));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(read).toEqual(starts);
+  });
+
+  it.each([
+    { where: "in a collapsed chat", hide: () => press("收起私聊"), show: () => press("私聊") },
+    { where: "behind a preview", hide: () => press("计划.txt", files()), show: () => press("关闭预览") },
+    {
+      where: "below the messages on show",
+      hide: async () => {
+        Object.defineProperty(log(), "scrollHeight", { value: 1000 });
+        fireEvent.scroll(log());
+      },
+      show: () => press("回到最新消息"),
+    },
+  ])("does not mark a message $where as read, and keeps the draft", async ({ hide, show }) => {
+    const messages = [message(1, "请看")];
+    const { reads } = serve({ received: [memberShare()], messages: () => messages });
+    server.use(http.untyped.get("/api/v1/shares/s1/entries/e1/content", () => new Response("")));
+    await open();
+    expect(reads).toEqual([{ recipientId: "bob", through: 1 }]);
+    fireEvent.change(screen.getByRole("textbox", { name: "回复" }), { target: { value: "草稿" } });
+    await hide();
+    messages.push(message(2, "第二页"));
+    await tick(6000);
+    expect(reads).toHaveLength(1);
+    await show();
+    expect(reads.slice(1)).toEqual([{ recipientId: "bob", through: 2 }]);
+    expect(screen.getByRole("textbox", { name: "回复" })).toHaveValue("草稿");
+  });
+
+  it.each([
+    { receipt: "that was lost until it arrives", answer: () => HttpResponse.error(), sent: 2 },
+    { receipt: "that was refused only once", answer: refused(404, "share_not_found"), sent: 1 },
+  ])("sends a read receipt $receipt", async ({ answer, sent }) => {
+    const { asked } = serve({ received: [memberShare()], messages: () => [message(1, "请看")] });
+    server.use(http.untyped.post("/api/v1/shares/s1/read", answer, { once: true }));
+    await open();
+    expect(screen.getByRole("alert")).toBeVisible();
+    await tick(9000);
+    expect(asked.filter((path) => path === "/s1/read")).toHaveLength(sent);
+  });
 });
 
-it("shows a failed notice read until it is closed or a read succeeds, and again when the next one fails", async () => {
-  vi.useFakeTimers();
-  let fail = true;
-  server.use(...sharesHandlers());
-  server.use(
-    http.get("/api/v1/shares/notifications", ({ response }) =>
-      fail
-        ? response("default").json(apiError("shares_unavailable"), { status: 503 })
-        : response(200).json({ items: [] }),
-    ),
-  );
-  render(
-    <SharesProvider userId="bob" active={false} onOpen={() => undefined}>
-      <div />
-    </SharesProvider>,
-  );
-  const failure = "分享通知暂不可用：分享服务暂不可用，请稍后重试";
-  await tick();
-  expect(screen.getByText(failure)).toBeTruthy();
-  fireEvent.click(screen.getByLabelText("关闭通知错误"));
-  expect(screen.queryByText(failure)).toBeNull();
-  await tick(5000);
-  expect(screen.getByText(failure)).toBeTruthy();
-  fail = false;
-  await tick(5000);
-  expect(screen.queryByText(failure)).toBeNull();
-});
+describe("the notices", () => {
+  const cursor = () => localStorage.getItem("anas:shares:notifications:bob");
+  const toasts = () => Array.from(document.querySelectorAll("aside[aria-label='分享通知'] strong"), textOf);
+  const textOf = (element: Element) => element.closest("button")?.textContent;
 
-it("counts every notice of a long absence in its conversation's one toast", async () => {
-  vi.useFakeTimers();
-  let notices: ReturnType<typeof notice>[] = [];
-  // No list holds s1 or s2, so the toasts keep their plain wording.
-  server.use(...sharesHandlers());
-  server.use(
-    http.get("/api/v1/shares/notifications", ({ query, response }) => {
-      const after = Number(query.get("after"));
-      return response(200).json({ items: notices.filter((item) => item.id > after).slice(0, 100) });
-    }),
-  );
-  render(
-    <SharesProvider userId="bob" active={false} onOpen={() => undefined}>
-      <div />
-    </SharesProvider>,
-  );
-  await tick();
-  notices = [
-    ...Array.from({ length: 101 }, (_, index) => notice(index + 1, { messageId: index + 1 })),
-    notice(102, { shareId: "s2", kind: "share" }),
-  ];
-  await tick(5000);
-  expect(screen.getAllByLabelText("关闭分享通知")).toHaveLength(2);
-  expect(screen.getByText("101 条")).toBeTruthy();
-  expect(localStorage.getItem("anas:shares:notifications:bob")).toBe("102");
-});
+  it("passes over those of an absence, page by page, and says when they cannot be read", async () => {
+    const notices = Array.from({ length: 101 }, (_, index) => notice(index + 1, { shareId: `s${index}` }));
+    const { asked } = serve({ notices });
+    let failures = 2;
+    server.use(
+      http.untyped.get("/api/v1/shares/notifications", ({ request }) =>
+        request.url.includes("after=100&") && failures-- > 0 ? unavailable() : undefined,
+      ),
+    );
+    const failure = `分享通知暂不可用：${unavailableText}`;
+    const view = render(<Desk closed />);
+    await tick();
+    expect(screen.getByText(failure)).toBeVisible();
+    await press("关闭通知错误");
+    expect(screen.queryByText(failure)).toBeNull();
+    await tick(5000);
+    expect(screen.getByText(failure)).toBeVisible();
+    expect(cursor()).toBeNull();
+    await tick(5000);
+    expect(screen.queryByText(failure)).toBeNull();
+    expect(cursor()).toBe("101");
+    view.unmount();
+    asked.length = 0;
+    render(<Desk closed />);
+    await tick();
+    expect(asked).toContain("/notifications?after=101&limit=100");
+    expect(toasts()).toEqual([]);
+  });
 
-it("reads the notice backlog again after a failed page, still without a toast for each notice", async () => {
-  vi.useFakeTimers();
-  let fail = true;
-  const key = "anas:shares:notifications:bob";
-  server.use(
-    ...sharesHandlers({
-      notices: Array.from({ length: 101 }, (_, index) => notice(index + 1, { shareId: `s${index}`, kind: "share" })),
-    }),
-  );
-  server.use(
-    // The second page fails once; the others pass on to sharesHandlers.
-    http.get("/api/v1/shares/notifications", ({ query, response }) => {
-      if (!fail || query.get("after") !== "100") return;
-      fail = false;
-      return response("default").json(apiError("shares_unavailable"), { status: 503 });
-    }),
-  );
-  render(
-    <SharesProvider userId="bob" active={false} onOpen={() => undefined}>
-      <div />
-    </SharesProvider>,
-  );
-  await tick();
-  expect(screen.getByText(/分享通知暂不可用/)).toBeTruthy();
-  expect(localStorage.getItem(key)).toBeNull();
-  await tick(5000);
-  expect(localStorage.getItem(key)).toBe("101");
-  expect(screen.queryByText(/分享通知暂不可用/)).toBeNull();
-  expect(screen.queryByLabelText("关闭分享通知")).toBeNull();
+  it.each([
+    { received: 0, says: "1 个发出的分享有新内容", shows: "我发出的分享" },
+    { received: 1, says: "1 个收到的分享、1 个发出的分享有新内容", shows: "收到的分享" },
+  ])("sums up what is unread, and opens $shows: $says", async (opened) => {
+    const carol = { id: "carol", username: "Carol" };
+    const toAlice = memberShare({ id: "s2", sender: carol, recipients: [recipient("alice")] });
+    const received = opened.received ? [toAlice] : [];
+    const sent = [memberShare({ recipients: [recipient("bob", { lastMessage: 2, senderReadThrough: 1 })] })];
+    serve({ received, sent, userId: "alice" });
+    render(<Desk userId="alice" closed />);
+    await tick();
+    expect(toasts()).toEqual([`有未读的分享${opened.says}点击查看`]);
+    await press(/有未读的分享/);
+    const shown = () => screen.getByRole("button", { name: /^(收到的分享|我发出的分享)$/, pressed: true });
+    expect(shown()).toHaveAccessibleName(opened.shows);
+
+    // Counts that change while the window is open leave the list the member is reading.
+    received.splice(0, 1, ...(opened.received ? [] : [toAlice]));
+    await tick(30_000);
+    expect(screen.getByRole("button", { name: `分享 ${received.length}/1` })).toBeVisible();
+    expect(shown()).toHaveAccessibleName(opened.shows);
+  });
+
+  it("tells of new replies and shares, one notice for each talk, and opens what it tells of", async () => {
+    const carol = { id: "carol", username: "carol" };
+    const recipients = [recipient("bob", { lastMessage: 0 }), recipient("carol", { lastMessage: 0 })];
+    const notices: MemberShareNotification[] = [];
+    const sent = [memberShare({ recipients })];
+    const received = [memberShare({ id: "s2", sender: carol, recipients: [recipient("alice", { lastMessage: 0 })] })];
+    const messages = (id: string) => [
+      message(1, "先看这页"),
+      message(2, `${id} 说好`, carol),
+      message(3, "明天见", carol),
+    ];
+    serve({ received, sent, notices, messages, userId: "alice" });
+    // The window behind is so narrow that a conversation is closed unless asked for.
+    vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(800);
+    render(<Desk userId="alice" inFront={false} />);
+    await tick(10_000);
+    expect(toasts()).toEqual([]);
+
+    recipients[1].lastMessage = 2;
+    const replies = Array.from({ length: 101 }, (_, index) => index + 1);
+    notices.push(...replies.map((id) => notice(id, { recipientId: "carol", messageId: 2 })));
+    notices.push(notice(102, { shareId: "s2", recipientId: "alice", kind: "share" }));
+    await tick(5000);
+    expect(toasts()).toEqual(["Ccarol 分享了文件计划.txt点击查看", "Ccarol 回复了你101 条carol 说好点击查看"]);
+    expect(screen.getByRole("button", { name: "分享 1/1" })).toBeVisible();
+    // A later reply joins the notice of its talk, which moves up.
+    notices.push(notice(103, { recipientId: "carol", messageId: 3 }));
+    await tick(5000);
+    expect(toasts()).toEqual(["Ccarol 回复了你102 条明天见点击查看", "Ccarol 分享了文件计划.txt点击查看"]);
+    // The pointer holds a notice, which else goes after ten seconds.
+    fireEvent.pointerEnter(screen.getByText("明天见"));
+    await tick(10_000);
+    expect(toasts()).toEqual(["Ccarol 回复了你102 条明天见点击查看"]);
+    await press(/回复了你/);
+    expect(toasts()).toEqual([]);
+    expect(said()).toEqual(["先看这页", "carol 说好", "明天见"]);
+    expect(screen.getByRole("heading", { name: "计划.txt" })).toBeVisible();
+  });
+
+  it("shows the last three notices, and closes one or all", async () => {
+    const notices: MemberShareNotification[] = [];
+    // Shares that cannot be read are told of in plain words.
+    serve({ notices });
+    render(<Desk closed />);
+    await tick();
+    notices.push(...[1, 2, 3, 4].map((id) => notice(id, { shareId: `gone${id}`, kind: "share" })));
+    await tick(5000);
+    expect(toasts()).toEqual(Array(3).fill("收到新的文件分享点击查看"));
+    expect(screen.getByRole("button", { name: "还有 1 条提醒" })).toBeVisible();
+    fireEvent.click(screen.getAllByRole("button", { name: "关闭分享通知" })[0]);
+    expect(toasts()).toHaveLength(3);
+    expect(screen.queryByRole("button", { name: /条提醒/ })).toBeNull();
+    notices.push(notice(5, { shareId: "gone5", kind: "share" }));
+    await tick(5000);
+    await press("全部关闭");
+    expect(toasts()).toEqual([]);
+  });
+
+  it("does not tell of a reply in the conversation in front, but does of another or behind a window", async () => {
+    const notices: MemberShareNotification[] = [];
+    const sent = [memberShare({ recipients: [recipient("bob"), recipient("carol")] })];
+    const messages = (id: string) => [message(1, `${id} 说好`, { id, username: id })];
+    serve({ sent, notices, messages, userId: "alice" });
+    // The unread reply opens the sent shares, and the first conversation.
+    render(<Desk userId="alice" closed />);
+    await tick(10_000);
+    await press(/^分享 /);
+    await press(/计划.txt/, list());
+    notices.push(notice(1, { messageId: 1 }));
+    await tick(5000);
+    expect(toasts()).toEqual([]);
+    notices.push(notice(2, { recipientId: "carol", messageId: 1 }));
+    await tick(5000);
+    expect(toasts()).toEqual(["Ccarol 回复了你carol 说好点击查看"]);
+    await press("收起私聊");
+    notices.push(notice(3, { messageId: 1 }));
+    await tick(5000);
+    expect(toasts()).toEqual(["Bbob 回复了你bob 说好点击查看", "Ccarol 回复了你carol 说好点击查看"]);
+  });
+
+  it("waits while the page is hidden, and reads at once when it shows", async () => {
+    const page = (state: DocumentVisibilityState) => {
+      Object.defineProperty(document, "visibilityState", { configurable: true, value: state });
+      act(() => void document.dispatchEvent(new Event("visibilitychange")));
+    };
+    onTestFinished(() => page("visible"));
+    page("hidden");
+    const { asked } = serve();
+    render(<Desk closed />);
+    await tick(30_000);
+    expect(asked).toEqual([]);
+    page("visible");
+    await tick();
+    expect(asked.toSorted()).toEqual(["/notifications?after=0&limit=100", "/unread"]);
+    page("hidden");
+    await tick(30_000);
+    expect(asked).toHaveLength(2);
+    page("visible");
+    await tick();
+    expect(asked).toHaveLength(4);
+  });
 });

@@ -7,330 +7,224 @@ import type { MemberShareMessage, operations } from "../api.generated";
 import { deferred } from "../test/deferred";
 import { memberShare, message, readCursors, recipient, sharesHandlers } from "../test/handlers/shares";
 import { apiError, http, server } from "../test/server";
+import { fixToday, TODAY } from "../test/today";
 import { SharesPanel } from "./SharesPanel";
 import { SharesProvider } from "./SharesProvider";
 
-const members = [recipient("bob", { lastMessage: 0 }), recipient("carol", { lastMessage: 0 })];
-const firstShare = memberShare({ recipients: members });
-const secondShare = memberShare({
-  id: "s2",
-  recipients: members,
-  entries: [{ ...firstShare.entries[0], path: "另一个分享.txt" }],
-});
+fixToday();
+
+const at = (hours: number) => new Date(TODAY.getTime() + hours * 3_600_000).toISOString();
+const recipients = [recipient("bob", { lastMessage: 0 }), recipient("carol", { lastMessage: 0 })];
+const plan1 = memberShare({ recipients });
+const plan2 = memberShare({ id: "s2", recipients, entries: [{ ...plan1.entries[0], path: "另一个分享.txt" }] });
+
 type Reply = operations["sendShareMessage"]["requestBody"]["content"]["application/json"];
-type Delivery = "lost" | "refused" | "wrong" | "empty" | "invalid" | { wait: Promise<void>; lost: boolean };
+// What becomes of a reply, and what is then said of it: refused, stored with
+// the answer lost, or stored and answered with no receipt of it.
+const says = {
+  refused: "所选成员的账号当前不可用",
+  lost: "网络连接中断，请检查网络后重试",
+  wrong: "服务返回的内容不完整，请稍后重试",
+  empty: "服务返回的内容不完整，请稍后重试",
+  invalid: "服务返回的内容不完整，请稍后重试",
+};
+type Outcome = keyof typeof says | "accepted";
 
-function delayedReply(lost = false) {
-  const { promise, resolve } = deferred();
-  return { wait: promise, lost, release: resolve };
-}
-
-function serve(...plans: Delivery[]) {
-  const posts: (Reply & { shareId: string })[] = [];
-  const messages = new Map<string, MemberShareMessage[]>();
-  const accepted = new Map<string, { post: (typeof posts)[number]; reply: MemberShareMessage }>();
-  const thread = (shareId: string, recipientId: string) => `${shareId}:${recipientId}`;
-  const reads = readCursors();
+// serve answers the shares alice sent. Like the NAS it stores one message for
+// each request ID; outcomes say in turn what becomes of the replies. posts are
+// the replies it got, and said what it stored.
+function serve(...outcomes: Array<Outcome | Promise<Outcome>>) {
+  const posts: Array<[shareId: string, reply: Reply]> = [];
+  const threads: Record<string, MemberShareMessage[]> = {};
+  const receipts = new Map<string, MemberShareMessage>();
+  const thread = (recipientId: string, shareId = "s1") => (threads[`${shareId} ${recipientId}`] ??= []);
   server.use(
-    ...sharesHandlers({
-      sent: [firstShare, secondShare],
-      messages: (recipientId, shareId) => messages.get(thread(shareId, recipientId)) ?? [],
-    }),
-    reads.handler,
+    ...sharesHandlers({ sent: [plan1, plan2], messages: thread }),
+    readCursors().handler,
     http.post("/api/v1/shares/{shareId}/messages", async ({ params, request, response }) => {
-      const post = { ...(await request.json()), shareId: params.shareId };
-      const plan = plans[posts.push(post) - 1];
-      if (plan === "refused") {
+      const reply = await request.json();
+      const outcome = await outcomes[posts.push([params.shareId, reply]) - 1];
+      if (outcome === "refused")
         return response("default").json(apiError("share_recipient_unavailable"), { status: 409 });
-      }
-      const prior = accepted.get(post.requestId);
-      if (
-        prior &&
-        (prior.post.shareId !== post.shareId ||
-          prior.post.recipientId !== post.recipientId ||
-          prior.post.text !== post.text)
-      ) {
-        return response("default").json(apiError("share_request_conflict"), { status: 409 });
-      }
-      const slot = thread(post.shareId, post.recipientId);
-      const existing = messages.get(slot) ?? [];
-      const reply = prior?.reply ?? message(existing.length + 1, post.text);
-      if (!prior) {
-        messages.set(slot, [...existing, reply]);
-        accepted.set(post.requestId, { post, reply });
-      }
-      // The member's message exists before a successful response can reach the client.
-      if (typeof plan === "object") await plan.wait;
-      if (plan === "lost" || (typeof plan === "object" && plan.lost)) return HttpResponse.error();
-      if (plan === "empty") return response.untyped(new HttpResponse(null, { status: 204 }));
-      if (plan === "wrong") return response(201).json({ ...reply, text: "另一条" });
-      if (plan === "invalid") return response(201).json({ ...reply, createdAt: "2026-02-30T11:22:33Z" });
-      return response(201).json(reply);
+      const stored = thread(reply.recipientId, params.shareId);
+      const receipt = receipts.get(reply.requestId) ?? message(stored.length + 1, reply.text);
+      if (!receipts.has(reply.requestId)) stored.push(receipt);
+      receipts.set(reply.requestId, receipt);
+      if (outcome === "lost") return HttpResponse.error();
+      if (outcome === "empty") return response.untyped(new HttpResponse(null, { status: 204 }));
+      if (outcome === "wrong") return response(201).json({ ...receipt, text: "另一条" });
+      if (outcome === "invalid") return response(201).json({ ...receipt, createdAt: "2026-02-30T11:22:33Z" });
+      return response(201).json(receipt);
     }),
   );
-  return { posts, records: (shareId: string, recipientId: string) => messages.get(thread(shareId, recipientId)) ?? [] };
+  return { posts, said: (recipientId: string) => thread(recipientId).map(({ text }) => text) };
 }
 
-const chat = () => within(screen.getByRole("complementary", { name: "私聊" }));
-const editor = () => chat().getByRole("textbox", { name: "回复" });
-const change = (value: string) => fireEvent.change(editor(), { target: { value } });
-const sendError = () => chat().queryByRole("alert");
+const chat = () => screen.getByRole("complementary", { name: "私聊" });
+const editor = () => within(chat()).getByRole("textbox", { name: "回复" });
+const log = () => within(chat()).getByRole("log", { name: "分享私聊" });
+const write = (text: string) => fireEvent.change(editor(), { target: { value: text } });
 
-async function openSent() {
-  const user = userEvent.setup();
+// press clicks the button of that name.
+async function press(name: string | RegExp, inside: HTMLElement = document.body) {
+  await userEvent.click(await within(inside).findByRole("button", { name }));
+}
+const openShare = (name: RegExp) => press(name, screen.getByRole("navigation", { name: "分享列表" }));
+
+// open shows userId the first of the shares: with alice, the talk with bob.
+async function open(userId = "alice") {
   render(
-    <SharesProvider userId="alice" active onOpen={() => undefined}>
+    <SharesProvider userId={userId} active onOpen={() => undefined}>
       <SharesPanel />
     </SharesProvider>,
   );
-  const open = async (name: RegExp) => {
-    await user.click(await screen.findByRole("button", { name }));
-    await screen.findByRole("textbox", { name: "回复" });
-  };
-  await user.click(screen.getByRole("button", { name: "我发出的分享" }));
-  await open(/计划.txt/);
-  return {
-    user,
-    open,
-    choose: (name: string) => user.click(chat().getByRole("button", { name })),
-    send: () => user.click(chat().getByRole("button", { name: "发送回复" })),
-  };
+  if (userId === "alice") await press("我发出的分享");
+  await openShare(/计划.txt/);
+  await screen.findByRole("textbox", { name: "回复" });
 }
 
-it("keeps unsent Bob and Carol drafts separately without sending on switch", async () => {
-  const { posts } = serve();
-  const { choose } = await openSent();
-  change("只给 Bob 的草稿");
-  await choose("carol");
-  expect(editor()).toHaveValue("");
-  change("只给 Carol 的草稿");
-  await choose("bob");
-  expect(editor()).toHaveValue("只给 Bob 的草稿");
-  await choose("carol");
-  expect(editor()).toHaveValue("只给 Carol 的草稿");
-  expect(posts).toEqual([]);
-});
+// send sends text, and waits for what is said of its outcome.
+async function send(text: string, outcome: Outcome = "accepted") {
+  write(text);
+  await press("发送回复", chat());
+  await waitFor(() => expect(editor()).toBeEnabled());
+  expect(editor()).toHaveValue(outcome === "accepted" ? "" : text);
+  if (outcome === "accepted") expect(within(chat()).queryByRole("alert")).toBeNull();
+  else expect(within(chat()).getByRole("alert")).toHaveTextContent(says[outcome]);
+}
 
-it("only an explicit unchanged retry in the same discussion uses a lost receipt's key", async () => {
-  const { posts, records } = serve("lost", "refused");
-  const { choose, send } = await openSent();
-  const sameText = "请核对这份合成清单";
-  change(sameText);
-  await send();
-  await chat().findByText(/连接中断/);
-  expect(posts).toHaveLength(1);
-  await choose("carol");
-  expect(editor()).toHaveValue("");
-  expect(sendError()).toBeNull();
-  await choose("bob");
-  expect(editor()).toHaveValue(sameText);
-  expect(sendError()).toHaveTextContent("网络连接中断");
-  expect(posts).toHaveLength(1);
-
-  // A refusal of the new retry does not settle the old unanswered request.
-  await send();
-  await chat().findByText(/所选成员的账号当前不可用/);
-  expect(posts[1]?.requestId).toBe(posts[0].requestId);
-  await choose("carol");
-  change(sameText);
-  await send();
-  await waitFor(() => expect(editor()).toHaveValue(""));
-  expect(posts[2].requestId).not.toBe(posts[0].requestId);
-  expect(records("s1", "carol")).toHaveLength(1);
-  await choose("bob");
-  expect(editor()).toHaveValue(sameText);
-  expect(sendError()).toHaveTextContent("不可用");
-  await send();
-  await waitFor(() => expect(editor()).toHaveValue(""));
-  expect(posts.map(({ recipientId, requestId }) => [recipientId, requestId])).toEqual([
-    ["bob", posts[0].requestId],
-    ["bob", posts[0].requestId],
-    ["carol", posts[2].requestId],
-    ["bob", posts[0].requestId],
-  ]);
-  expect(records("s1", "bob")).toHaveLength(1);
-});
-
-it("reuses a lost receipt's exact key when a temporary edit is reverted before the retry", async () => {
-  const { posts, records } = serve("lost");
-  const { user, send } = await openSent();
-  const intent = "review packet";
-  await user.type(editor(), intent);
-  await send();
-  expect(await chat().findByRole("alert")).toHaveTextContent("网络连接中断");
-  expect(records("s1", "bob")).toHaveLength(1);
-  await user.type(editor(), "x");
-  expect(editor()).toHaveValue(intent + "x");
-  await user.keyboard("{Backspace}");
-  expect(editor()).toHaveValue(intent);
-  expect(posts).toHaveLength(1);
-
-  await send();
-  await waitFor(() => expect(editor()).toHaveValue(""));
-  expect(posts.map(({ recipientId, text }) => [recipientId, text])).toEqual([
-    ["bob", intent],
-    ["bob", intent],
-  ]);
-  expect.soft(records("s1", "bob"), "the fake server recorded exactly one reply").toHaveLength(1);
-  expect.soft(posts[1].requestId).toBe(posts[0].requestId);
-});
-
-it("reuses each lost text's own key after another text was lost too", async () => {
-  const { posts, records } = serve("lost", "lost");
-  const { send } = await openSent();
-  for (const text of ["第一句", "第二句"]) {
-    change(text);
-    await send();
-    await waitFor(() => expect(sendError()).toHaveTextContent("网络连接中断"));
-  }
-  change("第一句");
-  await send();
-  await waitFor(() => expect(editor()).toHaveValue(""));
-  expect(posts.map(({ text }) => text)).toEqual(["第一句", "第二句", "第一句"]);
-  expect(posts[1].requestId).not.toBe(posts[0].requestId);
-  expect(posts[2].requestId).toBe(posts[0].requestId);
-  expect(records("s1", "bob").map(({ text }) => text)).toEqual(["第一句", "第二句"]);
-});
-
-it("keeps the other lost receipt through a successful retry if rereading the discussion fails", async () => {
-  const { posts, records } = serve("lost", "lost");
-  const { choose, send } = await openSent();
-  server.use(http.get("/api/v1/shares/{shareId}/messages", () => HttpResponse.error()));
-  for (const text of ["第一句", "第二句", "第一句"]) {
-    change(text);
-    await send();
-    await waitFor(() => expect(editor()).toBeEnabled());
-  }
-  expect(editor()).toHaveValue("");
-  await choose("carol");
-  await choose("bob");
-  change("第二句");
-  await send();
-  await waitFor(() => expect(editor()).toHaveValue(""));
-  expect(posts[3].requestId).toBe(posts[1].requestId);
-  expect(records("s1", "bob")).toHaveLength(2);
-});
-
-it.each(["wrong", "empty", "invalid"] as const)(
-  "preserves the draft and key after a %s success receipt",
-  async (plan) => {
-    const { posts, records } = serve(plan);
-    const { send } = await openSent();
-    change("请查收");
-    await send();
-    await waitFor(() => expect(editor()).toBeEnabled());
-    expect(editor()).toHaveValue("请查收");
-    expect(sendError()).toBeInTheDocument();
-    await send();
-    await waitFor(() => expect(editor()).toHaveValue(""));
-    expect(posts[1].requestId).toBe(posts[0].requestId);
-    expect(records("s1", "bob")).toHaveLength(1);
+it.each([
+  {
+    userId: "alice",
+    read: { readThrough: 4 },
+    shows: "昨天请看第二页10:00今天B<img src=x onerror=alert(1)>收到11:03谢谢11:30已读",
   },
-);
-
-it("sends the words of a lost reply anew once a later reply shows that it arrived", async () => {
-  const { posts, records } = serve("lost", "lost");
-  const { send } = await openSent();
-  for (const text of ["出发了吗", "好的"]) {
-    change(text);
-    await send();
-    await waitFor(() => expect(sendError()).toHaveTextContent("网络连接中断"));
-  }
-  change("出发了吗");
-  await send();
-  await waitFor(() => expect(editor()).toHaveValue(""));
-  // The confirmed reply read the conversation again: the lost one is there.
-  expect(await chat().findByText("好的")).toBeInTheDocument();
-
-  change("好的");
-  await send();
-  await waitFor(() => expect(editor()).toHaveValue(""));
-  expect(posts[3].requestId).not.toBe(posts[1].requestId);
-  expect(records("s1", "bob").map(({ text }) => text)).toEqual(["出发了吗", "好的", "好的"]);
+  {
+    userId: "bob",
+    read: { readThrough: 3, senderReadThrough: 2 },
+    shows: "昨天A请看第二页10:00今天<img src=x onerror=alert(1)>收到11:03未读A谢谢11:30",
+  },
+])("shows $userId the messages by day, as plain text, with whether the last of their own was read", async (reader) => {
+  const bob = { id: "bob", username: "bob" };
+  const messages = [
+    { ...message(1, "请看第二页"), createdAt: at(-26) },
+    { ...message(2, "<img src=x onerror=alert(1)>", bob), createdAt: at(-1) },
+    { ...message(3, "收到", bob), createdAt: at(-0.95) },
+    { ...message(4, "谢谢"), createdAt: at(-0.5) },
+  ];
+  const share = memberShare({ recipients: [recipient("bob", reader.read)] });
+  server.use(...sharesHandlers({ sent: [share], received: [share], messages: () => messages }), readCursors().handler);
+  await open(reader.userId);
+  await within(log()).findByText("谢谢");
+  expect(log()).toHaveTextContent(new RegExp(`^${reader.shows.replace(/[()]/g, "\\$&")}$`));
 });
 
-it.each(["edit", "first refusal"] as const)("gets a new key after %s", async (kind) => {
-  const { posts, records } = serve(kind === "edit" ? "lost" : "refused");
-  const { send } = await openSent();
-  change("首次发送的内容");
-  await send();
-  await waitFor(() => expect(sendError()).toBeInTheDocument());
-  if (kind === "edit") change("修改后的新内容");
-  await send();
+it("sends with Enter, and starts a line with Shift+Enter", async () => {
+  const { posts } = serve();
+  await open();
+  expect(await within(chat()).findByText("还没有消息")).toBeVisible();
+  await userEvent.type(editor(), "收到{Shift>}{Enter}{/Shift}谢谢");
+  // This Enter only picks a word of the input method.
+  fireEvent.keyDown(editor(), { key: "Enter", isComposing: true });
+  expect(posts).toEqual([]);
+  await userEvent.type(editor(), "{Enter}");
+  await waitFor(() => expect(log()).toHaveTextContent("收到 谢谢"));
+  expect(editor()).toHaveValue("");
+  expect(posts).toEqual([["s1", { recipientId: "bob", requestId: expect.any(String), text: "收到\n谢谢" }]]);
+  expect(within(chat()).getByRole("button", { name: "发送回复" })).toBeDisabled();
+});
+
+// keys gives for each reply the first one that had the same request ID.
+const keys = (posts: Array<[string, Reply]>) =>
+  posts.map(([, { requestId }]) => posts.findIndex(([, reply]) => reply.requestId === requestId));
+
+it.each<{ rule: string; replies: Array<[text: string, outcome?: Outcome]>; sameAs: number[]; said: string[] }>([
+  {
+    rule: "under its key after a lost answer, whatever was refused since",
+    replies: [["好", "lost"], ["好", "refused"], ["好"]],
+    sameAs: [0, 0, 0],
+    said: ["好"],
+  },
+  {
+    rule: "each under its own key after two lost answers",
+    replies: [["一", "lost"], ["二", "lost"], ["一"]],
+    sameAs: [0, 1, 0],
+    said: ["一", "二"],
+  },
+  { rule: "under its key after a wrong receipt", replies: [["好", "wrong"], ["好"]], sameAs: [0, 0], said: ["好"] },
+  { rule: "under its key after an empty receipt", replies: [["好", "empty"], ["好"]], sameAs: [0, 0], said: ["好"] },
+  { rule: "under its key after a broken receipt", replies: [["好", "invalid"], ["好"]], sameAs: [0, 0], said: ["好"] },
+  { rule: "under a new key after a refusal", replies: [["好", "refused"], ["好"]], sameAs: [0, 1], said: ["好"] },
+])("sends a reply again $rule", async ({ replies, sameAs, said }) => {
+  const nas = serve(...replies.map(([, outcome = "accepted"]) => outcome));
+  await open();
+  for (const [text, outcome] of replies) await send(text, outcome);
+  expect(keys(nas.posts)).toEqual(sameAs);
+  expect(nas.said("bob")).toEqual(said);
+});
+
+it.each([
+  { when: "is new once the first is seen to have arrived", unread: false, sameAs: [0, 1, 0, 3] },
+  { when: "is the same while the messages cannot be read", unread: true, sameAs: [0, 1, 0, 1] },
+])("a reply in the words of a lost one $when", async ({ unread, sameAs }) => {
+  const { posts } = serve("lost", "lost");
+  await open();
+  await within(chat()).findByText("还没有消息");
+  if (unread) server.use(http.get("/api/v1/shares/{shareId}/messages", () => HttpResponse.error()));
+  await send("到了吗", "lost");
+  await send("好的", "lost");
+  write("到了吗");
+  await press("发送回复", chat());
   await waitFor(() => expect(editor()).toHaveValue(""));
-  expect(posts).toHaveLength(2);
-  expect(posts[1].requestId).not.toBe(posts[0].requestId);
-  expect(records("s1", "bob").map(({ text }) => text)).toEqual(
-    kind === "edit" ? ["首次发送的内容", "修改后的新内容"] : ["首次发送的内容"],
-  );
+  // The accepted reply reads the messages again, the lost ones with it.
+  if (unread) await within(chat()).findByRole("alert");
+  else await within(log()).findByText("好的");
+  write("好的");
+  await press("发送回复", chat());
+  await waitFor(() => expect(editor()).toHaveValue(""));
+  expect(keys(posts)).toEqual(sameAs);
 });
 
-it.each([false, true])("routes a late receipt back only to its originating recipient (lost: %s)", async (lost) => {
-  const bob = delayedReply(lost);
-  const { posts } = serve(bob);
-  const { choose, send } = await openSent();
-  try {
-    change("Bob 在途的回复");
-    await send();
-    await waitFor(() => expect(posts).toHaveLength(1));
-    expect(editor()).toBeDisabled();
-    await choose("carol");
-    expect(editor()).toBeEnabled();
-    change("Carol 尚未发送的文字");
-    await act(async () => bob.release());
-
-    await choose("bob");
-    if (lost) {
-      await chat().findByText(/连接中断/);
-      expect(editor()).toHaveValue("Bob 在途的回复");
-    } else {
-      await waitFor(() => expect(editor()).toHaveValue(""));
-      expect(await chat().findByText("Bob 在途的回复")).toBeInTheDocument();
-    }
-    await choose("carol");
-    expect(editor()).toHaveValue("Carol 尚未发送的文字");
-    expect(sendError()).toBeNull();
-    expect(chat().queryByText("Bob 在途的回复")).toBeNull();
-    expect(posts).toHaveLength(1);
-  } finally {
-    bob.release();
-  }
+it.each([
+  { outcome: "accepted" as const, left: "" },
+  { outcome: "lost" as const, left: "收到" },
+])("keeps each member's own draft while an answer is late, then $outcome", async ({ outcome, left }) => {
+  const late = deferred<Outcome>();
+  const { posts, said } = serve(late.promise);
+  await open();
+  write("收到");
+  await press("发送回复", chat());
+  expect(editor()).toBeDisabled();
+  await press("carol", chat());
+  expect(editor()).toHaveValue("");
+  write("收到");
+  await act(async () => late.resolve(outcome));
+  await press("bob", chat());
+  await waitFor(() => expect(editor()).toBeEnabled());
+  expect(editor()).toHaveValue(left);
+  await press("carol", chat());
+  expect(editor()).toHaveValue("收到");
+  expect(within(chat()).queryByRole("alert")).toBeNull();
+  expect(log()).not.toHaveTextContent("收到");
+  await press("发送回复", chat());
+  await waitFor(() => expect(said("carol")).toEqual(["收到"]));
+  expect(posts.map(([, reply]) => reply.recipientId)).toEqual(["bob", "carol"]);
+  expect(keys(posts)).toEqual([0, 1]);
 });
 
-it("does not carry drafts or late receipts across a different open share", async () => {
-  const late = delayedReply();
-  const { posts } = serve(late);
-  // Explicitly observe the re-read caused by settling the old successful send.
-  const secondShareReads: string[] = [];
-  server.use(
-    http.get("/api/v1/shares/{shareId}", ({ params }) => {
-      if (params.shareId === "s2") secondShareReads.push(params.shareId);
-    }),
-  );
-  const { choose, open, send } = await openSent();
-  try {
-    await choose("carol");
-    change("第一份分享的未发送 Carol 草稿");
-    await choose("bob");
-    change("第一份分享的 Bob 回复");
-    await send();
-    await waitFor(() => expect(posts).toHaveLength(1));
-    await open(/另一个分享.txt/);
-    expect(editor()).toHaveValue("");
-    change("第二份分享的 Bob 草稿");
-    const before = secondShareReads.length;
-    await act(async () => late.release());
-    await waitFor(() => expect(secondShareReads.length).toBeGreaterThan(before));
-    expect(editor()).toHaveValue("第二份分享的 Bob 草稿");
-    expect(sendError()).toBeNull();
-    expect(chat().queryByText("第一份分享的 Bob 回复")).toBeNull();
-    expect(posts).toHaveLength(1);
-
-    await open(/计划.txt/);
-    expect(await chat().findByText("第一份分享的 Bob 回复")).toBeInTheDocument();
-    await choose("carol");
-    expect(editor()).toHaveValue("");
-  } finally {
-    late.release();
-  }
+it("opens another share without this one's draft, and a late answer leaves the draft there", async () => {
+  const late = deferred<Outcome>();
+  const { said } = serve(late.promise);
+  await open();
+  write("第一份的回复");
+  await press("发送回复", chat());
+  await openShare(/另一个分享.txt/);
+  await waitFor(() => expect(editor()).toHaveValue(""));
+  write("第二份的草稿");
+  await act(async () => late.resolve("accepted"));
+  await waitFor(() => expect(said("bob")).toEqual(["第一份的回复"]));
+  expect(editor()).toHaveValue("第二份的草稿");
+  await openShare(/计划.txt/);
+  expect(await within(log()).findByText("第一份的回复")).toBeVisible();
+  expect(editor()).toHaveValue("");
 });

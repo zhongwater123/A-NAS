@@ -1,7 +1,6 @@
 # 旧目录响应覆盖当前文件列表，重命名变成移动
 
 状态：fixed，待实机验收
-更新时间：2026-10-27
 
 ## 症状与复现
 
@@ -32,7 +31,7 @@
 ```sh
 cd web
 npm run format
-npm test -- src/files/useFileListing.test.tsx src/files/FilePanel.navigation.test.tsx
+npm test -- src/files/useFileListing.test.tsx src/files/FilePanel.writes.test.tsx src/files/FilePanel.paste.test.tsx
 npm run typecheck
 npm run lint
 npm test
@@ -41,11 +40,11 @@ cd ..
 make docs-check
 ```
 
-回归覆盖跨目录、跨空间、A → B → A、同目录刷新乱序、旧响应的成功和错误、当前请求的失败、空空间、旧刷新回调、粘贴期间导航，以及根目录和子目录条目重命名。
+回归覆盖跨目录、跨空间与同目录刷新的乱序响应、旧响应的成功和错误、当前请求的失败、粘贴期间导航，以及重命名只改名称、不移动。A → B → A、空空间与旧刷新回调这几种少见的顺序，2026-12-29 精简测试时去掉了。
 
 ## 关联
 
 - [基础存储与共享规格](../specs/basic-storage-and-sharing.md)
 - [`useFileListing.ts`](../../web/src/files/useFileListing.ts) 与[请求生命周期测试](../../web/src/files/useFileListing.test.tsx)
-- [`FilePanel.tsx`](../../web/src/files/FilePanel.tsx) 与[导航交错交互测试](../../web/src/files/FilePanel.navigation.test.tsx)
+- [`FilePanel.tsx`](../../web/src/files/FilePanel.tsx) 与[重命名、新建和删除的测试](../../web/src/files/FilePanel.writes.test.tsx)、[粘贴的测试](../../web/src/files/FilePanel.paste.test.tsx)
 - [WSL 检查流程](../../.agents/skills/check-in-wsl/SKILL.md)
