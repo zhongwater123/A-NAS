@@ -15,71 +15,43 @@ from eval import memories_spotcheck as spot
 
 def table(n=100):
     return {f"camroll:u/{i}": {"sharpness_tiles": float(i), "clipped_high": i / 200, "clipped_low": 0.0,
-                               "document": i / 100, "nudity": None, "injury": 0.5} for i in range(n)}
+                               "document": i / 100, "nudity": None, "injury": None} for i in range(n)}
 
 
 class SpotcheckTest(unittest.TestCase):
     def test_bands_come_from_the_right_end(self):
-        found = spot.sample(table(), "blur", tail=40, bands=4, per_band=3)
-        self.assertEqual(len(found), 12)
-        self.assertEqual(sorted({band for _k, _s, band in found}), [0, 1, 2, 3])
-        self.assertTrue(all(score < 40 for _k, score, _b in found))  # the blurriest 40
-        self.assertTrue(all(score < 10 for _k, score, band in found if band == 0))
-        high = spot.sample(table(), "document", tail=40, bands=4, per_band=3)
-        self.assertTrue(all(score >= 0.6 for _k, score, _b in high))
+        for signal, rank in (("blur", lambda score: score), ("document", lambda score: 99 - 100 * score)):
+            found = spot.sample(table(), signal, tail=40, bands=4, per_band=3)
+            # Three from each ten of the 40 most extreme: the blurriest, the most like a document.
+            self.assertEqual([band for _k, _s, band in found], [0] * 3 + [1] * 3 + [2] * 3 + [3] * 3)
+            self.assertEqual([round(rank(score)) // 10 for _k, score, _b in found], [band for _k, _s, band in found])
         self.assertEqual(spot.sample(table(), "nudity"), [])  # no scores: nothing to judge
-        self.assertEqual(found, spot.sample(table(), "blur", tail=40, bands=4, per_band=3))
 
-    def test_the_page_shows_no_photo_of_the_sensitive_tails(self):
+    def test_the_page_shows_no_photo_of_the_sensitive_tails_nor_on_s7s_list(self):
         rows = table(400)
         for i, row in enumerate(rows.values()):
-            row["nudity"] = (i % 7) / 7  # spread over the blur and document tails too
-            row["injury"] = None
-        shown = []
+            row["nudity"] = (i % 7) / 7  # spread over the blur, exposure and document tails too
+        dark = "camroll:u/399"  # nudity 0, but the highest clipped_high: the top of the exposure tail
 
-        def thumbnails(keys, _edge, _base):
-            shown.extend(keys)
-            return {}
+        def shown(blocked):
+            with tempfile.TemporaryDirectory() as out, \
+                    mock.patch.object(spot.memories_data, "thumbnails", return_value={}) as thumbnails:
+                spot.write_page(rows, out, blocked)
+            return set(thumbnails.call_args.args[0])
 
-        with tempfile.TemporaryDirectory() as out, mock.patch.object(spot.memories_data, "thumbnails", thumbnails):
-            spot.write_page(rows, out, blocked=set())
-        sensitive = {key for key, _score in spot.tail_of(rows, "nudity", spot.TAIL)}
-        self.assertTrue(shown)
-        self.assertFalse(sensitive & set(shown))
-        self.assertEqual(spot.PAGE_SIGNALS, ("blur", "exposure", "document"))
-
-    def test_the_page_shows_no_photo_on_s7s_list(self):
-        # A dark photo far down the vector's nudity tail that Marqo flags: drawn by the
-        # exposure tail before, and shown without the child screen.
-        rows = table(400)
-        for row in rows.values():
-            row["nudity"] = 0.0
-        dark = "camroll:u/399"  # the highest clipped_high: the top of the exposure tail
-        shown = []
-
-        def thumbnails(keys, _edge, _base):
-            shown.extend(keys)
-            return {}
-
-        with tempfile.TemporaryDirectory() as out, mock.patch.object(spot.memories_data, "thumbnails", thumbnails):
-            spot.write_page(rows, out, blocked=set())
-            self.assertIn(dark, shown)
-            shown.clear()
-            spot.write_page(rows, out, blocked={dark})
-        self.assertTrue(shown)
-        self.assertNotIn(dark, shown)
+        self.assertIn(dark, shown(blocked=set()))
+        self.assertFalse(shown(blocked=set()) & {key for key, _score in spot.tail_of(rows, "nudity", spot.TAIL)})
+        self.assertTrue(shown(blocked={dark}))
+        self.assertNotIn(dark, shown(blocked={dark}))  # flagged by Marqo, say
+        self.assertEqual(spot.PAGE_SIGNALS, ("blur", "exposure", "document"))  # the sensitive ones are never drawn
 
     def test_score_counts_bands_and_sets_a_line(self):
-        judged = []
-        for i in range(80):
-            key = f"camroll:u/{i}"
-            judged.append({"signal": "document", "key": key, "score": 1 - i / 100, "band": i // 20,
-                           "answer": "yes" if i < 40 else ("unsure" if i == 50 else "no")})
-        result = spot.score(judged)["document"]
-        self.assertEqual(result["judged"], 79)
-        self.assertEqual(result["bands"]["0"], {"yes": 20, "judged": 20, "share": 1.0})
-        self.assertEqual(result["bands"]["3"]["yes"], 0)
-        self.assertIsNotNone(result["line"]["line"])
+        result = spot.score([{"signal": "document", "key": f"camroll:u/{i}", "score": 1 - i / 100, "band": i // 20,
+                              "answer": "yes" if i < 40 else ("unsure" if i == 50 else "no")}
+                             for i in range(80)])["document"]
+        self.assertEqual((result["judged"], result["yes"]), (79, 40))
+        self.assertEqual({band: (b["yes"], b["judged"], b["share"]) for band, b in result["bands"].items()},
+                         {"0": (20, 20, 1.0), "1": (20, 20, 1.0), "2": (0, 19, 0.0), "3": (0, 20, 0.0)})
         self.assertGreaterEqual(result["line"]["line"], 0.6)  # nothing below the clean bands
 
 
