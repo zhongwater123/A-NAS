@@ -33,6 +33,12 @@ func (c *crowd) enter() (leave func()) {
 	}
 }
 
+func (c *crowd) current() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
 func (c *crowd) peak() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -50,6 +56,8 @@ type lanesVideo struct {
 	meet     sync.Once
 	hold     bool
 	held     chan struct{}
+	// step, when set, holds each request until it gives a turn or is closed.
+	step chan struct{}
 }
 
 func (v *lanesVideo) Frames(ctx context.Context, file *os.File, request ffmpegworker.FramesRequest, each func([]byte) error) (ffmpegworker.FramesResult, error) {
@@ -61,6 +69,14 @@ func (v *lanesVideo) Frames(ctx context.Context, file *os.File, request ffmpegwo
 		v.held <- struct{}{}
 		<-ctx.Done()
 		return ffmpegworker.FramesResult{}, ctx.Err()
+	}
+	if v.step != nil {
+		v.held <- struct{}{}
+		select {
+		case <-v.step:
+		case <-ctx.Done():
+			return ffmpegworker.FramesResult{}, ctx.Err()
+		}
 	}
 	if v.together > 0 {
 		if v.crowd.peak() >= v.together {
@@ -314,6 +330,128 @@ func TestShortMemoryHangsUpEveryLane(t *testing.T) {
 	video.mu.Unlock()
 	f.gate.set(true, "")
 	f.until(t, 0, everyMontage)
+}
+
+// blinkingGate says once, when armed, that memory is short, and is open
+// again for whoever asks next.
+type blinkingGate struct {
+	mu    sync.Mutex
+	armed bool
+}
+
+func (g *blinkingGate) arm() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.armed = true
+}
+
+func (g *blinkingGate) Open(context.Context, uint64) (bool, string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.armed {
+		g.armed = false
+		return false, "memory_low"
+	}
+	return true, ""
+}
+
+// watchedRelease says how many requests for frames were under way at each
+// release of the Worker's models.
+type watchedRelease struct {
+	*describingEmbedder
+	video    *lanesVideo
+	underWay chan int
+}
+
+func (e *watchedRelease) Release(context.Context, bool) error {
+	e.underWay <- e.video.crowd.current()
+	return nil
+}
+
+// Memory one lane found short stops them all before the models go, once, and
+// the runner then waits its interval, though memory is there again at once:
+// going on would load the models only to run short again.
+func TestMemoryShortForAMomentStopsEveryLaneUntilTheNextLook(t *testing.T) {
+	f, video := lanesFixture(t, 3, 5)
+	embedder := &watchedRelease{describingEmbedder: newDescribingEmbedder(), video: video, underWay: make(chan int, 64)}
+	f.learn(t, embedder)
+	f.service.MarkReaderLoaded()
+	f.service.ForgetWake()
+	video.step = make(chan struct{})
+	gate := &blinkingGate{}
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		f.service.RunAI(ctx, embedder, gate, time.Hour, nil)
+	}()
+	defer func() { cancel(); <-stopped }()
+	held := func(want int) {
+		t.Helper()
+		for range want {
+			select {
+			case <-video.held:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the lanes never had their frames under way")
+			}
+		}
+	}
+	// Each lane does a chunk first: a run that did work looks again at once.
+	held(3)
+	for range 3 {
+		video.step <- struct{}{}
+	}
+	held(3)
+	gate.arm()
+	select {
+	case underWay := <-embedder.underWay:
+		if underWay != 0 {
+			t.Fatalf("the models were released with %d lanes at work", underWay)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("short memory released nothing")
+	}
+	select {
+	case <-video.held:
+		t.Fatal("work went on right after it was hung up")
+	case <-embedder.underWay:
+		t.Fatal("the models were released twice")
+	case <-time.After(500 * time.Millisecond):
+	}
+	if status := aiStatus(t, f.service, namedAlice); status.State != photos.AIPaused || status.Reason != "memory_low" {
+		t.Fatalf("status after the hang-up = %+v", status)
+	}
+	if running := f.count(t, pictureJobs+" AND (state = 'running' OR attempts > 0)"); running != 0 {
+		t.Fatalf("%d jobs not back in their place", running)
+	}
+}
+
+// A lane that pressure held back works again once it passes, while the
+// other lane never stopped.
+func TestALaneComesBackAfterPressure(t *testing.T) {
+	f, video := lanesFixture(t, 2, 5)
+	embedder := newDescribingEmbedder()
+	f.learn(t, embedder)
+	video.step = make(chan struct{})
+	stop := f.run(embedder)
+	defer stop()
+	defer close(video.step)
+	held := func(what string) {
+		t.Helper()
+		select {
+		case <-video.held:
+		case <-time.After(10 * time.Second):
+			t.Fatal(what)
+		}
+	}
+	held("no lane had frames under way")
+	held("the second lane had no frames under way")
+	f.gate.set(false, "cpu_pressure")
+	video.step <- struct{}{}
+	f.until(t, 1, pictureJobs+" AND state = 'running'")
+	time.Sleep(50 * time.Millisecond)
+	f.gate.set(true, "")
+	held("the lane did not come back beside the other")
 }
 
 // Processor pressure lets the lanes finish what they are at and take no

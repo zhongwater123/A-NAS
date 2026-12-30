@@ -119,60 +119,113 @@ func (c computeTurns) Quality(ctx context.Context, measures CardMeasures) (CardQ
 	return c.worker.Quality(ctx, measures)
 }
 
-// montagePhase is what the lanes of one phase share.
+// montagePhase is what the lanes of one phase share. The phase is over once
+// every lane waits, or one of them had its work hung up, found the AI Worker
+// away or met an error: each lane then ends the piece it is at.
 type montagePhase struct {
+	gate  Gate
+	lanes int
+
 	mu sync.Mutex
-	// working counts the lanes at work, whose work may leave more to do;
-	// ended counts the pieces of work ended so far, and changed is closed,
-	// and replaced, whenever one ends.
-	working, ended int
-	changed        chan struct{}
-	worked         bool
-	err            error
+	// waiting counts the lanes that wait for more to do, or for the gate.
+	waiting int
+	// pieces counts the pieces of work done; changed is closed, and
+	// replaced, whenever one is done or the phase is over.
+	pieces  int
+	changed chan struct{}
+	over    bool
+	// ended is whether a lane's work ended the phase, as it ends a round,
+	// and reason why the gate hung it up, if it did.
+	ended  bool
+	reason string
+	err    error
 }
 
-// begin counts the lane as working and returns the pieces ended before.
-func (p *montagePhase) begin() (ended int) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.working++
-	return p.ended
-}
-
-// end records what the lane's piece of work came to.
-func (p *montagePhase) end(worked bool, err error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.working--
-	p.worked = p.worked || worked
-	p.err = errors.Join(p.err, err)
-	if worked {
-		p.ended++
+// Open is the phase's gate: shut for every lane once it hung one's work up,
+// even if there is memory again, so that none is at work when the models go.
+func (p *montagePhase) Open(ctx context.Context, need uint64) (bool, string) {
+	if reason := p.hungUpFor(); reason != "" {
+		return false, reason
 	}
+	return p.gate.Open(ctx, need)
+}
+
+// Continue is Open for work that already runs (RunningGate).
+func (p *montagePhase) Continue(ctx context.Context, need uint64) (bool, string) {
+	if reason := p.hungUpFor(); reason != "" {
+		return false, reason
+	}
+	return continuing(p.gate)(ctx, need)
+}
+
+func (p *montagePhase) hungUpFor() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.reason
+}
+
+// hangUp records why the gate hung a lane's work up; the first reason stays.
+func (p *montagePhase) hangUp(reason string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.reason == "" {
+		p.reason = reason
+	}
+}
+
+// look is how many pieces of work are done, and whether the phase is over.
+func (p *montagePhase) look() (pieces int, over bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.pieces, p.over
+}
+
+// done records what a lane's look for work came to.
+func (p *montagePhase) done(worked, ended bool, err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if worked {
+		p.pieces++
+	}
+	p.ended = p.ended || ended
+	p.err = errors.Join(p.err, err)
+	p.over = p.over || ended || err != nil
+	if worked || p.over {
+		p.signal()
+	}
+}
+
+// signal wakes the lanes that wait; the caller holds mu.
+func (p *montagePhase) signal() {
 	close(p.changed)
 	p.changed = make(chan struct{})
 }
 
-// wait is for a lane that found nothing to do in a look begun after seen
-// pieces of work had ended. It returns true once there may be something, and
-// false when no other lane works on anything that could leave more.
-func (p *montagePhase) wait(ctx context.Context, seen int) bool {
+// wait is for a lane that found nothing to do, or the gate shut, in a look
+// begun after pieces were done. It returns true once it is worth another
+// look, and false when the phase is over, as it is once every lane waits.
+func (p *montagePhase) wait(ctx context.Context, pieces int) bool {
 	p.mu.Lock()
-	ended, working, changed := p.ended, p.working, p.changed
-	p.mu.Unlock()
-	if ended != seen {
-		return true
+	defer p.mu.Unlock()
+	if p.over || p.pieces != pieces {
+		return !p.over
 	}
-	if working == 0 {
+	p.waiting++
+	defer func() { p.waiting-- }()
+	if p.waiting == p.lanes {
+		p.over = true
+		p.signal()
 		return false
 	}
+	changed := p.changed
+	p.mu.Unlock()
 	select {
 	case <-ctx.Done():
-		return false
 	case <-changed:
 	case <-time.After(lanePoll):
 	}
-	return true
+	p.mu.Lock()
+	return !p.over && ctx.Err() == nil
 }
 
 // montagePictures runs the lanes until the windows, cards and quality that
@@ -180,60 +233,64 @@ func (p *montagePhase) wait(ctx context.Context, seen int) bool {
 // that the descriptions and the photos' own work still come after every
 // picture, and it does what the lanes leave: it asks the Worker for its
 // model first, reports why work waits and unloads the models. It reports
-// whether the lanes did any work.
-func (r *aiRunner) montagePictures(ctx context.Context, embedder Embedder, gate Gate) (bool, error) {
+// whether the lanes did any work, and whether what ends a round ended them:
+// no round follows then, and the runner waits before it looks again.
+func (r *aiRunner) montagePictures(ctx context.Context, embedder Embedder, gate Gate) (worked, ended bool, err error) {
 	if r.lanes < 2 {
-		return false, nil
+		return false, false, nil
 	}
 	due, err := r.lib.montagePicturesDue(ctx)
-	if err != nil {
-		return false, err
-	}
-	if !due {
-		return false, nil
+	if err != nil || !due {
+		return false, false, err
 	}
 	// The detection rendered ahead waits for the phase to end, so its job
 	// goes back to the queue, as in a round of montage work.
 	if err := r.lib.returnDetection(context.WithoutCancel(ctx), r.ahead.take()); err != nil {
-		return false, err
+		return false, false, err
 	}
 	montage, _ := forMember(gate)
-	phase := &montagePhase{changed: make(chan struct{})}
+	phase := &montagePhase{gate: montage, lanes: r.lanes, changed: make(chan struct{})}
 	var lanes sync.WaitGroup
 	for lane := range r.lanes {
-		lanes.Go(func() { r.montageLane(ctx, embedder, montage, phase, lane == 0) })
+		lanes.Go(func() { r.montageLane(ctx, embedder, phase, lane == 0) })
 	}
 	lanes.Wait()
-	return phase.worked, phase.err
+	if phase.reason != "" && ctx.Err() == nil {
+		detector, _ := embedder.(Detector)
+		r.hungUp(ctx, detector, phase.reason)
+	}
+	return phase.pieces > 0, phase.ended, phase.err
 }
 
 // montageLane does one piece of work after another, each after asking the
-// gate, until nothing is left, the gate closes, or its work is hung up or
-// fails. The first lane takes windows before cards, so the AI Worker, which
-// only it may keep busy, seldom waits; the others finish the videos whose
-// windows are done before they start on more.
-func (r *aiRunner) montageLane(ctx context.Context, embedder Embedder, gate Gate, phase *montagePhase, windowsFirst bool) {
-	detector, _ := embedder.(Detector)
-	cards := func() (worked, ended bool, err error) { return r.montageCards(ctx, gate, detector) }
-	windows := func() (worked, ended bool, err error) { return r.knownWindowsChunk(ctx, embedder, gate) }
+// gate, until the phase is over. A lane that finds nothing, or the gate
+// shut, looks again while another works: that one may leave more to do, and
+// pressure passes within seconds. The first lane takes windows before cards,
+// so the AI Worker, which only it may keep busy, seldom waits; the others
+// finish the videos whose windows are done before they start on more.
+func (r *aiRunner) montageLane(ctx context.Context, embedder Embedder, phase *montagePhase, windowsFirst bool) {
+	cards := func() (worked, ended bool, err error) { return r.montageCards(ctx, phase, phase.hangUp) }
+	windows := func() (worked, ended bool, err error) { return r.knownWindowsChunk(ctx, embedder, phase) }
 	first, second := cards, windows
 	if windowsFirst {
 		first, second = windows, cards
 	}
 	for ctx.Err() == nil {
-		if open, _ := gate.Open(ctx, 0); !open {
+		pieces, over := phase.look()
+		if over {
 			return
 		}
-		seen := phase.begin()
-		worked, ended, err := first()
-		if !worked && !ended && err == nil {
-			worked, ended, err = second()
+		if open, _ := phase.Open(ctx, 0); open {
+			worked, ended, err := first()
+			if !worked && !ended && err == nil {
+				worked, ended, err = second()
+			}
+			phase.done(worked, ended, err)
+			if worked || ended || err != nil {
+				continue
+			}
 		}
-		phase.end(worked, err)
-		if ended || err != nil {
-			return
-		}
-		if !worked && !phase.wait(ctx, seen) {
+		if !phase.wait(ctx, pieces) {
 			return
 		}
 	}
@@ -244,7 +301,7 @@ func (r *aiRunner) montageLane(ctx context.Context, embedder Embedder, gate Gate
 // the Worker, or the Worker now has other models: the round queues what they
 // make stale. Models the gate finds no memory for leave the lane to the
 // cards, which need none.
-func (r *aiRunner) knownWindowsChunk(ctx context.Context, embedder Embedder, gate Gate) (worked, ended bool, err error) {
+func (r *aiRunner) knownWindowsChunk(ctx context.Context, embedder Embedder, phase *montagePhase) (worked, ended bool, err error) {
 	known := r.knownInfo()
 	if known.Model == "" {
 		return false, false, nil
@@ -252,7 +309,7 @@ func (r *aiRunner) knownWindowsChunk(ctx context.Context, embedder Embedder, gat
 	if due, err := r.lib.montageWorkWaiting(ctx); err != nil || !due {
 		return false, false, err
 	}
-	if open, _ := gate.Open(ctx, known.MemoryBytes); !open {
+	if open, _ := phase.Open(ctx, known.MemoryBytes); !open {
 		return false, false, nil
 	}
 	over, err := r.encoding.take(ctx)
@@ -270,7 +327,7 @@ func (r *aiRunner) knownWindowsChunk(ctx context.Context, embedder Embedder, gat
 	case info.Model != known.Model || info.Dimensions != known.Dimensions:
 		return false, false, nil
 	}
-	return r.montageWindows(ctx, embedder, gate, known)
+	return r.montageWindows(ctx, embedder, phase, known, phase.hangUp)
 }
 
 // knownInfo is what the last round learnt of the Worker's models, or nothing

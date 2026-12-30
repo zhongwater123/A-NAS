@@ -644,8 +644,9 @@ func embedFrame(ctx context.Context, embedder Embedder, data []byte, dimensions 
 // it did any work, and whether the round ends with it: the gate hung the
 // chunk up, the service is stopping or the Worker is away. A job with more
 // to do goes back to the head of the queue without spending its attempt, so
-// the next round, after asking the gate, does the next chunk.
-func (r *aiRunner) montageWindows(ctx context.Context, embedder Embedder, gate Gate, info EmbedderInfo) (worked, ended bool, err error) {
+// the next round, after asking the gate, does the next chunk. hungUp is told
+// why the gate hung the chunk up, once the job is back.
+func (r *aiRunner) montageWindows(ctx context.Context, embedder Embedder, gate Gate, info EmbedderInfo, hungUp func(reason string)) (worked, ended bool, err error) {
 	lib := r.lib
 	taker, ok := lib.media.(FrameTaker)
 	if !ok {
@@ -754,10 +755,8 @@ func (r *aiRunner) montageWindows(ctx context.Context, embedder Embedder, gate G
 	case paused != "":
 		// Hung up: the round ends here, as a paused detection's does, and
 		// the job keeps its place and its attempt.
-		r.progress.set(AIPaused, paused, "")
 		err := lib.returnJob(ctx, job)
-		detector, _ := embedder.(Detector)
-		r.releaseModels(ctx, detector, paused)
+		hungUp(paused)
 		return false, true, err
 	case err == nil:
 	case errors.Is(err, ErrAIUnavailable):

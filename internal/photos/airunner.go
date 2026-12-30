@@ -166,8 +166,13 @@ func (r *aiRunner) run(ctx context.Context, embedder Embedder, gate Gate, idle t
 		}
 	}()
 	for {
-		processed, err := r.montagePictures(ctx, embedder, gate)
-		if err == nil {
+		processed, ended, err := r.montagePictures(ctx, embedder, gate)
+		switch {
+		case ended:
+			// Hung up, or the Worker is away: looking again at once would
+			// only load the models anew.
+			processed = false
+		case err == nil:
 			var worked bool
 			worked, err = r.round(ctx, embedder, gate)
 			processed = processed || worked
@@ -222,7 +227,8 @@ func (r *aiRunner) round(ctx context.Context, embedder Embedder, gate Gate) (pro
 	// need no model of the AI Worker, so they come before its gate. Work the
 	// gate hung up ends the round, as a hung-up chunk of windows does below.
 	montage, forMembers := forMember(gate)
-	if worked, ended, err := r.montageCards(ctx, montage, detector); worked || ended || err != nil {
+	hungUp := func(reason string) { r.hungUp(ctx, detector, reason) }
+	if worked, ended, err := r.montageCards(ctx, montage, hungUp); worked || ended || err != nil {
 		return worked, err
 	}
 	// While the library is in use, the montage center's windows and
@@ -315,7 +321,7 @@ func (r *aiRunner) round(ctx context.Context, embedder Embedder, gate Gate) (pro
 	}
 	// The montage center's analysis comes first: a member waits for it. A
 	// chunk the gate hung up ends the round as a paused detection does.
-	if worked, ended, err := r.montageWindows(ctx, embedder, montage, info); worked || ended || err != nil {
+	if worked, ended, err := r.montageWindows(ctx, embedder, montage, info, hungUp); worked || ended || err != nil {
 		return worked, err
 	}
 	// Then the descriptions, in the reading phase: one card a round.
@@ -643,6 +649,13 @@ func (r *aiRunner) releaseModels(ctx context.Context, detector Detector, reason 
 		// A Worker that has gone has released everything already.
 		_ = detector.Release(ctx, all)
 	}
+}
+
+// hungUp reports that the gate hung work up for reason, and frees the
+// Worker's models as the reason asks.
+func (r *aiRunner) hungUp(ctx context.Context, detector Detector, reason string) {
+	r.progress.set(AIPaused, reason, "")
+	r.releaseModels(ctx, detector, reason)
 }
 
 // takeLoaded is which background models the Worker may hold, recorded as

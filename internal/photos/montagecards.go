@@ -190,7 +190,9 @@ func (s *Service) montagePicturesDue(ctx context.Context) (bool, error) {
 // end the round: its job waits aiRetryDelay without spending an attempt, and
 // the runner looks again no later than that, so ending every round on it
 // would keep the photos' own work waiting for as long as the Worker is away.
-func (r *aiRunner) montageCards(ctx context.Context, gate Gate, detector Detector) (worked, ended bool, err error) {
+//
+// hungUp is told why the gate hung the work up, once its job is back.
+func (r *aiRunner) montageCards(ctx context.Context, gate Gate, hungUp func(reason string)) (worked, ended bool, err error) {
 	lib := r.lib
 	if lib.compute == nil {
 		return false, false, nil
@@ -222,8 +224,7 @@ func (r *aiRunner) montageCards(ctx context.Context, gate Gate, detector Detecto
 		return worked, true, err
 	case paused != "":
 		// Hung up: the round ends here, as a hung-up chunk of windows does.
-		r.progress.set(AIPaused, paused, "")
-		r.releaseModels(ctx, detector, paused)
+		hungUp(paused)
 		return worked, true, err
 	}
 	return worked, false, err
