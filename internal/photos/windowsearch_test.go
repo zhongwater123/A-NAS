@@ -187,6 +187,53 @@ func TestWindowSearchRanksTheGrantsWindows(t *testing.T) {
 	}
 }
 
+// Asked about some of the grant's videos, the search ranks theirs alone, as
+// it ranks them among all: a video whose windows had been crowded out of the
+// first k is then found.
+func TestWindowSearchAmongSomeOfTheVideos(t *testing.T) {
+	ctx := context.Background()
+	f := newSearchFixture(t)
+	among := func(k int, ids ...string) [][]photos.WindowMatch {
+		t.Helper()
+		matches, err := f.service.SearchWindowsIn(ctx, granting(namedAlice), f.tripGrant.ID, searchTexts, k, ids)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return matches
+	}
+	check := func(stage string) {
+		t.Helper()
+		all := f.searchWindows(t, namedAlice, f.tripGrant, photos.MaxWindowMatches)
+		for _, id := range []string{f.trip.ID, f.beach.ID} {
+			alone := among(photos.MaxWindowMatches, id)
+			for i, list := range all {
+				want := slices.DeleteFunc(slices.Clone(list), func(match photos.WindowMatch) bool { return match.AssetID != id })
+				if len(want) != 35 || !reflect.DeepEqual(alone[i], want) {
+					t.Fatalf("%s: %q among %s found %+v, want %+v", stage, searchTexts[i], id, alone[i], want)
+				}
+			}
+			if few := among(3, id); len(few[0]) != 3 || !reflect.DeepEqual(few[0], alone[0][:3]) {
+				t.Fatalf("%s: k=3 among %s found %+v", stage, id, few[0])
+			}
+		}
+		if none := among(photos.MaxWindowMatches); !reflect.DeepEqual(none, all) {
+			t.Fatalf("%s: naming no video is not every video", stage)
+		}
+	}
+	check("from the Catalog")
+	if _, err := f.service.SearchWindowsIn(ctx, granting(namedAlice), f.tripGrant.ID, searchTexts, 5,
+		slices.Repeat([]string{f.trip.ID}, photos.MaxGrantAssets+1)); !errors.Is(err, photos.ErrTooManyIDs) {
+		t.Fatalf("a search among too many videos = %v", err)
+	}
+	w := newWindowIndex(t, &f.montageFixture)
+	w.sync(t)
+	photos.UseVectorIndex(f.service, w.index)
+	check("from the index")
+	if w.index.searched() == 0 {
+		t.Fatal("the index was not asked")
+	}
+}
+
 // A video the grant holds as two assets, as when a member keeps the same
 // file in two libraries, is found as each of them: the montage center knows
 // its videos by asset, and a version may have been made with either. Each

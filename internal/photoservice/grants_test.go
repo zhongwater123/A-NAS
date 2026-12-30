@@ -509,6 +509,17 @@ func TestTheGrantSocketSearchesWindows(t *testing.T) {
 			t.Fatalf("SearchWindows() = %+v", list)
 		}
 	}
+	// Among the videos named, and none of them; the whole grant is asked
+	// about only without naming any.
+	for name, among := range map[string]struct {
+		assets []string
+		found  int
+	}{"its video": {[]string{videoID}, 6}, "another": {[]string{"asset:other"}, 0}, "none": {nil, 0}} {
+		found, err := client.SearchWindowsIn(ctx, grants[0], []string{"sea", "sky"}, photos.MaxWindowMatches, among.assets)
+		if err != nil || len(found) != 2 || len(found[0]) != among.found || len(found[1]) != among.found {
+			t.Fatalf("SearchWindowsIn(%s) = %+v, %v", name, found, err)
+		}
+	}
 	// The montage center's edit of a film reads the same windows through it.
 	hits, err := montage.GrantSearch{Grants: client}.SearchWindows(ctx, grants[0], []string{"sea"}, 4)
 	if err != nil || len(hits) != 1 || len(hits[0]) != 4 || hits[0][0] != (photos.WindowMatch{AssetID: videoID, Window: 5, Score: 10}) {

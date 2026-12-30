@@ -117,7 +117,8 @@ type GrantRequest struct {
 	// VersionKey and Name, on saveFilm.
 	VersionKey string `json:"versionKey,omitempty"`
 	Name       string `json:"name,omitempty"`
-	// Texts and K, on searchWindows: the k windows most like each text.
+	// Texts and K, on searchWindows: the k windows most like each text, among
+	// AssetIDs alone when it names any.
 	Texts []string `json:"texts,omitempty"`
 	K     int      `json:"k,omitempty"`
 }
@@ -300,10 +301,24 @@ func (g Grants) SaveFilm(ctx context.Context, grantID, versionKey, name string, 
 // videos most like it, most alike first. Any number of texts may be asked
 // about: they go as many a request as the photo library takes.
 func (g Grants) SearchWindows(ctx context.Context, grantID string, texts []string, k int) ([][]photos.WindowMatch, error) {
+	return g.searchWindows(ctx, grantID, texts, k, nil)
+}
+
+// SearchWindowsIn is SearchWindows among assetIDs alone; among none of them
+// it finds nothing, and asks nothing.
+func (g Grants) SearchWindowsIn(ctx context.Context, grantID string, texts []string, k int, assetIDs []string) ([][]photos.WindowMatch, error) {
+	if len(assetIDs) == 0 {
+		// A request that names no asset is one about all of them.
+		return make([][]photos.WindowMatch, len(texts)), nil
+	}
+	return g.searchWindows(ctx, grantID, texts, k, assetIDs)
+}
+
+func (g Grants) searchWindows(ctx context.Context, grantID string, texts []string, k int, assetIDs []string) ([][]photos.WindowMatch, error) {
 	matches := make([][]photos.WindowMatch, 0, len(texts))
 	size := max(1, min(photos.MaxWindowSearchTexts, photos.MaxWindowSearchHits/max(k, 1)))
 	for batch := range slices.Chunk(texts, size) {
-		response, err := g.plain(ctx, GrantRequest{Op: GrantSearchWindows, GrantID: grantID, Texts: batch, K: k})
+		response, err := g.plain(ctx, GrantRequest{Op: GrantSearchWindows, GrantID: grantID, Texts: batch, K: k, AssetIDs: assetIDs})
 		if err != nil {
 			return nil, err
 		}
