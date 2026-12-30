@@ -38,7 +38,7 @@ go test ./internal/files -run 'TestScheduledSnapshotHonorsRetentionChangedDuring
 
 - 规格：[备份中心](../specs/backup-center.md)
 - 代码：[保留清理](../../internal/files/schedule.go)、[快照操作](../../internal/files/snapshot.go)、[空间协调](../../internal/files/ordering.go)
-- 回归：[策略更新与清理并发](../../internal/files/schedule_concurrency_test.go)、[快照计划](../../internal/files/schedule_test.go)、[智能保留](../../internal/files/snapshot_history_test.go)
+- 回归：[策略更新与清理并发](../../internal/files/schedule_concurrency_test.go)、[快照计划](../../internal/files/schedule_test.go)（含智能保留）
 - 运行手册：[实验存储验收](../runbooks/provision-v1.0.1-experimental-storage.md#功能验收)
 
 ## 审查补充
