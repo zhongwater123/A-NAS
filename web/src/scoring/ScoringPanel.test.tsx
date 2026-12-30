@@ -607,7 +607,12 @@ describe("ScoringPanel for an administrator", () => {
     await user.selectOptions(within(dialog).getByRole("combobox", { name: "照片文件夹" }), "城市");
     expect((within(dialog).getByRole("textbox", { name: "批次名称" }) as HTMLInputElement).value).toBe("城市");
     await user.click(within(dialog).getByRole("button", { name: "多一人" }));
-    expect((within(dialog).getByRole("spinbutton", { name: "每张照片几人打分" }) as HTMLInputElement).value).toBe("4");
+    const raters = within(dialog).getByRole("spinbutton", { name: "每张照片几人打分" });
+    expect(raters).toHaveValue(4);
+    // Cleared first, as a number is typed over.
+    await user.clear(raters);
+    await user.type(raters, "4");
+    expect(raters).toHaveValue(4);
     await user.type(within(dialog).getByRole("textbox", { name: "打分标准" }), "5 分是可以印出来挂墙上的");
     // Nothing is picked at first, and a batch needs one 打分项 at least.
     const create = within(dialog).getByRole("button", { name: "新建" }) as HTMLButtonElement;

@@ -1,87 +1,101 @@
 package files_test
 
 import (
-	"bytes"
-	"context"
 	"database/sql"
+	"errors"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/accounts"
 	"github.com/zhongwater123/A-NAS/internal/activity"
+	"github.com/zhongwater123/A-NAS/internal/clocktest"
 	"github.com/zhongwater123/A-NAS/internal/files"
 )
 
+// Every change to a file is one event that says who did what to which item
+// and in which space. A member sees their own events, an administrator all.
 func TestFileEventsCarryTheirSpaceAndMembersSeeOnlyTheirOwn(t *testing.T) {
-	ctx := context.Background()
-	accountStore, err := accounts.OpenSQLite(filepath.Join(t.TempDir(), "accounts.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = accountStore.Close() })
-	accountService := accounts.NewService(accountStore, acceptingCredentials{}, accounts.Options{})
-	admin, err := accountService.SetupAdministrator(ctx, "owner", "correct horse battery staple")
-	if err != nil {
-		t.Fatal(err)
-	}
-	alice, err := accountService.CreateMember(ctx, admin, "alice", "alice password for testing")
-	if err != nil {
-		t.Fatal(err)
-	}
-	spaces, err := accountService.ListSpaces(ctx, alice)
-	if err != nil {
-		t.Fatal(err)
-	}
-	private := findPrivateSpace(t, spaces)
-	catalog, err := files.OpenSQLite(filepath.Join(t.TempDir(), "files.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = catalog.Close() })
-	// Events a millisecond apart would be ordered by their random IDs.
-	now := time.Date(2026, time.October, 12, 8, 0, 0, 0, time.UTC)
-	service := files.NewLocalService(catalog, filepath.Join(t.TempDir(), "volume"), accountService, files.Options{
-		DisableCapacityReserve: true, AllowUnverifiedVolume: true,
-		Now: func() time.Time { now = now.Add(time.Second); return now },
-	})
-	uploaded, err := service.Upload(ctx, alice, private.ID, "", "体检报告.pdf", bytes.NewReader([]byte("x")))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := service.Delete(ctx, alice, private.ID, uploaded.ID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := service.CreateDirectory(ctx, admin, findPrivateSpace(t, mustSpaces(t, accountService, admin)).ID, "", "admin notes"); err != nil {
-		t.Fatal(err)
-	}
+	f := newFilesFixture(t)
+	// Events of one moment would be ordered by their random IDs.
+	f.clock = clocktest.Ticking(f.clock.Now(), time.Second)
+	private := f.space.ID
+	folder := f.mkdir("", "归档")
+	report := f.upload("", "报告.txt", "old")
+	inner := f.send(files.UploadRequest{Directories: []string{"归档", "新"}, Name: "a.txt"}, "a").Entry
+	current := f.send(files.UploadRequest{Name: "报告.txt", Conflict: files.ConflictReplace}, "new").Entry
+	f.must(f.tryMove(current.ID, "", folder.ID, ""))
+	copied, err := f.service.Copy(f.ctx, f.alice, current.ID, "", "", "报告.txt")
+	f.must(err)
+	f.restore(f.trash()[0], files.ConflictReplace)
+	item := f.remove(current.ID)
+	f.must(f.service.Purge(f.ctx, f.alice, item.ID))
+	moved, err := f.service.Move(f.ctx, f.alice, inner.ID, sharedSpace, "", "")
+	f.must(err)
+	bySMB := f.upload("", "共享删除.txt", "smb")
+	f.smbRename("共享删除.txt", ".a-nas-trash/alice/共享删除.txt")
+	f.trash()
+	notes, err := f.service.CreateDirectory(f.ctx, f.owner, sharedSpace, "", "admin notes")
+	f.must(err)
+	f.clock.Set(f.clock.Now().Add(31 * 24 * time.Hour))
+	f.trash()
 
-	mine, err := service.Activity(ctx, alice, activity.Query{Limit: 10})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(mine) != 2 || mine[0].Action != "file.trashed" || mine[1].Action != "file.uploaded" {
-		t.Fatalf("alice's file activity = %+v", mine)
-	}
-	for _, event := range mine {
-		if event.SpaceID != private.ID || event.ActorUserID != alice.ID {
-			t.Fatalf("event %s space/actor = %q/%q, want %q/%q", event.Action, event.SpaceID, event.ActorUserID, private.ID, alice.ID)
+	type event struct{ actor, action, space, resource, detail string }
+	log := func(user accounts.User) []event {
+		t.Helper()
+		events, err := f.service.Activity(f.ctx, user, activity.Query{Limit: 50})
+		f.must(err)
+		var log []event
+		for _, e := range events {
+			if e.Action != "file.purged.retention" {
+				log = append(log, event{e.ActorUserID, e.Action, e.SpaceID, e.ResourceID, e.Detail})
+			}
 		}
+		slices.Reverse(log)
+		return log
 	}
-	all, err := service.Activity(ctx, admin, activity.Query{Limit: 10})
-	if err != nil || len(all) != 3 {
-		t.Fatalf("administrator's file activity = %+v, %v", all, err)
+	alice := f.alice.ID
+	newFolder := f.ids(folder.ID)["新"]
+	want := []event{
+		{alice, "file.directory_created", private, folder.ID, "归档"},
+		{alice, "file.uploaded", private, report.ID, "报告.txt"},
+		{alice, "file.directory_created", private, newFolder, "新"},
+		{alice, "file.uploaded", private, inner.ID, "a.txt"},
+		{alice, "file.trashed", private, report.ID, "报告.txt"},
+		{alice, "file.uploaded", private, current.ID, "报告.txt (replaced)"},
+		{alice, "file.moved", private, current.ID, "报告.txt"},
+		{alice, "file.copied", private, copied.ID, "报告.txt"},
+		{alice, "file.trashed", private, copied.ID, "报告.txt"},
+		{alice, "file.restored", private, report.ID, "报告.txt (replaced)"},
+		{alice, "file.trashed", private, current.ID, "报告.txt"},
+		{alice, "file.purged", private, current.ID, "报告.txt"},
+		{alice, "file.moved", sharedSpace, moved.ID, "a.txt"},
+		{alice, "file.uploaded", private, bySMB.ID, "共享删除.txt"},
+		{alice, "file.trashed.smb", private, bySMB.ID, "共享删除.txt"},
+	}
+	f.equal("Alice's log", log(f.alice), want)
+	f.equal("the administrator's log", log(f.owner),
+		append(want, event{f.owner.ID, "file.directory_created", sharedSpace, notes.ID, "admin notes"}))
+	// What the recycle bin deletes when its time is up is nobody's action.
+	f.equal("expired items", f.rows("SELECT DISTINCT actor_user_id FROM audit_events WHERE action = 'file.purged.retention'"), []string{"system"})
+
+	disabled := f.alice
+	disabled.Status = accounts.UserStatusDisabled
+	if _, err := f.service.Activity(f.ctx, disabled, activity.Query{Limit: 50}); !errors.Is(err, files.ErrForbidden) {
+		t.Errorf("the log of a disabled account: error = %v, want ErrForbidden", err)
 	}
 }
 
+// The catalog as it was before events recorded their space and the recycle
+// bin the folder an item came from: both are filled in from what is there.
 func TestOlderFileEventsAreGivenTheSpaceTheyHappenedIn(t *testing.T) {
-	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "files.db")
 	db, err := sql.Open("sqlite3", path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The catalog as it was before events recorded their space.
 	if _, err := db.Exec(`
 CREATE TABLE entries (id TEXT PRIMARY KEY, space_id TEXT NOT NULL, parent_id TEXT NOT NULL DEFAULT '', name TEXT NOT NULL,
     kind TEXT NOT NULL, relative_path TEXT NOT NULL, inode INTEGER NOT NULL, size_bytes INTEGER NOT NULL, modified_at TEXT NOT NULL,
@@ -93,12 +107,14 @@ CREATE TABLE snapshots (id TEXT PRIMARY KEY, space_id TEXT NOT NULL, name TEXT N
 CREATE TABLE audit_events (id TEXT PRIMARY KEY, actor_user_id TEXT NOT NULL, action TEXT NOT NULL, resource_type TEXT NOT NULL,
     resource_id TEXT NOT NULL, occurred_at TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '');
 INSERT INTO entries VALUES('entry:1', 'space:shared', '', 'a.txt', 'file', 'a.txt', 1, 1, '2026-10-01T00:00:00Z', 0, NULL);
-INSERT INTO trash VALUES('trash:1', 'entry:2', 'space:alice', '', 'b.txt', '.trash/b.txt', 'alice', '2026-10-01T00:00:00Z');
+INSERT INTO entries VALUES('entry:docs', 'space:alice', '', '文档', 'directory', '文档', 2, 0, '2026-10-01T00:00:00Z', 0, NULL);
+INSERT INTO trash VALUES('trash:1', 'entry:2', 'space:alice', 'entry:docs', 'b.txt', '.trash/b.txt', 'alice', '2026-10-01T00:00:00Z');
+INSERT INTO trash VALUES('trash:2', 'entry:3', 'space:alice', 'entry:gone', 'c.txt', '.trash/c.txt', 'alice', '2026-10-01T00:00:00Z');
 INSERT INTO snapshots VALUES('snapshot:1', 'space:alice', 'nightly', 'alice', '2026-10-01T00:00:00Z');
 INSERT INTO audit_events VALUES('audit:1', 'alice', 'file.uploaded', 'file', 'entry:1', '2026-10-01T00:00:01Z', 'a.txt');
 INSERT INTO audit_events VALUES('audit:2', 'alice', 'file.trashed', 'file', 'entry:2', '2026-10-01T00:00:02Z', 'b.txt');
 INSERT INTO audit_events VALUES('audit:3', 'alice', 'snapshot.created', 'file', 'snapshot:1', '2026-10-01T00:00:03Z', 'nightly');
-INSERT INTO audit_events VALUES('audit:4', 'alice', 'file.purged', 'file', 'entry:gone', '2026-10-01T00:00:04Z', 'c.txt');`); err != nil {
+INSERT INTO audit_events VALUES('audit:4', 'alice', 'file.purged', 'file', 'entry:gone', '2026-10-01T00:00:04Z', 'd.txt');`); err != nil {
 		t.Fatal(err)
 	}
 	_ = db.Close()
@@ -107,36 +123,17 @@ INSERT INTO audit_events VALUES('audit:4', 'alice', 'file.purged', 'file', 'entr
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = catalog.Close() })
-	events, err := activity.Table{DB: catalogDB(t, path), SpaceColumn: true}.List(ctx, activity.Query{Limit: 10})
-	if err != nil {
-		t.Fatal(err)
+	got := catalogRows(t, catalogDB(t, path), `SELECT id, name, relative_path FROM entries
+UNION ALL SELECT id, detail, space_id FROM audit_events UNION ALL SELECT id, original_name, original_path FROM trash ORDER BY id`)
+	want := `audit:1|a.txt|space:shared
+audit:2|b.txt|space:alice
+audit:3|nightly|space:alice
+audit:4|d.txt|
+entry:1|a.txt|a.txt
+entry:docs|文档|文档
+trash:1|b.txt|文档
+trash:2|c.txt|`
+	if strings.Join(got, "\n") != want {
+		t.Errorf("catalog =\n%s\nwant\n%s", strings.Join(got, "\n"), want)
 	}
-	want := map[string]string{"audit:1": "space:shared", "audit:2": "space:alice", "audit:3": "space:alice", "audit:4": ""}
-	for _, event := range events {
-		if got := event.SpaceID; got != want[event.ID] {
-			t.Fatalf("space of %s = %q, want %q", event.ID, got, want[event.ID])
-		}
-	}
-	if len(events) != len(want) {
-		t.Fatalf("events = %+v", events)
-	}
-}
-
-func catalogDB(t *testing.T, path string) *sql.DB {
-	t.Helper()
-	db, err := sql.Open("sqlite3", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	return db
-}
-
-func mustSpaces(t *testing.T, service *accounts.Service, user accounts.User) []accounts.Space {
-	t.Helper()
-	spaces, err := service.ListSpaces(context.Background(), user)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return spaces
 }

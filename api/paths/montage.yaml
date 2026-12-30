@@ -18,6 +18,7 @@
   post:
     operationId: createMontageProject
     summary: "Make a project of videos the caller can see, registering the photo library's grant for them. The same requestKey again returns the same project (200), waiting for that request while it runs; the key of another request is a conflict. No videos is refused, never all of them (validation_failed); more than 500 is too_many_assets. A video that is missing, hidden, in the trash or not a video answers assets_unavailable alike"
+    description: Answers 404 while the montage center is switched off.
     parameters: [{ $ref: "../components/common.yaml#/parameters/CSRFToken" }]
     requestBody:
       required: true
@@ -36,6 +37,7 @@
       "201": { description: The new project, content: { application/json: { schema: { $ref: "../components/montage.yaml#/schemas/MontageProject" } } } }
       "400": { $ref: "../components/common.yaml#/responses/ProductError" }
       "401": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
       "409": { $ref: "../components/common.yaml#/responses/ProductError" }
       "422": { $ref: "../components/common.yaml#/responses/ProductError" }
       "503": { $ref: "../components/common.yaml#/responses/ProductError" }
@@ -245,8 +247,10 @@
   get:
     operationId: listMontageNotices
     summary: "The desktop's notices of the caller's jobs: waiting for VNAS to plan them (with why, when there is a reason), being planned by a round of VNAS, needing the member, and films saved or jobs failed in the last day"
+    description: Answers 404 while the montage center is switched off.
     responses:
       "200": { description: "The notices, newest first", content: { application/json: { schema: { $ref: "../components/montage.yaml#/schemas/MontageNotices" } } } }
+      "404": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/montage/hero:
   get:
     operationId: getMontageHero

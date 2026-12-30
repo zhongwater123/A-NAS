@@ -55,12 +55,14 @@ func TestRealDockerRunsAServiceAsItsPlan(t *testing.T) {
 
 	policy := appstore.Policy{AppDataRoot: filepath.Join(root, "apps"), DataRoot: filepath.Join(root, "spaces", "shared"), TZ: "UTC"}
 	identity := appstore.Identity{Username: "app-demo", UID: 30005, GID: 30005}
+	// The image's stop signal is systemd's, SIGRTMIN+3; a command that ignores
+	// it is stopped only after ten seconds.
 	entry := appstore.Entry{App: appstore.App{ID: "demo", Title: "Demo"}, Compose: []byte(`
 services:
   web:
     image: ` + image + `
     user: "1000"
-    command: ["sleep", "infinity"]
+    command: ["bash", "-c", "trap exit TERM RTMIN+3; sleep infinity & wait"]
     network_mode: bridge
     volumes:
       - /DATA/AppData/$AppID/data:/data

@@ -51,6 +51,10 @@ export interface PetCardProps {
   /** A-NAS: the page is idle, hidden or under the screen saver. The card freezes as under a lock and
    *  holds a flight too; the container sends it no commands meanwhile. */
   paused?: boolean;
+  /** A-NAS: nothing the card shows is seen now (a window fills a phone's screen over it). Its own chain, turns
+   *  and walks stop where they are, and the clip in front stops on its frame unless a command asked for it;
+   *  what VNAS asks for plays as ever, which a pause would hold back. */
+  still?: boolean;
   /** A-NAS: whether a command was answered before its clip showed, so that the card does not show it. The
    *  page is the card's host and knows; dsh-pet's card heard of a command's answer from no one. */
   playbackSettled?: (playbackId: string) => boolean;

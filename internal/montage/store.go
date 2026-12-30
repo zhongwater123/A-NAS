@@ -426,6 +426,9 @@ type Store struct {
 	jobWake chan struct{}
 	runMu   sync.Mutex
 	running map[string]context.CancelCauseFunc
+	// owed are the ends of runs still to be recorded; only the scheduler
+	// uses it.
+	owed []ending
 	// beat is how often a running job's lease is renewed (heartbeat).
 	beat time.Duration
 	// admits is capacity.Admits, which tests replace.

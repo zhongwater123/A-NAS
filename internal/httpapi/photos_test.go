@@ -3,14 +3,17 @@ package httpapi_test
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"image"
 	"image/png"
 	"io"
 	"log/slog"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -35,7 +38,7 @@ func TestPhotoAPIUsesTheSessionUserAndRequiresCSRFForWrites(t *testing.T) {
 	t.Cleanup(func() { _ = photoService.Close() })
 	handler := checkedProduct(t, httpapi.ProductDependencies{
 		Reader: fake.NewHealthy(), DataSource: httpapi.DataSourceSimulated,
-		Accounts: accounts.NewService(store, apiCredentials{}, accounts.Options{}),
+		Accounts: accounts.NewService(store, apiCredentials{}, accounts.Options{PasswordCost: fixturePasswordCost}),
 		Photos:   localPhotos(t, photoService, sessionDirectory(t, controlDB)),
 		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
@@ -164,7 +167,7 @@ func TestLibraryViewingThroughTheProductAPI(t *testing.T) {
 	t.Cleanup(func() { _ = photoService.Close() })
 	handler := checkedProduct(t, httpapi.ProductDependencies{
 		Reader: fake.NewHealthy(), DataSource: httpapi.DataSourceSimulated,
-		Accounts: accounts.NewService(store, apiCredentials{}, accounts.Options{}),
+		Accounts: accounts.NewService(store, apiCredentials{}, accounts.Options{PasswordCost: fixturePasswordCost}),
 		Photos:   localPhotos(t, photoService, sessionDirectory(t, controlDB)),
 		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
@@ -235,6 +238,96 @@ func TestLibraryViewingThroughTheProductAPI(t *testing.T) {
 		map[string]string{"password": "correct horse battery staple", "reason": "x", "scope": "everything"}, http.StatusBadRequest, nil)
 }
 
+func TestPhotoWriteErrorsFollowTheContract(t *testing.T) {
+	controlDB := filepath.Join(t.TempDir(), "control.db")
+	store, err := accounts.OpenSQLite(controlDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	service, err := photos.Open(filepath.Join(t.TempDir(), "photos"), photos.Options{DisableCapacityReserve: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = service.Close() })
+	owner := &apiClient{t: t, handler: checkedProduct(t, httpapi.ProductDependencies{
+		Reader: fake.NewHealthy(), DataSource: httpapi.DataSourceSimulated,
+		Accounts: accounts.NewService(store, apiCredentials{}, accounts.Options{}),
+		Photos:   localPhotos(t, service, sessionDirectory(t, controlDB)),
+		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})}
+	var session struct {
+		User accounts.User `json:"user"`
+	}
+	owner.call(http.MethodPost, "/api/v1/setup/admin", map[string]string{"username": "owner", "password": "correct horse battery staple"}, http.StatusCreated, &session)
+	var libraries struct {
+		Items []photos.Library `json:"items"`
+	}
+	owner.call(http.MethodGet, "/api/v1/photos/libraries", nil, http.StatusOK, &libraries)
+	var libraryID string
+	for _, library := range libraries.Items {
+		if library.Kind == photos.LibraryKindPrivate {
+			libraryID = library.ID
+			break
+		}
+	}
+	if libraryID == "" {
+		t.Fatal("owner's private library was not provisioned")
+	}
+	libraryURL := "/api/v1/photos/libraries/" + libraryID
+	var directory photos.Directory
+	owner.call(http.MethodPost, libraryURL+"/directories", map[string]string{"name": "Trips"}, http.StatusCreated, &directory)
+	asset, err := service.Import(t.Context(), photos.Principal{UserID: session.User.ID, Username: "owner"}, photos.ImportRequest{
+		LibraryID: libraryID, Name: "sample.png", Content: bytes.NewReader(tinyPNG(t)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const missingAsset = "/api/v1/photos/assets/does-not-exist"
+	const missingDirectory = "/api/v1/photos/directories/does-not-exist"
+	normalName := map[string]string{"name": "Renamed"}
+	invalidName := map[string]string{"name": "not/a/name"}
+	for _, tc := range []struct {
+		name, method, path string
+		body               any
+		status             int
+	}{
+		{"trash missing asset", http.MethodDelete, missingAsset, nil, http.StatusNotFound},
+		{"delete missing directory", http.MethodDelete, missingDirectory, nil, http.StatusNotFound},
+		{"purge missing trash entry", http.MethodDelete, "/api/v1/photos/trash/does-not-exist", nil, http.StatusNotFound},
+		{"rename missing asset", http.MethodPatch, missingAsset, normalName, http.StatusNotFound},
+		{"reject invalid asset name", http.MethodPatch, "/api/v1/photos/assets/" + asset.ID, invalidName, http.StatusUnprocessableEntity},
+		{"rename missing directory", http.MethodPatch, missingDirectory, normalName, http.StatusNotFound},
+		{"reject invalid directory name", http.MethodPatch, "/api/v1/photos/directories/" + directory.ID, invalidName, http.StatusUnprocessableEntity},
+		{"copy missing asset", http.MethodPost, missingAsset + "/copies", map[string]string{"libraryId": libraryID}, http.StatusNotFound},
+		{"restore missing asset", http.MethodPost, missingAsset + "/restore", nil, http.StatusNotFound},
+		{"create directory in missing library", http.MethodPost, "/api/v1/photos/libraries/does-not-exist/directories", normalName, http.StatusNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := *owner
+			client.t = t
+			client.call(tc.method, tc.path, tc.body, tc.status, nil)
+		})
+	}
+
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	if err := form.Close(); err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, libraryURL+"/uploads", &body)
+	request.Header.Set("Content-Type", form.FormDataContentType())
+	request.Header.Set("X-CSRF-Token", owner.csrf)
+	request.AddCookie(owner.cookie)
+	response := httptest.NewRecorder()
+	owner.handler.ServeHTTP(response, request)
+	if response.Code != http.StatusBadRequest || answerCode(response) != "file_required" {
+		t.Fatalf("upload without a file = %d %s", response.Code, response.Body.String())
+	}
+	owner.call(http.MethodDelete, libraryURL+"/trash?trashedUntil=2026-10-08T09:00:00.5Z", nil, http.StatusOK, nil)
+}
+
 func tinyPNG(t *testing.T) []byte {
 	t.Helper()
 	var encoded bytes.Buffer
@@ -276,4 +369,101 @@ func (s serviceSessions) ResolveSessionUser(ctx context.Context, token string) (
 	}
 	user := session.User
 	return accounts.SessionUser{UserID: user.ID, Username: user.Username, Role: user.Role, MustChangePassword: user.MustChangePassword, Viewing: viewings}, nil
+}
+
+// A photo sent resumably through the Product Service, as the photo window
+// does: every tus step and the questions after it keep to the contract.
+func TestResumablePhotoUploadThroughTheProductAPI(t *testing.T) {
+	controlDB := filepath.Join(t.TempDir(), "control.db")
+	store, err := accounts.OpenSQLite(controlDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	photoService, err := photos.Open(filepath.Join(t.TempDir(), "photos"), photos.Options{DisableCapacityReserve: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = photoService.Close() })
+	handler := checkedProduct(t, httpapi.ProductDependencies{
+		Reader: fake.NewHealthy(), DataSource: httpapi.DataSourceSimulated,
+		Accounts: accounts.NewService(store, apiCredentials{}, accounts.Options{PasswordCost: fixturePasswordCost}),
+		Photos:   localPhotos(t, photoService, sessionDirectory(t, controlDB)),
+		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	owner := &apiClient{t: t, handler: handler}
+	owner.call(http.MethodPost, "/api/v1/setup/admin", map[string]string{"username": "owner", "password": "correct horse battery staple"}, http.StatusCreated, nil)
+	var libraries struct {
+		Items []photos.Library `json:"items"`
+	}
+	owner.call(http.MethodGet, "/api/v1/photos/libraries", nil, http.StatusOK, &libraries)
+	var private photos.Library
+	for _, lib := range libraries.Items {
+		if lib.Kind == photos.LibraryKindPrivate {
+			private = lib
+		}
+	}
+	tus := func(method, path string, header map[string]string, body []byte, wantStatus int) *httptest.ResponseRecorder {
+		t.Helper()
+		request := httptest.NewRequest(method, path, bytes.NewReader(body))
+		request.Header.Set("Tus-Resumable", "1.0.0")
+		request.Header.Set("X-CSRF-Token", owner.csrf)
+		request.AddCookie(owner.cookie)
+		for key, value := range header {
+			request.Header.Set(key, value)
+		}
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, request)
+		if recorder.Code != wantStatus {
+			t.Fatalf("%s %s = %d, want %d: %s", method, path, recorder.Code, wantStatus, recorder.Body.String())
+		}
+		return recorder
+	}
+	metadata := func(name string) string {
+		return "filename " + base64.StdEncoding.EncodeToString([]byte(name)) +
+			",libraryId " + base64.StdEncoding.EncodeToString([]byte(private.ID)) +
+			",lastModified " + base64.StdEncoding.EncodeToString([]byte("1764565200123"))
+	}
+	content := tinyPNG(t)
+	create := func(name string) string {
+		created := tus(http.MethodPost, "/api/v1/photos/uploads", map[string]string{
+			"Upload-Length": strconv.Itoa(len(content)), "Upload-Metadata": metadata(name),
+		}, nil, http.StatusCreated)
+		return created.Header().Get("Location")
+	}
+
+	location := create("trip.png")
+	half := len(content) / 2
+	part := func(from, to int) {
+		tus(http.MethodPatch, location, map[string]string{
+			"Upload-Offset": strconv.Itoa(from), "Content-Type": "application/offset+octet-stream",
+		}, content[from:to], http.StatusNoContent)
+	}
+	part(0, half)
+	if offset := tus(http.MethodHead, location, nil, nil, http.StatusOK).Header().Get("Upload-Offset"); offset != strconv.Itoa(half) {
+		t.Fatalf("Upload-Offset = %q, want %d", offset, half)
+	}
+	part(half, len(content))
+	var status photos.UploadStatus
+	for deadline := time.Now().Add(5 * time.Second); status.State != photos.UploadDone; {
+		owner.call(http.MethodGet, location, nil, http.StatusOK, &status)
+		if status.State == photos.UploadFailed || time.Now().After(deadline) {
+			t.Fatalf("upload status %+v", status)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	var matches struct {
+		Items []struct {
+			AssetID string `json:"assetId"`
+		} `json:"items"`
+	}
+	owner.call(http.MethodPost, "/api/v1/photos/libraries/"+private.ID+"/asset-matches", map[string]any{"files": []map[string]any{
+		{"name": "trip.png", "size": len(content), "lastModified": 1764565200123},
+	}}, http.StatusOK, &matches)
+	if len(matches.Items) != 1 || matches.Items[0].AssetID != status.AssetID {
+		t.Fatalf("asset-matches = %+v, want %s", matches, status.AssetID)
+	}
+
+	// Another upload is canceled before it is sent.
+	tus(http.MethodDelete, create("later.png"), nil, nil, http.StatusNoContent)
 }

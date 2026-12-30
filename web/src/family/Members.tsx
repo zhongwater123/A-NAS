@@ -1,34 +1,24 @@
-import { useEffect, useState } from "react";
-
 import { APIError } from "../api/client";
 import { relativeTime } from "../lib/time";
 import {
-  addWallMessage,
   approveJoin,
-  deleteComment,
   type FamilyBaby,
-  type FamilyComment,
   type FamilyMember,
   familyError,
   leaveFamily,
-  listWall,
   rejectJoin,
   removeMember,
-  requestKey,
   setGuardian,
   setRole,
 } from "./api";
 import { canDelete, useFamily } from "./context";
 import styles from "./family.module.css";
 import { ItemMenu, MemberFace, type MenuItem, useMemberName } from "./parts";
+import { useWall } from "./useWall";
 
-// Members is 家人 (亲友团): who asks to join, who is in the family, and the
-// letters the family leaves for the baby to read when grown.
-export function Members({ baby }: { baby: FamilyBaby }) {
+function useMemberAction() {
   const family = useFamily();
-  const nameOf = useMemberName();
-  const { overview } = family;
-  const run = async (work: () => Promise<unknown>, done?: string) => {
+  return async (work: () => Promise<unknown>, done?: string) => {
     try {
       await work();
       await family.reload();
@@ -39,6 +29,57 @@ export function Members({ baby }: { baby: FamilyBaby }) {
       family.toast({ text: familyError(caught), tone: "error" });
     }
   };
+}
+
+// Join requests belong to the family, even before it has a baby channel.
+export function JoinRequests() {
+  const { overview } = useFamily();
+  const nameOf = useMemberName();
+  const run = useMemberAction();
+  if (!overview.me.guardian || !overview.requests.length) return null;
+  return (
+    <section className={styles.fcBoardSection}>
+      <h3>申请加入</h3>
+      <ul className={styles.fcRows}>
+        {overview.requests.map((request) => (
+          <li key={request.accountId}>
+            <MemberFace accountId={request.accountId} username={request.username} className={styles.fcFace} />
+            <span className={styles.fcRowMain}>
+              {nameOf(request.accountId, request.username).name}
+              <small>
+                想以“{request.role}”的身份加入 · {relativeTime(request.requestedAt)}
+              </small>
+            </span>
+            <button
+              type="button"
+              className={styles.fcSecondary}
+              onClick={() => void run(() => rejectJoin(request.accountId))}
+            >
+              拒绝
+            </button>
+            <button
+              type="button"
+              className={styles.fcPrimary}
+              onClick={() =>
+                void run(() => approveJoin(request.accountId, request.revision), `${request.role}已加入家庭`)
+              }
+            >
+              同意
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+// Members is 家人 (亲友团): who asks to join, who is in the family, and the
+// letters the family leaves for the baby to read when grown.
+export function Members({ baby }: { baby: FamilyBaby }) {
+  const family = useFamily();
+  const nameOf = useMemberName();
+  const { overview } = family;
+  const run = useMemberAction();
 
   const menu = (member: FamilyMember): MenuItem[] => {
     const name = nameOf(member.accountId, member.username).name;
@@ -100,40 +141,7 @@ export function Members({ baby }: { baby: FamilyBaby }) {
         </div>
       </header>
 
-      {overview.requests.length > 0 && (
-        <section className={styles.fcBoardSection}>
-          <h3>申请加入</h3>
-          <ul className={styles.fcRows}>
-            {overview.requests.map((request) => (
-              <li key={request.accountId}>
-                <MemberFace accountId={request.accountId} username={request.username} className={styles.fcFace} />
-                <span className={styles.fcRowMain}>
-                  {nameOf(request.accountId, request.username).name}
-                  <small>
-                    想以“{request.role}”的身份加入 · {relativeTime(request.requestedAt)}
-                  </small>
-                </span>
-                <button
-                  type="button"
-                  className={styles.fcSecondary}
-                  onClick={() => void run(() => rejectJoin(request.accountId))}
-                >
-                  拒绝
-                </button>
-                <button
-                  type="button"
-                  className={styles.fcPrimary}
-                  onClick={() =>
-                    void run(() => approveJoin(request.accountId, request.revision), `${request.role}已加入家庭`)
-                  }
-                >
-                  同意
-                </button>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
+      <JoinRequests />
 
       <ul className={styles.fcPeople} aria-label="家人">
         {overview.members.map((member) => {
@@ -154,7 +162,7 @@ export function Members({ baby }: { baby: FamilyBaby }) {
         })}
       </ul>
 
-      <Letters key={baby.id} baby={baby} />
+      <Letters key={JSON.stringify([family.userId, baby.id])} baby={baby} />
     </div>
   );
 }
@@ -163,46 +171,9 @@ export function Members({ baby }: { baby: FamilyBaby }) {
 // first, to read when grown.
 function Letters({ baby }: { baby: FamilyBaby }) {
   const family = useFamily();
-  const { toast } = family;
   const nameOf = useMemberName();
-  const [messages, setMessages] = useState<FamilyComment[]>();
-  const [next, setNext] = useState("");
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [text, setText] = useState("");
-  const [busy, setBusy] = useState(false);
   const name = baby.nickname || baby.name;
-
-  useEffect(() => {
-    let live = true;
-    listWall(baby.id).then(
-      (page) => {
-        if (live) {
-          setMessages(page.items);
-          setNext(page.next ?? "");
-        }
-      },
-      (caught: unknown) => {
-        if (live) toast({ text: familyError(caught), tone: "error" });
-      },
-    );
-    return () => {
-      live = false;
-    };
-  }, [baby.id, toast]);
-
-  const send = async () => {
-    const value = text.trim();
-    if (!value || busy) return;
-    setBusy(true);
-    try {
-      const message = await addWallMessage(baby.id, value, requestKey());
-      setMessages((current) => [message, ...(current ?? [])]);
-      setText("");
-    } catch (caught) {
-      toast({ text: familyError(caught), tone: "error" });
-    }
-    setBusy(false);
-  };
+  const wall = useWall(family.userId, baby.id, (error) => family.toast({ text: familyError(error), tone: "error" }));
 
   return (
     <section className={styles.fcBoardSection}>
@@ -211,7 +182,7 @@ function Letters({ baby }: { baby: FamilyBaby }) {
         className={styles.fcLetterForm}
         onSubmit={(event) => {
           event.preventDefault();
-          void send();
+          wall.send();
         }}
       >
         <textarea
@@ -219,17 +190,28 @@ function Letters({ baby }: { baby: FamilyBaby }) {
           rows={3}
           maxLength={1000}
           placeholder={`给${name}留言`}
-          value={text}
-          onChange={(event) => setText(event.target.value)}
+          value={wall.draft}
+          onChange={(event) => wall.edit(event.target.value)}
           aria-label="留言"
         />
-        <button type="submit" className={styles.fcPrimary} disabled={!text.trim() || busy}>
+        <button type="submit" className={styles.fcPrimary} disabled={wall.denied || !wall.draft.trim() || wall.sending}>
           留言
         </button>
       </form>
-      {messages === undefined && <span className="loader small" aria-label="正在读取留言" />}
+      {wall.reading && <span className="loader small" role="status" aria-label="正在读取留言" />}
+      {wall.error && (
+        <div className={styles.fcLettersFailed}>
+          <p className={styles.fcNote} role="alert">
+            暂时无法读取留言：{wall.error}
+          </p>
+          <button type="button" className={styles.fcSecondary} disabled={wall.fetching} onClick={wall.retry}>
+            重试读取留言
+          </button>
+        </div>
+      )}
+      {wall.hasHistory && !wall.hasOlder && wall.messages.length === 0 && <p className={styles.fcNote}>还没有留言。</p>}
       <ul className={styles.fcLetters}>
-        {messages?.map((message) => {
+        {wall.messages.map((message) => {
           const who = nameOf(message.authorId, message.authorName);
           return (
             <li key={message.id}>
@@ -246,11 +228,7 @@ function Letters({ baby }: { baby: FamilyBaby }) {
                           {
                             label: "删除留言",
                             danger: true,
-                            run: () =>
-                              void deleteComment(message.id).then(
-                                () => setMessages((current) => current?.filter((item) => item.id !== message.id)),
-                                (caught: unknown) => toast({ text: familyError(caught), tone: "error" }),
-                              ),
+                            run: () => wall.remove(message.id),
                           },
                         ]
                       : []
@@ -261,21 +239,13 @@ function Letters({ baby }: { baby: FamilyBaby }) {
           );
         })}
       </ul>
-      {next && (
-        <button
-          type="button"
-          disabled={loadingMore}
-          onClick={() => {
-            setLoadingMore(true);
-            void listWall(baby.id, next)
-              .then((page) => {
-                setMessages((current) => [...(current ?? []), ...page.items]);
-                setNext(page.next ?? "");
-              })
-              .catch((caught: unknown) => toast({ text: familyError(caught), tone: "error" }))
-              .finally(() => setLoadingMore(false));
-          }}
-        >
+      {wall.olderError && (
+        <p className={styles.fcNote} role="alert">
+          暂时无法读取更早的留言：{wall.olderError}
+        </p>
+      )}
+      {wall.hasOlder && (
+        <button type="button" disabled={wall.fetching} onClick={wall.readOlder}>
           读取更早的留言
         </button>
       )}

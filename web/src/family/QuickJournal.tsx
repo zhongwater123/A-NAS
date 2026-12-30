@@ -2,8 +2,9 @@ import { ImagePlus } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useRef, useState } from "react";
 
-import { addRecord, type FamilyBaby, type FamilyRecord, familyError, requestKey } from "./api";
+import { addRecord, type FamilyBaby, type FamilyRecord, familyError } from "./api";
 import { useFamily } from "./context";
+import { textDraft, useTextDraft } from "./drafts";
 import styles from "./family.module.css";
 import { today } from "./format";
 import { MemberFace } from "./parts";
@@ -18,20 +19,27 @@ export function QuickJournal({
 }: {
   baby: FamilyBaby;
   onAdded: (record: FamilyRecord) => void;
-  onMore: (text: string) => void;
+  // onMore continues the entry in the full composer, and has saved called
+  // once it was saved there; given up there, the line keeps the text.
+  onMore: (text: string, saved: () => void) => void;
 }) {
   const family = useFamily();
   const me = family.overview.members.find((member) => member.accountId === family.userId);
-  const [text, setText] = useState("");
-  const [open, setOpen] = useState(false);
+  const [entry, setEntry] = useTextDraft(`journal/${baby.id}`);
+  const { text } = entry;
+  const setText = (value: string) => setEntry(() => textDraft(value));
+  const [open, setOpen] = useState(() => Boolean(text));
   const [busy, setBusy] = useState(false);
-  // One key per entry, made once rather than on every render.
-  const [key, setKey] = useState(requestKey);
   const field = useRef<HTMLTextAreaElement>(null);
 
   const close = () => {
     setOpen(false);
     field.current?.blur();
+  };
+  // begin empties the line for the next entry.
+  const begin = () => {
+    setText("");
+    close();
   };
   const save = async () => {
     const value = text.trim();
@@ -42,10 +50,11 @@ export function QuickJournal({
         kind: "journal",
         text: value,
         occurredOn: today(),
-        requestKey: key,
+        requestKey: entry.key,
       });
-      setKey(requestKey());
-      setText("");
+      // The board may have been left and come back to meanwhile, and the line
+      // written on: that is another entry.
+      setEntry((current) => (current === entry ? textDraft() : current));
       close();
       onAdded(record);
     } catch (caught) {
@@ -87,7 +96,7 @@ export function QuickJournal({
               exit={{ opacity: 0, y: -6 }}
               transition={{ duration: 0.18 }}
             >
-              <button type="button" className={styles.fcLink} onClick={() => onMore(text)} disabled={busy}>
+              <button type="button" className={styles.fcLink} onClick={() => onMore(text, begin)} disabled={busy}>
                 <ImagePlus size={14} /> 加照片
               </button>
               <span className={styles.fcGrow} />

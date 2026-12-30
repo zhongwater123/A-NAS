@@ -9,6 +9,7 @@ import { Modal } from "../ui/modal";
 import { useWindowShown } from "../ui/useWindowShown";
 import { listTrash, purgePage, restorePage, type WorkspaceTrashedPage } from "./api";
 import type { Kit } from "./kit";
+import { Failed } from "./parts";
 import styles from "./workspace.module.css";
 
 const trashKey = ["workspace", "trash"] as const;
@@ -44,7 +45,7 @@ export function Trash({
   });
   const change = useMutation({
     mutationFn: ({ page, purge }: { page: WorkspaceTrashedPage; purge: boolean }) =>
-      purge ? purgePage(page.id) : restorePage(page.id),
+      purge ? purgePage(page) : restorePage(page.id),
     onSuccess: (_, { page, purge }) =>
       kit.toast({ text: purge ? `已彻底删除“${page.title}”` : `已恢复“${page.title}”` }),
     onError: (error) => kit.toast({ text: errorText(error, "workspace"), tone: "error" }),
@@ -63,9 +64,7 @@ export function Trash({
   return (
     <Modal title="回收站" container={container} wide onClose={onClose}>
       {trash.isError ? (
-        <p className={styles.wsError} role="alert">
-          {errorText(trash.error, "workspace")}
-        </p>
+        <Failed error={trash.error} retrying={trash.isFetching} onRetry={() => void trash.refetch()} />
       ) : !trash.data ? (
         <span className="loader" role="status" aria-label="正在读取回收站" />
       ) : trash.data.length ? (

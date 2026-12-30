@@ -1,5 +1,6 @@
-import { call, client, rawBody } from "../api/client";
-import type { HostStateResponse, LocalDisplay, MetricsResponse, Notification, WallpaperStyle } from "../api.generated";
+import { call, client } from "../api/client";
+import { expectedStatus } from "../api/expectedStatus";
+import type { HostStateResponse, LocalDisplay, MetricsResponse, Notification } from "../api.generated";
 
 export type HostState = HostStateResponse;
 export type HostMetrics = MetricsResponse;
@@ -15,17 +16,8 @@ export const readHostMetrics = (signal?: AbortSignal): Promise<HostMetrics> =>
 export const readLocalDisplay = () => call(client.GET("/api/v1/local-display"));
 export const updateLocalDisplay = (sleepAfterMinutes: LocalDisplay["sleepAfterMinutes"]) =>
   call(client.PUT("/api/v1/local-display", { body: { sleepAfterMinutes } }));
-export const readWallpaper = () => call(client.GET("/api/v1/wallpaper"));
-export const updateWallpaperStyle = (style: WallpaperStyle) =>
-  call(client.PATCH("/api/v1/wallpaper", { body: { style } }));
-export const uploadWallpaper = (picture: Blob) =>
-  call(
-    client.PUT("/api/v1/wallpaper/image", {
-      ...rawBody(picture),
-      headers: { "Content-Type": picture.type || "image/jpeg" },
-    }),
-  );
-export const resetWallpaper = () => call(client.DELETE("/api/v1/wallpaper/image"));
+export const readWallpaper = (signal: AbortSignal) =>
+  call(client.GET("/api/v1/wallpaper", { signal, cache: "no-store", middleware: [expectedStatus(200)] }));
 // A version names one picture for good, so the browser keeps it cached.
 export const wallpaperImageURL = (version: string) => `/api/v1/wallpaper/image?v=${encodeURIComponent(version)}`;
 

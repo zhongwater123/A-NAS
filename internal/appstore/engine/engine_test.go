@@ -137,8 +137,9 @@ func (f *fakeDocker) ProjectContainers(_ context.Context, project string) ([]eng
 }
 
 type fakeRunner struct {
-	mu    sync.Mutex
-	calls [][]string
+	logDeadline time.Time
+	mu          sync.Mutex
+	calls       [][]string
 	// at is when each call started; running counts the calls under way
 	// and most the largest count seen.
 	at      []time.Time
@@ -171,6 +172,9 @@ func (f *fakeRunner) ComposeVersion(context.Context) (string, error) {
 
 func (f *fakeRunner) Run(ctx context.Context, args []string, output io.Writer) error {
 	f.mu.Lock()
+	if slices.Contains(args, "logs") {
+		f.logDeadline, _ = ctx.Deadline()
+	}
 	f.calls = append(f.calls, args)
 	f.at = append(f.at, time.Now())
 	f.running++
@@ -235,13 +239,49 @@ func newStore(t *testing.T, docker *fakeDocker, runner *fakeRunner) (*engine.Sto
 	return newStoreIn(t, state, docker, runner), state
 }
 
-// newStoreIn starts an agent on an existing state directory, as a restart does.
-func newStoreIn(t *testing.T, state string, docker *fakeDocker, runner *fakeRunner) *engine.Store {
+// Load the same vendored manifests once, but give each test Store its own
+// byte slices so a fixture cannot change the Compose or icon of another.
+var loadFixtureCatalog = sync.OnceValues(appstore.Catalog)
+
+func fixtureCatalog(t *testing.T) []appstore.Entry {
 	t.Helper()
-	entries, err := appstore.Catalog()
+	source, err := loadFixtureCatalog()
 	if err != nil {
 		t.Fatal(err)
 	}
+	entries := slices.Clone(source)
+	for i := range entries {
+		entries[i].Compose = slices.Clone(entries[i].Compose)
+		entries[i].Icon = slices.Clone(entries[i].Icon)
+	}
+	return entries
+}
+
+func TestFixtureCatalogCopiesMutableEntries(t *testing.T) {
+	entries := fixtureCatalog(t)
+	for i, entry := range entries {
+		if len(entry.Compose) == 0 || len(entry.Icon) == 0 {
+			continue
+		}
+		originalCompose, originalIcon := entry.Compose[0], entry.Icon[0]
+		entry.Compose[0] ^= 0xff
+		entry.Icon[0] ^= 0xff
+		other := fixtureCatalog(t)
+		composeShared := other[i].Compose[0] != originalCompose
+		iconShared := other[i].Icon[0] != originalIcon
+		entry.Compose[0], entry.Icon[0] = originalCompose, originalIcon
+		if composeShared || iconShared {
+			t.Fatalf("fixture catalog shared bytes: Compose=%v, icon=%v", composeShared, iconShared)
+		}
+		return
+	}
+	t.Fatal("no vendored manifest with a Compose file and icon")
+}
+
+// newStoreIn starts an agent on an existing state directory, as a restart does.
+func newStoreIn(t *testing.T, state string, docker *fakeDocker, runner *fakeRunner) *engine.Store {
+	t.Helper()
+	entries := fixtureCatalog(t)
 	policy := appstore.Policy{AppDataRoot: "/srv/a-nas/data/apps", DataRoot: "/srv/a-nas/data/spaces/shared", TZ: "UTC", ReservedPorts: []uint16{8080}}
 	store := engine.New(entries, policy, state, docker, runner)
 	store.SetStartupCheck(30*time.Millisecond, 10*time.Millisecond)
@@ -628,6 +668,14 @@ func TestInstallFailsWhenAContainerKeepsRestarting(t *testing.T) {
 	if verbs := runner.verbs(); !slices.Equal(verbs, pullsThen(plan, "up", "logs", "down")) {
 		t.Fatalf("compose ran %v, want pull, up, logs, down", verbs)
 	}
+	checkLogDeadline(t, runner.logDeadline)
+}
+
+func checkLogDeadline(t *testing.T, deadline time.Time) {
+	t.Helper()
+	if deadline.IsZero() || time.Until(deadline) > 10*time.Second {
+		t.Errorf("diagnostic logs can delay rollback past the log budget: deadline %v", deadline)
+	}
 }
 
 func TestInstalledAppsSayWhyAContainerIsNotRunning(t *testing.T) {
@@ -828,7 +876,9 @@ func TestStoppingTheAgentRollsBackARunningInstall(t *testing.T) {
 		t.Fatal(err)
 	}
 	<-runner.held
-	store.Stop()
+	if err := store.Stop(); err != nil {
+		t.Fatal(err)
+	}
 
 	if verbs := runner.verbs(); !slices.Equal(verbs, pullsThen(plan, "up", "down")) {
 		t.Fatalf("compose ran %v, want up cancelled and then down", verbs)

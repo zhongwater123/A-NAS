@@ -1,7 +1,7 @@
 import { Camera } from "lucide-react";
 import type { ClipboardEvent, DragEvent } from "react";
 
-import { APIError } from "../api/client";
+import { APIError, watchSession } from "../api/client";
 import { chooseFiles } from "../lib/pickedFiles";
 import { createImageSearch, listImageSearchResults, type PhotoPage } from "./api";
 import styles from "./photos.module.css";
@@ -88,12 +88,28 @@ export const isEncoded = (query: ImageQuery) => encoded.has(query);
 // imageSearchPage loads a page of the photos like the image. When the photo
 // service no longer keeps the search (it restarted, or the search sat idle),
 // the image goes again and the page is asked for anew.
-export async function imageSearchPage(query: ImageQuery, viewing: string, cursor: string): Promise<PhotoPage> {
+export async function imageSearchPage(
+  query: ImageQuery,
+  viewing: string,
+  cursor: string,
+  signal?: AbortSignal,
+): Promise<PhotoPage> {
+  const signedIn = watchSession();
+  const current = () => {
+    signal?.throwIfAborted();
+    if (!signedIn()) throw new DOMException("Session ended", "AbortError");
+  };
+  const load = async (fresh: boolean) => {
+    current();
+    const id = await searchId(query, fresh);
+    current();
+    return listImageSearchResults(id, viewing, cursor, undefined, signal);
+  };
   try {
-    return await listImageSearchResults(await searchId(query), viewing, cursor);
+    return await load(false);
   } catch (caught) {
     if (!(caught instanceof APIError && caught.code === "search_expired")) throw caught;
-    return await listImageSearchResults(await searchId(query, true), viewing, cursor);
+    return await load(true);
   }
 }
 

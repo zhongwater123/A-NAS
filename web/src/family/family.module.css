@@ -314,6 +314,8 @@
 
 /* A blank page: no baby yet, an empty timeline or album. */
 .fc-blank {
+  max-height: 100%;
+  overflow: auto;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -610,6 +612,10 @@
   color: var(--fc-ink-2);
   font-weight: 600;
 }
+/* Part of the line above, until a narrow window gives it its own. */
+.fc-by-what {
+  display: contents;
+}
 .fc-by-actions {
   display: flex;
   align-items: center;
@@ -686,6 +692,16 @@
 }
 .fc-timeline-end .fc-link {
   margin-left: auto;
+}
+.fc-timeline-read {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 12px 0;
+}
+.fc-timeline-read p {
+  margin: 0;
 }
 
 /* A record's photos as one picture. */
@@ -1031,6 +1047,7 @@
 }
 .fc-comment small {
   margin-left: 8px;
+  white-space: nowrap;
   color: var(--fc-muted);
   font-size: 11px;
 }
@@ -1120,6 +1137,38 @@
   color: var(--fc-muted);
   font-size: 12px;
   line-height: 1.75;
+}
+/* Who the baby is and how old, above the boards when the side panel has no room. */
+.fc-brief {
+  flex: none;
+  display: none;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 40px 0;
+}
+.fc-brief .fc-portrait-button {
+  margin-bottom: 0;
+}
+.fc-brief-face {
+  width: 44px;
+  height: 44px;
+  font-size: 18px;
+}
+.fc-brief h1 {
+  margin: 0;
+  font: 600 18px / 1.3 var(--fc-serif);
+}
+.fc-brief h1 small {
+  margin-left: 6px;
+  color: var(--fc-muted);
+  font-family: system-ui, sans-serif;
+  font-size: 12px;
+  font-weight: 400;
+}
+.fc-brief p {
+  margin: 2px 0 0;
+  color: var(--fc-ink-2);
+  font-size: 12.5px;
 }
 .fc-side-block {
   display: flex;
@@ -1233,7 +1282,14 @@
 .fc-album-end {
   display: grid;
   place-items: center;
-  height: 48px;
+  min-height: 48px;
+}
+.fc-album-retry {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin: 12px 0;
 }
 
 /* 成长. */
@@ -1652,9 +1708,16 @@
   gap: 10px;
   margin-bottom: 20px;
 }
+.fc-letters-failed {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-bottom: 16px;
+}
 .fc-letters {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr));
   gap: 12px;
   margin: 0;
   padding: 0;
@@ -2593,11 +2656,19 @@
   .fc-side {
     display: none;
   }
+  .fc-brief {
+    display: flex;
+  }
   .fc-fab {
     display: grid;
   }
+  /* The end of a board scrolls clear of it. */
+  .fc-board {
+    padding-bottom: 88px;
+  }
 }
 @container familywindow (max-width: 640px) {
+  .fc-brief,
   .fc-tabs,
   .fc-board {
     padding-right: 20px;
@@ -2621,4 +2692,94 @@
   .fc-scrubber {
     display: none;
   }
+  /* Who and the actions on one line, what and when on the next. */
+  .fc-by {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+  .fc-by b,
+  .fc-by-what > span {
+    white-space: nowrap;
+  }
+  .fc-by-what {
+    display: flex;
+    flex: 0 0 100%;
+    flex-wrap: wrap;
+    order: 1;
+    gap: 0 7px;
+    padding-left: 27px;
+  }
+  /* The actions take the width under the writer's face too. */
+  .fc-quick-journal-actions {
+    margin-left: -42px;
+  }
+  .fc-quick-journal-actions .fc-link {
+    flex: none;
+  }
+  .fc-quick-journal-actions small {
+    display: none;
+  }
+  .fc-board-head {
+    flex-wrap: wrap;
+    row-gap: 12px;
+  }
+  .fc-board-head > div {
+    flex: 1 0 auto;
+  }
+  .fc-board-head:has(> button ~ button) > div {
+    flex-basis: 100%;
+  }
+  .fc-facts > * {
+    padding: 10px 8px;
+  }
+  .fc-facts strong {
+    font-size: 18px;
+  }
+  .fc-facts strong small {
+    margin-left: 2px;
+    font-size: 11px;
+  }
+  .fc-tally {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+  .fc-tally > * {
+    padding-left: 16px;
+  }
+  .fc-tally > :nth-child(odd) {
+    border-left: 0;
+  }
+  .fc-tally > :nth-child(n + 3) {
+    border-top: 1px solid var(--fc-line);
+  }
+  .fc-table {
+    font-size: 12px;
+  }
+  .fc-table th,
+  .fc-table td {
+    padding-right: 3px;
+    padding-left: 3px;
+  }
+  .fc-table :is(th, td):first-child {
+    white-space: nowrap;
+  }
+  .fc-row-actions {
+    width: 28px;
+  }
+}
+
+/* A touch screen (lib/touch.ts) has no hover: what waits for it on a
+   computer always shows, and the words are bigger to hit. Its keyboard has
+   no Ctrl + Enter. */
+:global(:root[data-touch]) .fc-by-action,
+:global(:root[data-touch]) .fc-by-icon,
+:global(:root[data-touch]) .fc-menu-trigger,
+:global(:root[data-touch]) .fc-dose-record {
+  opacity: 1;
+}
+:global(:root[data-touch]) .fc-by-action {
+  padding: 6px 8px;
+}
+:global(:root[data-touch]) .fc-quick-journal-actions small {
+  display: none;
 }

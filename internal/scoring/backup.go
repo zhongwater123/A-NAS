@@ -13,11 +13,11 @@ import (
 // exports before they are sent.
 func (s *Store) StagingDir() string { return filepath.Join(s.dir, "staging") }
 
-// RunBackups copies the database once a day into the store's backups
+// runBackups copies the database once a day into the store's backups
 // folder and keeps the latest backupsKept copies. A copy guards against a
 // mistake or a damaged file, not against losing the disk: exports are what
 // administrators keep elsewhere.
-func (s *Store) RunBackups(ctx context.Context) {
+func (s *Store) runBackups(ctx context.Context) {
 	ticker := time.NewTicker(time.Hour)
 	defer ticker.Stop()
 	// Below the reserve the backup waits, said once, as imports do.

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { chooseFiles, pickedFromDrop } from "./pickedFiles";
+import { chooseFiles, DropReadError, pickedFromDrop } from "./pickedFiles";
 
 // The file system entries a browser gives for a drop; a folder reads its
 // contents in the pieces given.
@@ -46,6 +46,42 @@ describe("pickedFromDrop", () => {
       "假期/a.jpg",
       "附件.pdf",
     ]);
+  });
+
+  it.each(["file", "directory"])("marks a browser %s failure callback, retaining its cause", async (kind) => {
+    const cause = { name: "NotReadableError" };
+    const cannotRead = (_done: unknown, fail: (error: unknown) => void) => fail(cause);
+    const entry =
+      kind === "file"
+        ? { isFile: true, name: "a.txt", file: cannotRead }
+        : { isDirectory: true, name: "folder", createReader: () => ({ readEntries: cannotRead }) };
+    const result = pickedFromDrop(drop([item(fileEntry(text("readable.txt"))), item(entry)]));
+    await expect(result).rejects.toBeInstanceOf(DropReadError);
+    await expect(result).rejects.toHaveProperty("cause", cause);
+  });
+
+  it("keeps an unexpected exception distinct from a browser failure callback", async () => {
+    const unexpected = new TypeError("unexpected test error");
+    const entry = {
+      isFile: true,
+      name: "a.txt",
+      file: () => {
+        throw unexpected;
+      },
+    };
+    await expect(pickedFromDrop(drop([item(entry)]))).rejects.toBe(unexpected);
+  });
+
+  it("rejects a mixed batch when the browser provides neither entry nor file", async () => {
+    const mixed = drop([item(fileEntry(text("ok.mp4"))), item(null)]);
+    await expect(pickedFromDrop(mixed)).rejects.toBeInstanceOf(DropReadError);
+  });
+
+  it("falls back to the matching file only when the browser gives a complete list", async () => {
+    const a = text("one.mp4");
+    const b = text("two.mp4");
+    const picked = await pickedFromDrop(drop([item(fileEntry(a)), item(null)], [a, b]));
+    expect(picked.map(({ file }) => file)).toEqual([a, b]);
   });
 
   it("takes the plain file list when the drop has no items", async () => {

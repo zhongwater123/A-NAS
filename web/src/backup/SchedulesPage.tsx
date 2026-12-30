@@ -1,21 +1,21 @@
 import { CalendarClock, CircleAlert, CircleCheck, Clock3, Info, SlidersHorizontal } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useState } from "react";
 
+import { rereadLabel } from "../api/unanswered";
 import type { Space } from "../api.generated";
 import { spaceLabel } from "../lib/spaces";
-import { Spinner } from "../ui/workspace";
+import { Notice, Spinner } from "../ui/workspace";
 import workspaceStyles from "../ui/workspace.module.css";
 import {
   type Frequency,
   maxKeep,
-  messageOf,
   type Retention,
   type RetentionTiers,
   type ScheduleSettings,
   type SnapshotSchedule,
   saveSchedule,
 } from "./api";
-import { useBackup } from "./BackupCenter";
+import { SpaceReadRetry, useBackup } from "./BackupCenter";
 import styles from "./backup.module.css";
 import {
   describeRetention,
@@ -26,8 +26,9 @@ import {
   runErrorText,
   spaceAudience,
   suggestedTiers,
-  type Tier,
+  tierHours,
   tierLabel,
+  tierOrder,
   tiersFor,
   tierTotal,
   weekdayShort,
@@ -127,7 +128,7 @@ function tiersAfter(tiers: RetentionTiers, from: Frequency, to: Frequency): Rete
 }
 
 export function SchedulesPage() {
-  const { spaces, data } = useBackup();
+  const { spaces, detailData } = useBackup();
   return (
     <div className={`${styles.bkPage} bk-schedules-page`}>
       <header className={styles.bkPageHead}>
@@ -138,14 +139,29 @@ export function SchedulesPage() {
       </header>
       <div className={styles.bkScheduleList}>
         {spaces.map((space) => {
-          const schedule = data[space.id]?.schedule;
-          return schedule ? (
-            <ScheduleCard key={space.id} space={space} schedule={schedule} />
-          ) : (
-            <section key={space.id} className={`${styles.bkCard} ${styles.bkScheduleCard} ${styles.loading}`}>
-              <Spinner small />
-              正在读取{spaceLabel(space)}的设置…
-            </section>
+          const { schedule, scheduleError, saveHeld } = detailData[space.id] ?? {};
+          return (
+            <Fragment key={space.id}>
+              {scheduleError && (
+                <section className={`${styles.bkCard} ${styles.bkScheduleCard}`}>
+                  <Notice tone="danger">
+                    <span>
+                      无法读取{spaceLabel(space)}的定时快照设置。{scheduleError}
+                      {schedule && "下方仍显示上次读取的设置。"}
+                    </span>
+                  </Notice>
+                  <SpaceReadRetry space={space} />
+                </section>
+              )}
+              {schedule ? (
+                <ScheduleCard space={space} schedule={schedule} held={saveHeld} />
+              ) : !scheduleError ? (
+                <section className={`${styles.bkCard} ${styles.bkScheduleCard} ${styles.loading}`}>
+                  <Spinner small />
+                  正在读取{spaceLabel(space)}的设置…
+                </section>
+              ) : null}
+            </Fragment>
           );
         })}
       </div>
@@ -168,27 +184,54 @@ export function SchedulesPage() {
   );
 }
 
-function ScheduleCard({ space, schedule }: { space: Space; schedule: SnapshotSchedule }) {
-  const { setSchedule, toast, data } = useBackup();
-  const [draft, setDraft] = useState<ScheduleSettings>(() => settingsOf(schedule));
+const cleanEditor = (stored: ScheduleSettings, readOnly: boolean) => ({
+  draft: stored,
+  basis: stored,
+  reported: stored,
+  readOnly,
+  reviewed: false,
+});
+
+function ScheduleCard({ space, schedule, held }: { space: Space; schedule: SnapshotSchedule; held?: string }) {
+  const { setSchedule, holdSaving, explainFailure, refresh, toast, data } = useBackup();
+  const stored = settingsOf(schedule);
+  const readOnly = !schedule.canManage;
+  const [editor, setEditor] = useState(() => cleanEditor(stored, readOnly));
   const [saving, setSaving] = useState(false);
   // custom shows the full editor; a schedule outside the plans starts there.
-  const [custom, setCustom] = useState(() => !planOf(settingsOf(schedule)));
-  const stored = settingsOf(schedule);
-  const dirty = !sameSettings(draft, stored);
-  const readOnly = !schedule.canManage;
-  const lastSaved = useRef(stored);
+  const [custom, setCustom] = useState(() => !planOf(stored));
 
-  // Follow what the server reports unless the person is editing.
-  useEffect(() => {
-    const next = settingsOf(schedule);
-    setDraft((current) => (sameSettings(current, lastSaved.current) ? next : current));
-    lastSaved.current = next;
-  }, [schedule]);
+  if (!sameSettings(editor.reported, stored) || editor.readOnly !== readOnly) {
+    // A new report follows the clean editor, but not unsaved changes. Clear
+    // any review before rendering a new pair, even if an older value returns.
+    const wasClean = sameSettings(editor.draft, editor.reported);
+    const converged = sameSettings(editor.draft, stored);
+    setEditor({
+      reported: stored,
+      readOnly,
+      draft: wasClean ? stored : editor.draft,
+      basis: wasClean || converged ? stored : editor.basis,
+      reviewed: false,
+    });
+  }
+  const draft = readOnly ? stored : editor.draft;
+  const dirty = !sameSettings(draft, stored);
+  const conflict = dirty && !sameSettings(editor.basis, stored);
+  const reviewing = conflict && editor.reviewed;
   const chosen = custom ? undefined : planOf(draft);
 
+  const editDraft = (change: (draft: ScheduleSettings) => ScheduleSettings) =>
+    setEditor((current) => {
+      const draft = change(current.draft);
+      return {
+        ...current,
+        draft,
+        basis: sameSettings(draft, current.reported) ? current.reported : current.basis,
+        reviewed: current.reviewed && sameSettings(draft, current.draft),
+      };
+    });
   const update = (change: Partial<ScheduleSettings>) =>
-    setDraft((current) => {
+    editDraft((current) => {
       const next = { ...current, ...change };
       // A new frequency brings its usual retention unless the person chose one.
       if (change.frequency && change.frequency !== current.frequency) {
@@ -206,14 +249,16 @@ function ScheduleCard({ space, schedule }: { space: Space; schedule: SnapshotSch
     try {
       const next = await saveSchedule(space.id, saved(draft));
       setSchedule(next);
-      setDraft(settingsOf(next));
+      setEditor(cleanEditor(settingsOf(next), !next.canManage));
       toast(
         next.enabled
           ? `${spaceLabel(space)}将${describeSchedule(next)}拍摄快照`
           : `已关闭${spaceLabel(space)}的定时快照`,
       );
-    } catch (caught) {
-      toast(messageOf(caught), "error");
+    } catch (error) {
+      const { text, stale } = await explainFailure(error, space.id, "schedule");
+      if (stale) holdSaving(space.id, text);
+      else toast(text, "error");
     } finally {
       setSaving(false);
     }
@@ -258,7 +303,7 @@ function ScheduleCard({ space, schedule }: { space: Space; schedule: SnapshotSch
                 disabled={busy}
                 onClick={() => {
                   setCustom(false);
-                  setDraft((current) => ({ ...current, ...item.plan }));
+                  editDraft((current) => ({ ...current, ...item.plan }));
                 }}
               >
                 <span className={styles.bkPlanRadio} aria-hidden="true" />
@@ -447,6 +492,20 @@ function ScheduleCard({ space, schedule }: { space: Space; schedule: SnapshotSch
       {readOnly && draft.enabled && (
         <p className={styles.bkReadonlyNote}>共享空间的定时快照由管理员设置，你可以浏览和恢复其中的文件。</p>
       )}
+      {held && (
+        <Notice>
+          <span>{held}</span>
+          <button type="button" className={workspaceStyles.bkLink} onClick={() => void refresh(space.id)}>
+            {rereadLabel}
+          </button>
+        </Notice>
+      )}
+      {conflict && (
+        <Notice>
+          <span>设备上的设置已更新，草稿仍在。请先核对差异，或放弃草稿。</span>
+        </Notice>
+      )}
+      {reviewing && <ScheduleReview stored={stored} draft={draft} />}
       {dirty && !readOnly && (
         <footer className={styles.bkSaveBar}>
           <span>
@@ -459,30 +518,89 @@ function ScheduleCard({ space, schedule }: { space: Space; schedule: SnapshotSch
             className={`${workspaceStyles.bkSecondary} ${styles.small} ${workspaceStyles.small}`}
             disabled={saving}
             onClick={() => {
-              setDraft(stored);
+              setEditor(cleanEditor(stored, readOnly));
               setCustom(!planOf(stored));
             }}
           >
-            还原
+            {conflict ? "放弃草稿" : "还原"}
           </button>
-          <button
-            type="button"
-            className={`${workspaceStyles.bkPrimary} ${styles.small} ${workspaceStyles.small}`}
-            disabled={saving}
-            onClick={() => void save()}
-          >
-            {saving ? (
-              <>
-                <Spinner small />
-                保存中…
-              </>
-            ) : (
-              "保存"
-            )}
-          </button>
+          {conflict && (
+            <button
+              type="button"
+              className={`${reviewing ? workspaceStyles.bkSecondary : workspaceStyles.bkPrimary} ${styles.small} ${workspaceStyles.small}`}
+              aria-expanded={reviewing}
+              disabled={saving}
+              onClick={() => setEditor((current) => ({ ...current, reviewed: !current.reviewed }))}
+            >
+              {reviewing ? "收起对照" : "核对设置"}
+            </button>
+          )}
+          {(!conflict || reviewing) && (
+            <button
+              type="button"
+              className={`${workspaceStyles.bkPrimary} ${styles.small} ${workspaceStyles.small}`}
+              disabled={saving || Boolean(held)}
+              onClick={() => void save()}
+            >
+              {saving ? (
+                <>
+                  <Spinner small />
+                  保存中…
+                </>
+              ) : conflict ? (
+                "用草稿覆盖设置"
+              ) : (
+                "保存"
+              )}
+            </button>
+          )}
         </footer>
       )}
     </section>
+  );
+}
+
+// Compare the values a full PUT would replace, even if the current plan
+// hides a saved time, weekday or count. Only show rows that differ.
+function reviewValues(settings: ScheduleSettings): [string, string][] {
+  const value = saved(settings);
+  return [
+    ["定时快照", value.enabled ? "开启" : "关闭"],
+    ["频率", frequencies.find((item) => item.value === value.frequency)?.label ?? value.frequency],
+    ["时间", value.time],
+    ["星期", `周${weekdayShort[value.weekday]}`],
+    ["保留方式", value.retention === "tiered" ? "智能保留" : "固定份数"],
+    ["保留份数", `${value.keep} 份`],
+    ...tierOrder.map((tier): [string, string] => [`${tierLabel[tier].every}保留`, `${value.tiers[tier]} 份`]),
+  ];
+}
+
+function ScheduleReview({ stored, draft }: { stored: ScheduleSettings; draft: ScheduleSettings }) {
+  const proposed = new Map(reviewValues(draft));
+  return (
+    <div className={styles.bkScheduleSummary}>
+      <p>覆盖会把下列设备设置改成草稿中的值。</p>
+      <table className={styles.bkScheduleReview} aria-label="定时快照设置对照">
+        <thead>
+          <tr>
+            <th scope="col">项目</th>
+            <th scope="col">设备最近读到的设置</th>
+            <th scope="col">当前草稿</th>
+          </tr>
+        </thead>
+        <tbody>
+          {reviewValues(stored).map(([label, value]) =>
+            value === proposed.get(label) ? null : (
+              <tr key={label}>
+                <th scope="row">{label}</th>
+                <td>{value}</td>
+                <td>{proposed.get(label)}</td>
+              </tr>
+            ),
+          )}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
@@ -564,7 +682,6 @@ const zones: { until: number; label: string }[] = [
   { until: 730, label: "1 个月" },
   { until: 8760, label: "1 年" },
 ];
-const tierHours: Record<Tier, number> = { hourly: 1, daily: 24, weekly: 168, monthly: 730 };
 const frequencyHours: Record<Frequency, number> = { hourly: 1, daily: 24, weekly: 168 };
 
 // restorePoints estimates the ages, in hours, of the scheduled snapshots a

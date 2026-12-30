@@ -22,7 +22,8 @@ class Repository:
         self.path = self.parent / "repository"
         self.path.mkdir()
         self.environment = {
-            **os.environ,
+            # A caller such as a Git hook can export its work tree, index, and config.
+            **{name: value for name, value in os.environ.items() if not name.startswith("GIT_")},
             "GIT_CONFIG_GLOBAL": os.devnull,
             "GIT_CONFIG_SYSTEM": os.devnull,
             "GIT_CEILING_DIRECTORIES": str(self.parent),

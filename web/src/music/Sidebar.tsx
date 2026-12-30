@@ -13,23 +13,32 @@ import {
   Tags,
   X,
 } from "lucide-react";
-import { DragEvent, ReactNode, RefObject, useState } from "react";
+import { DragEvent, ReactNode, RefObject, useMemo, useState } from "react";
 
 import { errorCodeText } from "../api/errorMessages";
-import type { MusicStatus } from "./api";
-import { carriesTracks, Mosaic, type Place, readDrag, useMusic } from "./context";
+import { rereadLabel } from "../api/unanswered";
+import type { MusicStatus, Track } from "./api";
+import { carriesTracks, Mosaic, MusicReadNotice, type Place, readDrag, useMusic } from "./context";
 import styles from "./music.module.css";
-import { playlistCovers } from "./views";
+import { playlistCovers, SearchField } from "./views";
+
+export const playlistsUnread = "歌单列表没有更新";
 
 interface Props {
   place: Place;
   query: string;
   searchRef: RefObject<HTMLInputElement | null>;
   status?: MusicStatus;
+  libraryReady: boolean;
+  scanStarting: boolean;
+  catalogRefresh?: "reading" | "failed";
+  onRetryCatalog: () => void;
   counts: { tracks: number; albums: number; artists: number; genres: number; favorites: number };
   onPlace: (place: Place) => void;
   onQuery: (query: string) => void;
   onCreatePlaylist: (ids?: string[]) => void;
+  // The playlists must be read before another is made or songs are added.
+  onReadPlaylists?: () => void;
   onRescan: () => void;
   onSources: () => void;
 }
@@ -41,10 +50,15 @@ export function Sidebar({
   query,
   searchRef,
   status,
+  libraryReady,
+  scanStarting,
+  catalogRefresh,
+  onRetryCatalog,
   counts,
   onPlace,
   onQuery,
   onCreatePlaylist,
+  onReadPlaylists,
   onRescan,
   onSources,
 }: Props) {
@@ -72,33 +86,30 @@ export function Sidebar({
       >
         <Search />
       </button>
-      <label className={`${styles.muSearch}${place.kind === "search" ? ` ${styles.active}` : ""}`}>
-        <Search />
-        <input
-          ref={searchRef}
-          type="search"
-          placeholder="搜索歌曲、歌手、专辑"
-          value={query}
-          onChange={(event) => {
-            onQuery(event.target.value);
-            if (place.kind !== "search") onPlace({ kind: "search" });
-          }}
-          onFocus={() => {
-            if (place.kind !== "search") onPlace({ kind: "search" });
-          }}
-          onKeyDown={(event) => {
-            if (event.key === "Escape") {
-              onQuery("");
-              event.currentTarget.blur();
-            }
-          }}
-        />
+      <SearchField
+        className={`${styles.muSearch}${place.kind === "search" ? ` ${styles.active}` : ""}`}
+        ref={searchRef}
+        value={query}
+        onChange={(value) => {
+          onQuery(value);
+          if (place.kind !== "search") onPlace({ kind: "search" });
+        }}
+        onFocus={() => {
+          if (place.kind !== "search") onPlace({ kind: "search" });
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+            onQuery("");
+            event.currentTarget.blur();
+          }
+        }}
+      >
         {query && (
           <button type="button" aria-label="清除搜索" onClick={() => onQuery("")}>
             <X />
           </button>
         )}
-      </label>
+      </SearchField>
 
       <div className={styles.muNavScroll}>
         <div className={styles.muNav}>
@@ -114,9 +125,7 @@ export function Sidebar({
           {link({ kind: "recent" }, <Clock3 />, "最近播放", is("recent"))}
           <DropLink
             active={is("favorites")}
-            onDrop={(ids) => {
-              for (const id of ids) if (!music.favorites.has(id)) music.toggleFavorite(id);
-            }}
+            onDrop={music.favoritesReady ? (ids) => music.markFavorites(ids, true) : undefined}
             onClick={() => onPlace({ kind: "favorites" })}
           >
             <Heart />
@@ -127,44 +136,85 @@ export function Sidebar({
 
         <div className={`${styles.muNavLabel} ${styles.withAction}`}>
           <span>歌单</span>
-          <button type="button" aria-label="新建歌单" title="新建歌单" onClick={() => onCreatePlaylist()}>
-            <Plus />
-          </button>
-        </div>
-        <div className={`${styles.muNav} ${styles.muPlaylists}`}>
-          {music.playlists.map((playlist) => {
-            const active = place.kind === "playlist" && place.id === playlist.id;
-            return (
-              <DropLink
-                key={playlist.id}
-                active={active}
-                onDrop={(ids) => music.addToPlaylist(playlist.id, ids)}
-                onClick={() => onPlace({ kind: "playlist", id: playlist.id })}
-              >
-                <span className={styles.muNavThumb}>
-                  <Mosaic coverIds={playlistCovers(playlist, music.index)} name={playlist.name} />
-                </span>
-                <span>{playlist.name}</span>
-                <small>{playlist.trackIds.length || ""}</small>
-              </DropLink>
-            );
-          })}
-          <DropLink
-            active={false}
-            className={styles.muNewPlaylist}
-            onDrop={(ids) => onCreatePlaylist(ids)}
-            onClick={() => onCreatePlaylist()}
-          >
-            <span className={`${styles.muNavThumb} ${styles.add}`}>
+          {libraryReady && !music.playlistsPending && (
+            <button type="button" aria-label="新建歌单" title="新建歌单" onClick={() => onCreatePlaylist()}>
               <Plus />
-            </span>
-            <span>{music.playlists.length ? "新建歌单" : "新建第一个歌单"}</span>
-          </DropLink>
+            </button>
+          )}
         </div>
+        {onReadPlaylists && (
+          <div className={styles.muPlaylistsUnread}>
+            <span role="status">{playlistsUnread}</span>
+            <button type="button" onClick={onReadPlaylists}>
+              {rereadLabel}
+            </button>
+          </div>
+        )}
+        {libraryReady &&
+          (music.playlistsPending ? (
+            <MusicReadNotice name="歌单" read={music.playlistsPending} />
+          ) : (
+            <div className={`${styles.muNav} ${styles.muPlaylists}`}>
+              {music.playlists.map((playlist) => {
+                const active = place.kind === "playlist" && place.id === playlist.id;
+                return (
+                  <DropLink
+                    key={playlist.id}
+                    active={active}
+                    onDrop={(ids) => music.addToPlaylist(playlist.id, ids)}
+                    onClick={() => onPlace({ kind: "playlist", id: playlist.id })}
+                  >
+                    <PlaylistThumb trackIds={playlist.trackIds} tracks={music.index.byId} name={playlist.name} />
+                    <span>{playlist.name}</span>
+                    <small>{playlist.trackIds.length || ""}</small>
+                  </DropLink>
+                );
+              })}
+              <DropLink
+                active={false}
+                className={styles.muNewPlaylist}
+                onDrop={(ids) => onCreatePlaylist(ids)}
+                onClick={() => onCreatePlaylist()}
+              >
+                <span className={`${styles.muNavThumb} ${styles.add}`}>
+                  <Plus />
+                </span>
+                <span>{music.playlists.length ? "新建歌单" : "新建第一个歌单"}</span>
+              </DropLink>
+            </div>
+          ))}
       </div>
 
-      <LibraryCard status={status} onRescan={onRescan} onSources={onSources} />
+      <LibraryCard
+        status={status}
+        libraryReady={libraryReady}
+        scanStarting={scanStarting}
+        catalogRefresh={catalogRefresh}
+        onRetryCatalog={onRetryCatalog}
+        loadedTrackCount={counts.tracks}
+        onRescan={onRescan}
+        onSources={onSources}
+      />
     </nav>
+  );
+}
+
+// The player can change without changing artwork. Only the edited playlist
+// or a new library index needs to look up its tracks again.
+function PlaylistThumb({
+  trackIds,
+  tracks,
+  name,
+}: {
+  trackIds: readonly string[];
+  tracks: ReadonlyMap<string, Track>;
+  name: string;
+}) {
+  const covers = useMemo(() => playlistCovers(trackIds, tracks), [trackIds, tracks]);
+  return (
+    <span className={styles.muNavThumb}>
+      <Mosaic coverIds={covers} name={name} />
+    </span>
   );
 }
 
@@ -178,7 +228,7 @@ function DropLink({
 }: {
   active: boolean;
   className?: string;
-  onDrop: (ids: string[]) => void;
+  onDrop?: (ids: string[]) => void;
   onClick: () => void;
   children: ReactNode;
 }) {
@@ -190,7 +240,7 @@ function DropLink({
       aria-current={active ? "page" : undefined}
       onClick={onClick}
       onDragOver={(event: DragEvent) => {
-        if (carriesTracks(event.dataTransfer)) {
+        if (onDrop && carriesTracks(event.dataTransfer)) {
           event.preventDefault();
           event.dataTransfer.dropEffect = "copy";
           setOver(true);
@@ -199,6 +249,7 @@ function DropLink({
       onDragLeave={() => setOver(false)}
       onDrop={(event: DragEvent) => {
         setOver(false);
+        if (!onDrop) return;
         const payload = readDrag(event.dataTransfer);
         if (!payload) return;
         event.preventDefault();
@@ -214,28 +265,49 @@ const phaseLabels = { listing: "正在查找音乐文件", reading: "正在读�
 
 function LibraryCard({
   status,
+  libraryReady,
+  scanStarting,
+  catalogRefresh,
+  onRetryCatalog,
+  loadedTrackCount,
   onRescan,
   onSources,
 }: {
   status?: MusicStatus;
+  libraryReady: boolean;
+  scanStarting: boolean;
+  catalogRefresh?: Props["catalogRefresh"];
+  onRetryCatalog: () => void;
+  loadedTrackCount: number;
   onRescan: () => void;
   onSources: () => void;
 }) {
-  const scanning = status?.scan.state === "scanning";
+  const scanning = !scanStarting && status?.scan.state === "scanning";
   const scan = status?.scan;
   const share = scan && scan.total ? scan.done / scan.total : 0;
-  let title = status ? `${status.tracks.toLocaleString("zh-CN")} 首歌曲` : "正在打开音乐库";
-  let detail = "音乐库已是最新";
-  if (scanning) {
+  let title = status
+    ? `${loadedTrackCount.toLocaleString("zh-CN")} 首歌曲`
+    : libraryReady
+      ? "音乐库"
+      : "正在打开音乐库";
+  let detail = status ? "音乐库已是最新" : libraryReady ? "暂未读到扫描状态" : "等待扫描";
+  if (scanStarting) detail = "正在请求扫描";
+  else if (scanning) {
     title = phaseLabels[scan!.phase ?? "listing"];
     detail = scan!.total
       ? `${scan!.done.toLocaleString("zh-CN")} / ${scan!.total.toLocaleString("zh-CN")}`
       : `已有 ${status!.tracks.toLocaleString("zh-CN")} 首`;
   } else if (scan?.error === "volume_unavailable") detail = errorCodeText("volume_unavailable")!;
   else if (scan?.error) detail = "上次整理没有完成";
+  else if (catalogRefresh) {
+    title = `已载入 ${loadedTrackCount.toLocaleString("zh-CN")} 首歌曲`;
+    detail = catalogRefresh === "failed" ? "扫描已完成，暂未读取到最新歌曲" : "扫描已完成，正在读取歌曲";
+  }
+  const busy = scanStarting || scanning || catalogRefresh === "reading";
+  const action = catalogRefresh ? "重试读取歌曲" : "重新扫描音乐库";
   return (
     <div
-      className={`${styles.muLibraryCard}${scanning ? ` ${styles.scanning}` : ""}${scan?.error ? ` ${styles.problem}` : ""}`}
+      className={`${styles.muLibraryCard}${scanning ? ` ${styles.scanning}` : ""}${scan?.error || catalogRefresh === "failed" ? ` ${styles.problem}` : ""}`}
       role="status"
       aria-label="音乐库状态"
     >
@@ -254,18 +326,19 @@ function LibraryCard({
       <button
         type="button"
         className={`${styles.muIconButton} ${styles.small}`}
-        aria-label="重新扫描音乐库"
-        title="重新扫描"
-        disabled={scanning}
-        onClick={onRescan}
+        aria-label={action}
+        title={action}
+        disabled={!libraryReady || busy}
+        onClick={catalogRefresh ? onRetryCatalog : onRescan}
       >
-        {scanning ? <Loader2 className={styles.spin} /> : <RefreshCw />}
+        {busy ? <Loader2 className={styles.spin} /> : <RefreshCw />}
       </button>
       <button
         type="button"
         className={`${styles.muIconButton} ${styles.small}`}
         aria-label="音乐文件夹"
         title="音乐文件夹"
+        disabled={!libraryReady}
         onClick={onSources}
       >
         <FolderCog />

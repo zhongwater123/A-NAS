@@ -2,9 +2,12 @@ package filepreview
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -94,5 +97,30 @@ func TestDiskCacheEvictsTheLeastRecentlyUsedAfterARestart(t *testing.T) {
 	restarted.put(key(4), []byte("data"))
 	if restarted.get(key(3)) != nil || restarted.get(key(2)) == nil || restarted.get(key(1)) == nil {
 		t.Fatal("a restarted cache evicted another preview than the least recently used")
+	}
+}
+
+func TestReadCachedPreviewRequiresExactLengthAndEOF(t *testing.T) {
+	const data = "abc"
+	// Several short reads are fine if they deliver the entire preview.
+	if got := readCachedPreview(iotest.OneByteReader(strings.NewReader(data)), 3); string(got) != data {
+		t.Fatalf("exact read = %q, want %q", got, data)
+	}
+	for _, tc := range []struct {
+		name string
+		size int64
+		r    io.Reader
+	}{
+		{"empty file", 3, strings.NewReader("")},
+		{"shrank after stat", 3, strings.NewReader("ab")},
+		{"grew by one after stat", 3, strings.NewReader("abcd")},
+		{"read error instead of EOF", 3, io.MultiReader(strings.NewReader(data), iotest.ErrReader(os.ErrClosed))},
+		// Reject invalid indexed sizes before any read or allocation.
+		{"empty entry", 0, nil},
+		{"over limit", maxPreviewBytes + 1, nil},
+	} {
+		if got := readCachedPreview(tc.r, tc.size); got != nil {
+			t.Errorf("%s: returned %d bytes, want cache miss", tc.name, len(got))
+		}
 	}
 }

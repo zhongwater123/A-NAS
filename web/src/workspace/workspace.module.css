@@ -252,6 +252,17 @@
 
 /* The wall of pages: each is a sheet that shows the page as it looks, with
    its name and who saved it last underneath. */
+.ws-list-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex: none;
+  padding: 8px 20px;
+  border-bottom: 1px solid var(--ws-line);
+  color: var(--ws-ink-2);
+}
 .ws-grid {
   display: grid;
   flex: 1;

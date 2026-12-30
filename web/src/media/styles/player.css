@@ -1,0 +1,533 @@
+/* Player */
+.mc-player {
+  --mc-panel-w: min(380px, 92%);
+  position: absolute;
+  z-index: 50;
+  inset: 0;
+  overflow: hidden;
+  container-type: inline-size;
+  background: #000;
+  outline: none;
+  animation: mc-pop 0.25s ease;
+}
+.mc-player.bare {
+  cursor: none;
+}
+.mc-video {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: contain;
+  background: #000;
+}
+.mc-video::cue {
+  visibility: hidden;
+}
+.mc-cues {
+  position: absolute;
+  left: 6%;
+  right: 6%;
+  bottom: 9%;
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  pointer-events: none;
+  transition: bottom 0.25s var(--mc-ease);
+}
+.mc-player.chrome .mc-cues {
+  bottom: 132px;
+}
+.mc-cues span {
+  max-width: 100%;
+  padding: 2px 10px;
+  border-radius: var(--radius-xs);
+  color: #fff;
+  background: rgba(0, 0, 0, 0.35);
+  font-size: clamp(16px, 2.6cqw, 36px);
+  font-weight: 600;
+  line-height: 1.35;
+  text-align: center;
+  white-space: pre-line;
+  text-shadow:
+    0 0 4px #000,
+    0 2px 6px #000;
+}
+.mc-still {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s;
+}
+.mc-still.shown {
+  opacity: 1;
+}
+.mc-jump {
+  position: absolute;
+  left: 50%;
+  top: calc(50% + 40px);
+  padding: 5px 12px;
+  border-radius: 14px;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.55);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  transform: translateX(-50%);
+  pointer-events: none;
+  animation: mc-pop 0.15s ease;
+}
+.mc-player-spinner {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 48px;
+  height: 48px;
+  margin: -24px 0 0 -24px;
+  border: 3px solid rgba(255, 255, 255, 0.15);
+  border-top-color: #fff;
+  border-radius: 50%;
+  animation: mc-spin 0.8s linear infinite;
+  pointer-events: none;
+}
+.mc-player-failure {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 16px;
+  padding: 24px;
+  color: #e8ecf3;
+  text-align: center;
+  background: rgba(0, 0, 0, 0.55);
+}
+.mc-player-failure p {
+  max-width: 420px;
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.6;
+}
+.mc-player-failure div {
+  display: flex;
+  gap: 10px;
+}
+.mc-player-top {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 20px 40px;
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0.75), transparent);
+  transition:
+    opacity 0.3s,
+    transform 0.3s var(--mc-ease);
+}
+.mc-player-title {
+  min-width: 0;
+  flex: 1;
+  display: grid;
+  gap: 2px;
+}
+.mc-player-title strong {
+  overflow: hidden;
+  color: #fff;
+  font-size: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mc-player-title small {
+  color: #c0c8d4;
+  font-size: 12.5px;
+}
+.mc-player-mode {
+  flex: none;
+  padding: 4px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: var(--radius-sm);
+  color: #d6dde8;
+  background: rgba(0, 0, 0, 0.35);
+  font-size: 11.5px;
+  font-weight: 650;
+}
+.mc-player-mode.transcode {
+  color: #ffe3a3;
+  border-color: rgba(245, 196, 81, 0.35);
+}
+.mc-player-bottom {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 60px 20px 14px;
+  background: linear-gradient(0deg, rgba(0, 0, 0, 0.82), rgba(0, 0, 0, 0.45) 55%, transparent);
+  transition:
+    opacity 0.3s,
+    transform 0.3s var(--mc-ease);
+}
+.mc-player.bare .mc-player-top {
+  opacity: 0;
+  transform: translateY(-12px);
+  pointer-events: none;
+}
+.mc-player.bare .mc-player-bottom {
+  opacity: 0;
+  transform: translateY(12px);
+  pointer-events: none;
+}
+.mc-player-button {
+  position: relative;
+  width: 40px;
+  height: 40px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: var(--radius-md);
+  color: #f1f4f9;
+  background: transparent;
+  transition:
+    background 0.15s,
+    transform 0.15s;
+}
+.mc-player-button:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+.mc-player-button svg {
+  width: 20px;
+  height: 20px;
+}
+.mc-player-button.big svg {
+  width: 24px;
+  height: 24px;
+  fill: currentColor;
+}
+.mc-player-button.on {
+  color: var(--mc-accent);
+}
+.mc-seek {
+  position: relative;
+  height: 22px;
+  display: flex;
+  align-items: center;
+  margin: 0 6px 6px;
+  cursor: pointer;
+  touch-action: none;
+}
+.mc-seek-track {
+  position: relative;
+  width: 100%;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.22);
+  transition: height 0.15s;
+}
+.mc-seek:hover .mc-seek-track {
+  height: 6px;
+}
+.mc-seek-buffer {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: rgba(255, 255, 255, 0.3);
+}
+.mc-seek-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--mc-accent);
+}
+.mc-seek-thumb {
+  position: absolute;
+  top: 50%;
+  width: 14px;
+  height: 14px;
+  margin: -7px 0 0 -7px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 0 4px rgba(76, 157, 255, 0.35);
+  transform: scale(0);
+  transition: transform 0.15s;
+}
+.mc-seek:hover .mc-seek-thumb {
+  transform: scale(1);
+}
+.mc-seek-tip {
+  position: absolute;
+  bottom: 24px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  color: #fff;
+  background: rgba(20, 24, 33, 0.95);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+.mc-controls {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.mc-controls-gap {
+  flex: 1;
+}
+.mc-time {
+  margin-left: 10px;
+  color: #fff;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.mc-time span {
+  color: #aab3c2;
+}
+.mc-volume {
+  display: flex;
+  align-items: center;
+}
+.mc-volume input {
+  width: 0;
+  height: 4px;
+  opacity: 0;
+  appearance: none;
+  border-radius: 4px;
+  background: linear-gradient(90deg, #fff var(--mc-level), rgba(255, 255, 255, 0.25) var(--mc-level));
+  cursor: pointer;
+  transition:
+    width 0.2s var(--mc-ease),
+    opacity 0.2s;
+}
+.mc-volume:hover input,
+.mc-volume input:focus-visible {
+  width: 86px;
+  opacity: 1;
+  margin-right: 6px;
+}
+.mc-volume input::-webkit-slider-thumb {
+  width: 12px;
+  height: 12px;
+  appearance: none;
+  border-radius: 50%;
+  background: #fff;
+}
+.mc-player-menu {
+  --mc-from: 8px;
+  position: absolute;
+  right: 20px;
+  bottom: 76px;
+  min-width: 240px;
+  max-height: 320px;
+  display: grid;
+  gap: 1px;
+  overflow-y: auto;
+  padding: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 14px;
+  background: rgba(22, 26, 36, 0.96);
+  backdrop-filter: blur(16px);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
+  transform-origin: bottom right;
+  animation: mc-unfold 0.2s var(--mc-ease);
+}
+.mc-player-menu button {
+  height: 38px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: 0;
+  border-radius: 9px;
+  padding: 0 11px;
+  color: #f1f4f9;
+  background: transparent;
+  text-align: left;
+}
+.mc-player-menu button:hover {
+  background: rgba(255, 255, 255, 0.09);
+}
+.mc-player-menu button svg {
+  width: 16px;
+  height: 16px;
+  color: #c6cedb;
+}
+.mc-player-menu button span {
+  flex: 1;
+}
+.mc-player-menu button small {
+  color: #8a95a8;
+  font-size: 11.5px;
+}
+.mc-player-menu button[aria-checked="true"] svg {
+  color: var(--mc-accent);
+}
+.mc-menu-blank {
+  width: 16px;
+  flex: none !important;
+}
+.mc-player-button.labeled {
+  width: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 11px;
+  font-size: 13px;
+  font-weight: 650;
+}
+.mc-player-button.labeled svg {
+  width: 18px;
+  height: 18px;
+}
+
+/* The pause the viewer sees, and what a key just did */
+.mc-player-center {
+  position: absolute;
+  z-index: 2;
+  left: 50%;
+  top: 50%;
+  width: 76px;
+  height: 76px;
+  display: grid;
+  place-items: center;
+  margin: -38px 0 0 -38px;
+  border: 0;
+  border-radius: 50%;
+  color: #fff;
+  background: rgba(12, 15, 22, 0.55);
+  backdrop-filter: blur(10px);
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.16),
+    0 18px 48px rgba(0, 0, 0, 0.45);
+  animation: mc-center-in 0.22s var(--mc-ease);
+  transition:
+    background 0.15s,
+    transform 0.15s var(--mc-ease);
+}
+.mc-player-center:hover {
+  background: rgba(53, 104, 237, 0.88);
+  transform: scale(1.06);
+}
+.mc-player-center svg {
+  width: 32px;
+  height: 32px;
+  margin-left: 4px;
+  fill: currentColor;
+}
+@keyframes mc-center-in {
+  from {
+    opacity: 0;
+    transform: scale(0.86);
+  }
+}
+.mc-notice {
+  position: absolute;
+  z-index: 3;
+  left: 50%;
+  top: 18%;
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  padding: 9px 17px 9px 14px;
+  border-radius: 22px;
+  color: #fff;
+  background: rgba(12, 15, 22, 0.74);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.4);
+  font-size: 14px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  translate: -50% 0;
+  pointer-events: none;
+  animation: mc-notice 0.9s ease forwards;
+}
+.mc-notice svg {
+  width: 19px;
+  height: 19px;
+}
+@keyframes mc-notice {
+  0% {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  14% {
+    opacity: 1;
+    transform: none;
+  }
+  72% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+.mc-skip-icon {
+  position: relative;
+  display: grid;
+  place-items: center;
+}
+.mc-skip-icon small {
+  position: absolute;
+  padding-top: 1px;
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: -0.4px;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Tooltips name an icon's action, and its key, a moment after the pointer rests on it. */
+@media (hover: hover) {
+  .mc-app [data-tip]::after {
+    content: attr(data-tip);
+    position: absolute;
+    z-index: 8;
+    left: 50%;
+    bottom: calc(100% + 8px);
+    padding: 5px 9px;
+    border-radius: var(--radius-sm);
+    color: #f1f4f9;
+    background: rgba(16, 19, 27, 0.96);
+    box-shadow:
+      0 8px 22px rgba(0, 0, 0, 0.45),
+      0 0 0 1px rgba(255, 255, 255, 0.08);
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0;
+    line-height: 1.3;
+    text-shadow: none;
+    white-space: nowrap;
+    opacity: 0;
+    translate: -50% 0;
+    transform: translateY(4px);
+    pointer-events: none;
+    transition:
+      opacity 0.14s,
+      transform 0.14s var(--mc-ease);
+  }
+  .mc-app [data-tip]:hover::after,
+  .mc-app [data-tip]:focus-visible::after {
+    opacity: 1;
+    transform: none;
+    transition-delay: 0.35s;
+  }
+  .mc-app [data-tip][aria-expanded="true"]::after {
+    display: none;
+  }
+  .mc-app [data-tip-at~="start"]::after {
+    left: 0;
+    translate: 0 0;
+  }
+  .mc-app [data-tip-at~="end"]::after {
+    left: auto;
+    right: 0;
+    translate: 0 0;
+  }
+  .mc-app [data-tip-at~="below"]::after {
+    top: calc(100% + 8px);
+    bottom: auto;
+    transform: translateY(-4px);
+  }
+}

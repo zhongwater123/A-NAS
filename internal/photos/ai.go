@@ -6,8 +6,10 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/sqlitedb"
@@ -365,15 +367,51 @@ func (s *Service) AIStatus(ctx context.Context, p Principal) (AIStatus, error) {
 	if len(libraries) == 0 {
 		return status, nil
 	}
-	detecting, facing, petting := detector != "", faces != "", animals != ""
+	count, err := s.countOrganised(ctx, libraries, detector != "", faces != "", animals != "")
+	if err != nil {
+		return AIStatus{}, err
+	}
+	status.Ready, status.Failed = count.ready, count.failed
+	status.Pending = count.total - count.ready - count.failed
+	return status, nil
+}
+
+// organisedCount is how many photos local AI has organised, and failed to,
+// of all it looks at in some libraries.
+type organisedCount struct{ total, ready, failed int }
+
+// organisedCounts keeps the counts of the Catalog as it stood at state. Every
+// open photo window asks for them four times a minute and counting reads the
+// whole library, so one count serves until a row changes.
+type organisedCounts struct {
+	mu     sync.Mutex
+	state  catalogState
+	counts map[string]organisedCount
+}
+
+// countOrganised counts the photos of libraries for the models the Worker has.
+func (s *Service) countOrganised(ctx context.Context, libraries []Library, detecting, facing, petting bool) (organisedCount, error) {
 	args := []any{detecting, facing, petting, detecting, facing, petting}
 	for _, lib := range libraries {
 		args = append(args, lib.ID)
 	}
+	key := fmt.Sprint(args...)
+	s.organised.mu.Lock()
+	defer s.organised.mu.Unlock()
+	state, err := s.catalogState(ctx)
+	if err != nil {
+		return organisedCount{}, err
+	}
+	if s.organised.state != state {
+		s.organised.state, s.organised.counts = state, make(map[string]organisedCount)
+	}
+	if count, ok := s.organised.counts[key]; ok {
+		return count, nil
+	}
 	args = append(args, embeddingDerivation, detectionDerivation, facesDerivation, embeddingDerivation, thumbnailDerivation,
 		detectionDerivation, facesDerivation, petsDerivation)
-	var total int
-	err = s.db.QueryRowContext(ctx, `
+	var count organisedCount
+	if err := s.db.QueryRowContext(ctx, `
 SELECT COUNT(*), COUNT(CASE WHEN ready THEN 1 END), COUNT(CASE WHEN NOT ready AND failed THEN 1 END)
 FROM (
   SELECT e.object_id IS NOT NULL AND (NOT ? OR d.object_id IS NOT NULL) AND (NOT ? OR f.object_id IS NOT NULL OR NOT a.people)
@@ -391,12 +429,11 @@ FROM (
   LEFT JOIN jobs k ON k.object_id = a.object_id AND k.derivation = ?
   LEFT JOIN jobs g ON g.object_id = a.object_id AND g.derivation = ?
   LEFT JOIN jobs p ON p.object_id = a.object_id AND p.derivation = ?
-)`, args...).Scan(&total, &status.Ready, &status.Failed)
-	if err != nil {
-		return AIStatus{}, err
+)`, args...).Scan(&count.total, &count.ready, &count.failed); err != nil {
+		return organisedCount{}, err
 	}
-	status.Pending = total - status.Ready - status.Failed
-	return status, nil
+	s.organised.counts[key] = count
+	return count, nil
 }
 
 func validVector(vector []float32, dimensions int) bool {

@@ -1,130 +1,191 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
-import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { FileEntry } from "../api.generated";
+import { APIError } from "../api/client";
+import type { FileEntry, Volume } from "../api.generated";
 import * as settingsApi from "../settings/api";
+import { deferred } from "../test/deferred";
+import { entry, sharedSpace, space, volume } from "../test/handlers/files";
+import { transferStore } from "../transfers/store";
 import * as api from "./api";
+import { announceRestored } from "./changes";
 import { useFileListing } from "./useFileListing";
 
-const entry = (id: string): FileEntry => ({
-  id,
-  spaceId: "space:a",
-  name: id,
-  kind: "file",
-  sizeBytes: 1,
-  modifiedAt: "2026-10-26T00:00:00Z",
-});
-
-function pendingList() {
-  let resolve!: (items: FileEntry[]) => void;
-  let reject!: (error: Error) => void;
-  const promise = new Promise<FileEntry[]>((done, fail) => {
-    resolve = done;
-    reject = fail;
-  });
-  vi.mocked(api.listEntries).mockReturnValueOnce(promise);
-  return { resolve, reject };
-}
+type Listing = ReturnType<typeof useFileListing>;
+const other = space("space:other");
+const elsewhere = { id: "folder:other", name: "另一处" };
+const [original, latest, obsolete] = ["original", "latest", "obsolete"].map((name) => entry(name));
+const free = (availableBytes: number) => [volume({ availableBytes })];
 
 beforeEach(() => {
-  vi.spyOn(api, "listSpaces").mockResolvedValue([
-    { id: "space:a", kind: "shared", name: "A", createdAt: "2026-10-26T00:00:00Z" },
-    { id: "space:b", kind: "shared", name: "B", createdAt: "2026-10-26T00:00:00Z" },
-  ]);
-  vi.spyOn(settingsApi, "listVolumes").mockResolvedValue([]);
-  vi.spyOn(api, "listEntries").mockResolvedValue([]);
+  vi.spyOn(api, "listSpaces").mockResolvedValue([sharedSpace, other]);
+  vi.spyOn(api, "listEntries").mockResolvedValue([original]);
+  vi.spyOn(settingsApi, "listVolumes").mockResolvedValue(free(100));
 });
-
 afterEach(() => vi.restoreAllMocks());
 
-describe("file listing request lifetime", () => {
-  it.each(["folder", "space"])("ignores a late success after changing %s", async (destination) => {
-    const old = pendingList();
+// pendingList holds the next read of a folder, pendingVolumes the next one of
+// the capacity.
+function pendingList() {
+  const list = deferred<FileEntry[]>();
+  vi.mocked(api.listEntries).mockReturnValueOnce(list.promise);
+  return list;
+}
+function pendingVolumes() {
+  const volumes = deferred<Volume[]>();
+  vi.mocked(settingsApi.listVolumes).mockReturnValueOnce(volumes.promise);
+  return volumes;
+}
+const settle = (change: () => void) => act(async () => change());
+const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+
+// open shows the shared space once its files are listed. Timers are fake from then on.
+async function open() {
+  const uploads = vi.spyOn(transferStore, "onUploaded");
+  const view = renderHook(() => useFileListing());
+  await waitFor(() => expect(view.result.current.listingFresh).toBe(true));
+  vi.mocked(api.listEntries).mockClear();
+  vi.mocked(settingsApi.listVolumes).mockClear();
+  vi.useFakeTimers();
+  // uploaded tells the hook that a file arrived somewhere in the shared space.
+  const uploaded = () =>
+    act(() =>
+      uploads.mock.lastCall![0]({ spaceId: sharedSpace.id, spaceKind: "shared", parentId: "nested", folders: [] }),
+    );
+  return { ...view, uploaded };
+}
+
+describe("reading the open folder", () => {
+  it("starts at the root of another space when the open one is gone", async () => {
+    const { result } = await open();
+    await settle(() => result.current.setTrail([elsewhere]));
+    vi.mocked(api.listSpaces).mockResolvedValue([other]);
+    vi.mocked(api.listEntries).mockClear();
+    await act(() => result.current.loadSpaces());
+    expect(result.current.trail).toEqual([]);
+    expect(vi.mocked(api.listEntries).mock.calls.map(([id, parent]) => [id, parent])).toEqual([[other.id, ""]]);
+  });
+
+  it.each<{ to: string; late: "success" | "failure"; go: (listing: Listing) => void }>([
+    { to: "another folder", late: "success", go: (listing) => listing.setTrail([elsewhere]) },
+    { to: "another space", late: "failure", go: (listing) => listing.setSpaceID(other.id) },
+    { to: "the same folder again", late: "success", go: (listing) => listing.reload() },
+  ])("ignores an earlier failure and a late $late of the read before going to $to", async ({ late, go }) => {
+    const { result } = await open();
+    vi.mocked(api.listEntries).mockRejectedValueOnce(new Error("failed"));
+    await settle(() => result.current.reload());
+    expect(result.current.listingError).not.toBe("");
+    const before = pendingList();
     const current = pendingList();
-    const { result } = renderHook(() => useFileListing());
-    await waitFor(() => expect(api.listEntries).toHaveBeenCalledTimes(1));
-    act(() => {
-      if (destination === "folder") result.current.setTrail([{ id: "folder:b", name: "B" }]);
-      else result.current.setSpaceID("space:b");
-    });
-    await act(async () => current.resolve([entry("current")]));
-    await act(async () => old.resolve([entry("obsolete")]));
-    expect(result.current.entries.map((item) => item.id)).toEqual(["current"]);
-    expect(result.current.loading).toBe(false);
-    expect(result.current.error).toBe("");
+    await settle(() => result.current.reload());
+    await settle(() => go(result.current));
+    await settle(() => (late === "success" ? before.resolve([obsolete]) : before.reject(new Error("obsolete"))));
+    expect(result.current).toMatchObject({ loading: true, listingError: "" });
+    expect(result.current.entries).not.toContain(obsolete);
+    await settle(() => current.resolve([latest]));
+    expect(result.current).toMatchObject({ loading: false, listingFresh: true, entries: [latest] });
+  });
+});
+
+describe("files that arrive in the open space", () => {
+  it("are listed once after restores, and those of another space not at all", async () => {
+    const { result } = await open();
+    vi.mocked(api.listEntries).mockResolvedValue([latest]);
+    act(() => announceRestored(other.id));
+    await advance(3000);
+    expect(api.listEntries).not.toHaveBeenCalled();
+    act(() => announceRestored(sharedSpace.id));
+    act(() => announceRestored(sharedSpace.id));
+    await advance(3000);
+    expect(api.listEntries).toHaveBeenCalledTimes(1);
+    expect(settingsApi.listVolumes).toHaveBeenCalledTimes(1);
+    expect(result.current.entries).toEqual([latest]);
   });
 
-  it.each(["success", "failure"])("keeps the current request loading when an old %s arrives", async (outcome) => {
-    const old = pendingList();
-    const current = pendingList();
-    const { result } = renderHook(() => useFileListing());
-    await waitFor(() => expect(api.listEntries).toHaveBeenCalledTimes(1));
-    act(() => result.current.setTrail([{ id: "folder:b", name: "B" }]));
-    await act(async () => {
-      if (outcome === "success") old.resolve([entry("obsolete")]);
-      else old.reject(new Error("obsolete failure"));
-    });
-    expect(result.current.entries).toEqual([]);
-    expect(result.current.error).toBe("");
-    expect(result.current.loading).toBe(true);
-    await act(async () => current.reject(new Error("current failure")));
-    expect(result.current.error).toBe("请求失败，请稍后重试");
-    expect(result.current.loading).toBe(false);
+  it("are listed every two seconds while uploads go on, and once more after the last", async () => {
+    const { result, uploaded } = await open();
+    act(() => result.current.setError("operation error"));
+    const first = pendingList();
+    vi.mocked(api.listEntries).mockResolvedValue([latest]);
+    for (let index = 0; index < 20; index++) {
+      expect(api.listEntries).not.toHaveBeenCalled();
+      uploaded();
+      await advance(100);
+    }
+    expect(api.listEntries).toHaveBeenCalledTimes(1);
+    // The rows stay while they are read again; writes wait for a fresh list.
+    expect(result.current).toMatchObject({ loading: false, listingFresh: false, entries: [original] });
+    uploaded();
+    await settle(() => first.resolve([obsolete]));
+    await advance(399);
+    expect(result.current).toMatchObject({ listingFresh: false, entries: [obsolete] });
+    await advance(3000);
+    expect(api.listEntries).toHaveBeenCalledTimes(2);
+    expect(result.current).toMatchObject({ listingFresh: true, entries: [latest], error: "operation error" });
   });
 
-  it("clears the previous folder while loading and when no space remains", async () => {
-    vi.mocked(api.listEntries).mockResolvedValueOnce([entry("old-folder-file")]);
-    const { result } = renderHook(() => useFileListing());
-    await waitFor(() => expect(result.current.entries).toHaveLength(1));
-    const pending = pendingList();
-    act(() => result.current.setTrail([{ id: "folder:b", name: "B" }]));
-    expect(result.current.entries).toEqual([]);
-    expect(result.current.loading).toBe(true);
-    act(() => result.current.setSpaceID(""));
-    await act(async () => pending.resolve([entry("obsolete")]));
-    expect(result.current.entries).toEqual([]);
-    expect(result.current.loading).toBe(false);
+  it("wait for a slow read to end, and repeat a failed one", async () => {
+    const { result, uploaded } = await open();
+    const slow = pendingList();
+    await settle(() => result.current.reload());
+    uploaded();
+    await advance(3000);
+    expect(api.listEntries).toHaveBeenCalledTimes(1);
+    vi.mocked(api.listEntries).mockRejectedValueOnce(new APIError(503, "volume_unavailable"));
+    await settle(() => slow.resolve([original]));
+    await advance(3000);
+    expect(api.listEntries).toHaveBeenCalledTimes(2);
+    expect(result.current.listingError).toBe("数据卷当前不可用，请检查存储状态后重试");
+    vi.mocked(api.listEntries).mockResolvedValue([latest]);
+    uploaded();
+    await advance(400);
+    expect(result.current).toMatchObject({ listingFresh: true, listingError: "", entries: [latest] });
+  });
+});
+
+describe("the capacity of the data volume", () => {
+  it("is that of the latest read, and unknown when it fails", async () => {
+    const { result } = await open();
+    const before = pendingVolumes();
+    await settle(() => void result.current.refreshVolume());
+    vi.mocked(settingsApi.listVolumes).mockResolvedValueOnce(free(70));
+    await act(() => result.current.refreshVolume());
+    await settle(() => before.resolve(free(30)));
+    expect(result.current.volume?.availableBytes).toBe(70);
+    vi.mocked(settingsApi.listVolumes).mockRejectedValueOnce(new Error("unavailable"));
+    await act(() => result.current.refreshVolume());
+    expect(result.current.volume).toBeUndefined();
   });
 
-  it("ignores an earlier visit after navigating A to B to A", async () => {
-    const firstA = pendingList();
-    const b = pendingList();
-    const secondA = pendingList();
-    const { result } = renderHook(() => useFileListing());
-    await waitFor(() => expect(api.listEntries).toHaveBeenCalledTimes(1));
-    act(() => result.current.setSpaceID("space:b"));
-    act(() => result.current.setSpaceID("space:a"));
-    await act(async () => secondA.resolve([entry("new-a")]));
-    await act(async () => b.reject(new Error("old-b")));
-    await act(async () => firstA.resolve([entry("old-a")]));
-    expect(result.current.entries.map((item) => item.id)).toEqual(["new-a"]);
-    expect(result.current.error).toBe("");
+  it("is read one at a time while files arrive and once more after the last, and unknown when that fails", async () => {
+    const { result, uploaded } = await open();
+    const slow = pendingVolumes();
+    vi.mocked(settingsApi.listVolumes).mockResolvedValue(free(60));
+    for (let index = 0; index < 3; index++) {
+      uploaded();
+      await advance(400);
+    }
+    expect(result.current.listingFresh).toBe(true);
+    expect(settingsApi.listVolumes).toHaveBeenCalledTimes(1);
+    await settle(() => slow.resolve(free(80)));
+    await advance(3000);
+    expect(settingsApi.listVolumes).toHaveBeenCalledTimes(2);
+    expect(result.current.volume?.availableBytes).toBe(60);
+    vi.mocked(settingsApi.listVolumes).mockRejectedValueOnce(new Error("unavailable"));
+    uploaded();
+    await advance(400);
+    expect(result.current.volume).toBeUndefined();
   });
 
-  it("refreshes the open folder even through a callback retained by an earlier operation", async () => {
-    const { result } = renderHook(() => useFileListing());
-    await waitFor(() => expect(api.listEntries).toHaveBeenCalledTimes(1));
-    const afterOperation = result.current.reload;
-    act(() => result.current.setTrail([{ id: "folder:b", name: "B" }]));
-    await waitFor(() => expect(api.listEntries).toHaveBeenCalledTimes(2));
-    act(() => {
-      void afterOperation();
-    });
-    await waitFor(() => expect(api.listEntries).toHaveBeenCalledTimes(3));
-    expect(api.listEntries).toHaveBeenLastCalledWith("space:a", "folder:b");
-  });
-
-  it("keeps the newest refresh of the same folder", async () => {
-    const old = pendingList();
-    const current = pendingList();
-    const { result } = renderHook(() => useFileListing(), { wrapper: StrictMode });
-    await waitFor(() => expect(api.listEntries).toHaveBeenCalledTimes(1));
-    act(() => {
-      void result.current.reload();
-    });
-    await act(async () => current.resolve([entry("refreshed")]));
-    await act(async () => old.resolve([entry("obsolete")]));
-    expect(result.current.entries.map((item) => item.id)).toEqual(["refreshed"]);
+  it.each<{ to: string; go: (listing: Listing) => void }>([
+    { to: "folder", go: (listing) => listing.setTrail([elsewhere]) },
+    { to: "space", go: (listing) => listing.setSpaceID(other.id) },
+  ])("is read after files arrived although another $to was opened since", async ({ go }) => {
+    const { result, uploaded } = await open();
+    vi.mocked(settingsApi.listVolumes).mockResolvedValue(free(60));
+    uploaded();
+    await settle(() => go(result.current));
+    await advance(3000);
+    expect(result.current.volume?.availableBytes).toBe(60);
   });
 });

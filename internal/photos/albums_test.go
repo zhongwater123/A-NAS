@@ -76,6 +76,14 @@ func TestAlbumsGroupPhotosOfTheirOwnLibrary(t *testing.T) {
 	if got := albumPhotos(t, service, namedAlice, trip.ID); !slices.Equal(got, []string{copied.ID, mine.ID}) {
 		t.Fatalf("album photos = %v", got)
 	}
+	first, err := service.AlbumPhotos(ctx, namedAlice, trip.ID, "", 1)
+	if err != nil || len(first.Assets) != 1 || first.Assets[0].ID != copied.ID || first.Next == "" {
+		t.Fatalf("first album page = %+v, %v", first, err)
+	}
+	second, err := service.AlbumPhotos(ctx, namedAlice, trip.ID, first.Next, 1)
+	if err != nil || len(second.Assets) != 1 || second.Assets[0].ID != mine.ID || second.Next != "" {
+		t.Fatalf("second album page = %+v, %v", second, err)
+	}
 	if got := details(t, service, namedAlice, mine.ID).Albums; len(got) != 1 || got[0].Name != "旅行" {
 		t.Fatalf("photo albums = %+v", got)
 	}
@@ -116,7 +124,8 @@ func TestAlbumsGroupPhotosOfTheirOwnLibrary(t *testing.T) {
 			t.Fatalf("CreateAlbum(%q) error = %v", name, err)
 		}
 	}
-	if renamed, err := service.RenameAlbum(ctx, namedAlice, trip.ID, "2026 旅行"); err != nil || renamed.Name != "2026 旅行" {
+	if renamed, err := service.RenameAlbum(ctx, namedAlice, trip.ID, "2026 旅行"); err != nil ||
+		renamed.Name != "2026 旅行" || renamed.Photos != 1 || renamed.CoverID != copied.ID {
 		t.Fatalf("RenameAlbum() = %+v, %v", renamed, err)
 	}
 	if err := service.DeleteAlbum(ctx, namedAlice, trip.ID); err != nil {

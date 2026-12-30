@@ -1,6 +1,7 @@
 import { errorCodeText } from "../api/errorMessages";
 import { formatRate } from "../lib/bytes";
 import { spaceLabel } from "../lib/spaces";
+import { aboutDuration } from "../lib/time";
 import type { Transfer, TransferDirection, TransferLocation } from "./api";
 import type { ExternalUpload, Hold, LocalUpload, TransferRates, TransferSnapshot, UploadPhase } from "./store";
 
@@ -12,6 +13,7 @@ export type ItemStatus =
   | "waiting"
   | "conflict"
   | "interrupted"
+  | "canceling"
   | "completed"
   | "failed"
   | "canceled"
@@ -44,6 +46,8 @@ export interface TransferItem {
   local?: LocalUpload;
   server?: Transfer;
   external?: ExternalUpload;
+  // busy: a cancel or a removal is under way.
+  busy?: boolean;
 }
 
 export interface TransferGroup {
@@ -63,7 +67,16 @@ export interface TransferGroup {
   counts: Partial<Record<ItemStatus, number>>;
 }
 
-const activeStatuses: ItemStatus[] = ["queued", "pending", "running", "paused", "waiting", "conflict", "interrupted"];
+const activeStatuses: ItemStatus[] = [
+  "queued",
+  "pending",
+  "running",
+  "paused",
+  "waiting",
+  "conflict",
+  "interrupted",
+  "canceling",
+];
 export const isActive = (status: ItemStatus) => activeStatuses.includes(status);
 // Failed uploads of this browser stay with the active ones until retried or
 // dismissed; the NAS's history keeps the rest.
@@ -76,11 +89,21 @@ const phaseStatus: Record<UploadPhase, ItemStatus> = {
   paused: "paused",
   waiting: "waiting",
   conflict: "conflict",
+  canceling: "canceling",
   completed: "completed",
   failed: "failed",
   canceled: "canceled",
   skipped: "skipped",
 };
+
+// isSaving says that every byte was sent and the NAS is storing the file. It
+// may do so for a while after it ended the request, and the queue asks again.
+export const isSaving = (item: Pick<TransferItem, "direction" | "status" | "total" | "transferred" | "external">) =>
+  item.direction === "upload" &&
+  !item.external &&
+  item.status === "running" &&
+  item.total > 0 &&
+  item.transferred >= item.total;
 
 export function transferItems(snapshot: TransferSnapshot): TransferItem[] {
   const server = new Map(snapshot.server.map((transfer) => [transfer.id, transfer]));
@@ -88,6 +111,9 @@ export function transferItems(snapshot: TransferSnapshot): TransferItem[] {
   const items: TransferItem[] = snapshot.uploads.map((upload) => {
     const remote = upload.transferId ? server.get(upload.transferId) : undefined;
     for (const id of [upload.transferId, ...(upload.superseded ?? [])]) if (id) owned.add(id);
+    // The NAS says why a file it has in full is not saved yet.
+    const waits = (upload.phase === "queued" || upload.phase === "running") && upload.transferred >= upload.size;
+    const error = upload.error ?? (waits ? remote?.error : undefined);
     return {
       // The NAS knows the folders a folder upload created; before it answers,
       // the target stands in.
@@ -101,8 +127,11 @@ export function transferItems(snapshot: TransferSnapshot): TransferItem[] {
       total: upload.size,
       transferred: upload.transferred,
       speed: upload.speed,
-      status: phaseStatus[upload.phase],
-      failure: upload.error ? failureText(upload.error.code) : undefined,
+      status:
+        upload.phase === "queued" && upload.size > 0 && upload.transferred >= upload.size
+          ? "running"
+          : phaseStatus[upload.phase],
+      failure: upload.refused?.text ?? (error ? failureText(error.code) : undefined),
       hold: upload.hold,
       savedName: upload.savedName ?? remote?.savedName,
       replaced: upload.replaced ?? remote?.replaced,
@@ -112,10 +141,12 @@ export function transferItems(snapshot: TransferSnapshot): TransferItem[] {
       batch: upload.batch,
       local: upload,
       server: remote,
+      busy: upload.transferId !== undefined && snapshot.busy.has(upload.transferId),
     };
   });
   for (const transfer of snapshot.server) {
     if (owned.has(transfer.id)) continue;
+    const busy = snapshot.busy.has(transfer.id);
     items.push({
       id: transfer.id,
       direction: transfer.direction,
@@ -126,7 +157,7 @@ export function transferItems(snapshot: TransferSnapshot): TransferItem[] {
       total: transfer.totalBytes,
       transferred: transfer.transferredBytes,
       speed: transfer.bytesPerSecond,
-      status: transfer.state,
+      status: busy && !transfer.finishedAt ? "canceling" : transfer.state,
       failure: transfer.error ? failureText(transfer.error.code) : undefined,
       savedName: transfer.savedName,
       replaced: transfer.replaced,
@@ -135,6 +166,7 @@ export function transferItems(snapshot: TransferSnapshot): TransferItem[] {
       finishedAt: transfer.finishedAt ? Date.parse(transfer.finishedAt) : undefined,
       batch: transfer.batch,
       server: transfer,
+      busy,
     });
   }
   for (const upload of snapshot.external) {
@@ -215,6 +247,7 @@ export function groupStatus(group: TransferGroup): ItemStatus {
     "pending",
     "interrupted",
     "paused",
+    "canceling",
     "failed",
   ] as ItemStatus[]) {
     if (group.counts[status]) return status;
@@ -282,11 +315,7 @@ export function locationParts(location?: TransferLocation): string[] {
 export function formatRemaining(bytes: number, bytesPerSecond: number): string {
   if (bytesPerSecond < 1 || bytes <= 0) return "";
   const seconds = bytes / bytesPerSecond;
-  if (seconds < 60) return "不到 1 分钟";
-  if (seconds < 3600) return `约 ${Math.ceil(seconds / 60)} 分钟`;
-  const hours = Math.floor(seconds / 3600);
-  const minutes = Math.round((seconds % 3600) / 60);
-  return minutes ? `约 ${hours} 小时 ${minutes} 分钟` : `约 ${hours} 小时`;
+  return seconds < 60 ? "不到 1 分钟" : aboutDuration(seconds);
 }
 
 // speedText is a speed and, while bytes are left, about how long they take.
@@ -326,6 +355,7 @@ export const statusText: Record<ItemStatus, string> = {
   waiting: "等待恢复",
   conflict: "同名冲突",
   interrupted: "已中断",
+  canceling: "正在取消",
   completed: "已完成",
   failed: "失败",
   canceled: "已取消",

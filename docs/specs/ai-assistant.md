@@ -318,6 +318,7 @@
 - 实例以本人 Linux 身份运行，附加组只有 `a-nas-users`；看不到实例外的进程，不能 ptrace，没有任何能力。两处空间的回收站在实例中只显示本人的文件夹。
 - 助手在每个对话中都知道它代表哪位成员、目录规则与暂存流程（随系统提供的技能），不需要先探索。
 - 模型网关不可用时，助手报告“模型暂不可用”；文件、相册与其他功能不受影响（[架构不变量](../architecture/OVERVIEW.md#不变量) 1）。
+- 上游在网关发出响应前断开，网关只返回一次 502。事件流已经开始时，保留已经转发的字节并关闭连接，不再写第二个状态行，也不补成功标记。网关不会重发请求。没有长度或分块边界的响应，单靠连接关闭无法判定回答是否完整。回答的结束原因由客户端判断，不能把 HTTP 200 当作模型已经答完。
 - 窗口只显示中文的失败说明，按错误码选择（实例无响应、正忙、对话不存在、重名、更改已处理等）；Hermes 与模型服务商的英文错误只留在日志中。
 - 数据卷离线时助手不可用，不回退到系统盘；实例崩溃时由下一次请求重新启动，进行中的确认随这一轮作废。
 - 一轮没有正常结束时（服务商出错、被停止等），对话中这一轮已执行的步骤照常显示，下面是 Hermes 的一行中文提示（“这一轮没有完成，其中一些操作可能已经执行；重新发送前请先确认结果。”），以后打开这个对话也一样。一个对话仍然显示不了时，只有这个对话区显示“这个对话暂时无法显示”，侧栏、其他对话与等成员回答的卡片照常可用，可以开始新对话，不需要重新载入 WebOS；对话的记录再变化时重新显示（[调查](../investigations/2026-10-21-vnas-window-crash-and-stacked-cards.md)）。
@@ -326,7 +327,7 @@
 - 操作桌面的一步最多等 30 秒（产品服务等窗口回答的时限），所以确认卡片 25 秒内不回答就不执行；一个成员的窗口每分钟最多收到 120 步；快照不超过 14,000 字符，更长的部分省略并提示滚动或关掉不需要的窗口。桌面的画面在成员的浏览器里画（开发机上一次约 2 秒，页面刚载入后的第一次更久），PNG 的 base64 不超过 4,000,000 字符（过大时缩小重画），窗口交给产品服务的一条结果不超过 5 MiB。
 - 定时任务由 root 的唤醒服务每轮处理后等待 30 秒再检查；单个账号最多占用十秒，异常不阻断后续账号，因此故障账号较多时一轮会延长。只读取不超过 4 MiB 的普通 jobs.json 文件；启动前经 Host Agent 确认账号仍活动，核验失败不启动。一轮里先启动 Hermes 的 gateway（开发机上约 8 秒就绪），到期的任务都结束后停掉它，所以任务比到点晚十来秒开始；成员点“立即运行”的任务也在这样的一轮里执行，由文件代理核对在线会话后记下请求并启动这一轮，成员的实例里从不运行任务；一轮最长 1 小时，到时仍在运行的任务被停止。一轮为之启动的到期任务在它结束后一个都没有变时（Hermes 没有接手，或成员自己的进程往任务表里写了一条），下一轮推迟 2 分钟启动，之后每次加倍，最长 1 小时；有别的任务到期时照常立即启动。成员登录期间产品服务每分钟查看一次任务是否运行完，所以结果最晚约一分钟后提示。
 - 一次“提交更改”最多 100 项操作，说明与路径合计不超过 64 KiB；暂存文件每个不超过 64 MiB，合计不超过 256 MiB（复制不经暂存，不受这两项限制）。超出时不出卡片，助手收到原因，执行方在打开任何文件之前就拒绝。移动只在同一处进行（个人空间之内，或 `Agent空间/<本人>` 之内），两处之间是不同的子卷，改名会失败，所以助手用复制再删除（[#173](https://github.com/zhongwater123/A-NAS/issues/173)）。卡片中的副本在数据卷上只有 root 能读的 `assistant/.changes` 中：一个成员还能执行的更改（等待确认，或刚确认、还在 2 分钟授权内）的副本合计不超过 512 MiB，超出时新的提交被拒绝；同一对话的新提交使这个对话中仍在等待确认的卡片作废，超过 Hermes 的等待时限（1 天）没有回答的卡片也作废。更改执行、失败、被拒绝或作废后，副本只留卡片显示的开头；结束 2 分钟后，最近 20 次之外的连开头也删除。
-- 助手目录的容量上限定为每个账号 10 GiB，尚未设置：Btrfs simple quota 要先在实验 NAS 上验证它对快照与删除的影响（[#116](https://github.com/zhongwater123/A-NAS/issues/116)），系统测试只验证了写满即停。确认的等待时限为 1 天（`approvals.timeout: 86400`）；卡片只在打开这一轮的登录会话有效时存在，浏览器登录 12 小时后过期，会话先结束时这一轮与卡片随之结束。
+- 助手目录的容量上限定为每个账号 10 GiB，尚未设置：Btrfs simple quota 要先在实验 NAS 上验证它对快照与删除的影响（[#116](https://github.com/zhongwater123/A-NAS/issues/116)），系统测试只验证了写满即停。设上限之前还要先定 Hermes 的状态怎样计量：工作区写满时 Hermes 会被 SIGBUS 结束（[决定记录](../decisions/2026-11-24-assistant-hermes-state-under-quota.md)，pending）。确认的等待时限为 1 天（`approvals.timeout: 86400`）；卡片只在打开这一轮的登录会话有效时存在，浏览器登录 12 小时后过期，会话先结束时这一轮与卡片随之结束。
 
 ## 验收证据
 
@@ -348,6 +349,8 @@
 - 密钥与开启：Host Agent 用 `systemd-creds` 加密保存、重启网关、只为已启用的成员准备助手、删除后停止全部成员的助手而保留数据（停止被新的启动取消时再停一次），实例的登录哈希是 Hermes 文档写明的格式（用 Python 的 `hashlib.scrypt` 生成的向量核对），成员配置再准备时不变，`yes`、`null` 这类账号名在配置里仍是名字（[`assistant_test.go`](../../internal/hostops/linux/assistant_test.go)、[`assistant_internal_test.go`](../../internal/hostops/linux/assistant_internal_test.go)）；同步一个登记表还没有的已启用账号时照样登记，助手准备失败时重新启用账号照常成功（[`account_test.go`](../../internal/hostops/linux/account_test.go)）；没有密钥时文件代理拒绝立即运行（[`assistant_run_test.go`](../../internal/filebroker/rootbroker/assistant_run_test.go)）；接口只给管理员、没有同意不保存（[`routes_test.go`](../../internal/httpapi/routes_test.go)）；设置页见 [`AssistantSection.test.tsx`](../../web/src/settings/AssistantSection.test.tsx)，没有密钥时的桌面图标见 [`apps.test.tsx`](../../web/src/desktop/apps.test.tsx)。系统测试从软件包安装：没有密钥时成员的状态是 `no_key`、网关不运行；成员保存被拒、管理员不同意被拒；保存后凭据只有 root 读得到且不是明文、页面与服务日志里没有密钥、网关以成员组的套接字运行并拒绝 Hermes 不会发的请求、三个成员的助手都准备好；停用的账号在再次保存后仍然关着，删除后它的助手目录、实例密钥、配置与套接字都不在、单元不再屏蔽；删除密钥后网关与唤醒器停止、成员的状态回到 `no_key`、仍到达的启动不运行沙箱、目录与实例密钥保留，再次保存后成员的助手回来（[`system-test.sh`](../../ai/assistant-spike/system-test.sh)、[`disable-system-test.sh`](../../ai/assistant-spike/disable-system-test.sh)）。
 
 ## 关联
+
+- [网关](../../ai/assistant/gateway.py)与[断流回归](../../ai/tests/test_product_gateway_reply.py)。当前固定版本 Hermes 对只有正文、没有结束原因和用量的流会标记不完整，见[上游实现](https://github.com/NousResearch/hermes-agent/blob/8fd9f70600f143b2d8e294f3848e0874377c206d/agent/chat_completion_helpers.py#L3308-L3316)与[上游回归](https://github.com/NousResearch/hermes-agent/blob/8fd9f70600f143b2d8e294f3848e0874377c206d/tests/agent/test_partial_stream_finish_reason.py#L169-L192)。
 
 - 手册：[启用 AI 助手（VNAS）](../runbooks/enable-ai-assistant.md)
 - [Agent空间 保留目录与 Landlock 调查](../investigations/2026-10-27-agent-space-policy-directories.md)：Web 保留名、Host Agent 修复、SMB 访问边界及回归证据。

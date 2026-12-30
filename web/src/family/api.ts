@@ -51,8 +51,8 @@ const record = (recordId: string) => ({ params: { path: { recordId } } });
 const account = (accountId: string) => ({ params: { path: { accountId } } });
 const id = encodeURIComponent;
 
-export const getFamily = () => call(client.GET("/api/v1/family"));
-export const getCatalog = () => call(client.GET("/api/v1/family/catalog"));
+export const getFamily = (signal?: AbortSignal) => call(client.GET("/api/v1/family", { signal }));
+export const getCatalog = (signal?: AbortSignal) => call(client.GET("/api/v1/family/catalog", { signal }));
 export const joinFamily = (role: string) => call(client.POST("/api/v1/family/join", { body: { role } }));
 export const cancelJoin = () => call(client.DELETE("/api/v1/family/join"));
 export const leaveFamily = () => call(client.POST("/api/v1/family/leave"));
@@ -92,10 +92,11 @@ export const removeBabyAvatar = (babyId: string) =>
 export const babyAvatarURL = (who: Pick<FamilyBaby, "id" | "avatarVersion">) =>
   `/api/v1/family/babies/${id(who.id)}/avatar?v=${who.avatarVersion}`;
 
-export const listRecords = (babyId: string, cursor = "", kind?: FamilyKind) =>
+export const listRecords = (babyId: string, cursor = "", kind?: FamilyKind, signal?: AbortSignal) =>
   call(
     client.GET("/api/v1/family/babies/{babyId}/records", {
       params: { path: { babyId }, query: { ...(cursor ? { cursor } : {}), ...(kind ? { kind } : {}) } },
+      signal,
     }),
   );
 export const addRecord = (babyId: string, input: FamilyRecordInput) =>
@@ -120,15 +121,16 @@ export async function react(recordId: string, reaction: FamilyReactionName, on: 
   const path = "/api/v1/family/records/{recordId}/reactions/{reaction}" as const;
   return (await call(on ? client.PUT(path, where) : client.DELETE(path, where))).items;
 }
-export const listWall = (babyId: string, cursor = "") =>
-  call(client.GET("/api/v1/family/babies/{babyId}/wall", { params: { path: { babyId }, query: { cursor } } }));
+export const listWall = (babyId: string, cursor = "", signal?: AbortSignal) =>
+  call(client.GET("/api/v1/family/babies/{babyId}/wall", { params: { path: { babyId }, query: { cursor } }, signal }));
 export const addWallMessage = (babyId: string, text: string, requestKey: string) =>
   call(client.POST("/api/v1/family/babies/{babyId}/wall", { ...baby(babyId), body: { text, requestKey } }));
 
-export const getAlbum = (babyId: string, cursor = "") =>
+export const getAlbum = (babyId: string, cursor = "", signal?: AbortSignal) =>
   call(
     client.GET("/api/v1/family/babies/{babyId}/album", {
       params: { path: { babyId }, query: cursor ? { cursor } : {} },
+      signal,
     }),
   );
 // albumContains says which of up to 500 photos a baby's album has already.

@@ -5,13 +5,14 @@ import type { FileEntry, Profile } from "../api.generated";
 import { formatBytes } from "../lib/bytes";
 import { PersonAvatar } from "../people/PersonAvatar";
 import { displayName } from "../people/people";
-import { createShare, listMembers, requestKey } from "./api";
+import { createShare, listMembers } from "./api";
 import avatars from "./avatars.module.css";
 import { EmojiInput } from "./EmojiInput";
 import { errorText } from "./format";
 import palette from "./palette.module.css";
 import { EntryTile } from "./parts";
 import styles from "./shares.module.css";
+import { useDialogAttempts } from "./useDialogAttempts";
 
 export function ShareComposer({
   entries,
@@ -31,18 +32,14 @@ export function ShareComposer({
   const [loading, setLoading] = useState(true);
   const [reload, setReload] = useState(0);
   const [busy, setBusy] = useState(false);
-  const mounted = useRef(true);
   const form = useRef<HTMLFormElement>(null);
   const search = useRef<HTMLInputElement>(null);
-  const submitting = useRef(false);
-  const attempt = useRef<{ signature: string; key: string } | undefined>(undefined);
+  const begin = useDialogAttempts();
 
   useEffect(() => {
-    mounted.current = true;
     const previous = document.activeElement as HTMLElement | null;
     form.current?.querySelector<HTMLInputElement>('input[type="search"]')?.focus();
     return () => {
-      mounted.current = false;
       previous?.focus();
     };
   }, []);
@@ -64,21 +61,27 @@ export function ShareComposer({
   }, [reload]);
 
   const submit = async () => {
-    if (submitting.current || loading || !recipientIds.length) return;
-    submitting.current = true;
+    if (loading || !recipientIds.length) return;
+    const request = begin();
+    if (!request) return;
     setBusy(true);
     setError("");
     try {
       const sourceIds = entries.map((entry) => entry.id);
       const signature = JSON.stringify({ sourceIds, recipientIds, message });
-      if (attempt.current?.signature !== signature) attempt.current = { signature, key: requestKey() };
-      const share = await createShare({ requestId: attempt.current.key, sourceIds, recipientIds, message });
-      if (mounted.current) onCreated(share.id);
+      const result = await request.send(signature, (requestId) =>
+        createShare({ requestId, sourceIds, recipientIds, message }),
+      );
+      if (!request.current()) return;
+      if (!result.submitted) {
+        setError("本次分享内容未发送。已有多次提交结果未确认，仍可按原内容重试；请先核对已有分享。");
+        return;
+      }
+      onCreated(result.data.id);
     } catch (error) {
-      if (mounted.current) setError(errorText(error));
+      if (request.current()) setError(errorText(error));
     } finally {
-      submitting.current = false;
-      if (mounted.current) setBusy(false);
+      if (request.finish()) setBusy(false);
     }
   };
   const needle = query.trim().toLocaleLowerCase();

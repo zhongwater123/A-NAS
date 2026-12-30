@@ -38,6 +38,8 @@ from pathlib import Path
 
 import numpy as np
 
+from eval.music_fixtures import music_structures
+
 WINDOW = 0.07
 BOUNDARY = 0.5
 
@@ -164,10 +166,8 @@ def main():
                         help="first check that the Worker separates the first SECONDS of each song number for number as demucs does")
     args = parser.parse_args()
     results = []
-    for path in sorted(Path(args.structures).expanduser().glob("structure-*.json")):
+    for path in music_structures(Path(args.structures).expanduser(), args.only):
         name = path.stem.removeprefix("structure-")
-        if args.only and args.only not in name:
-            continue
         reference = json.loads(path.read_text(encoding="utf-8"))
         song = next(Path(args.songs).expanduser().glob(f"{name}.*"))
         if args.check_separation:

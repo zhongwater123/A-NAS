@@ -183,6 +183,20 @@ schemas:
     - bytesTotal
     - completedIds
     - entryIds
+  MemberShareUnread:
+    description: How many received and sent shares have news for the signed-in member, over all of them.
+    type: object
+    additionalProperties: false
+    properties:
+      received:
+        type: integer
+        minimum: 0
+      sent:
+        type: integer
+        minimum: 0
+    required:
+    - received
+    - sent
   MemberShareNotification:
     type: object
     additionalProperties: false

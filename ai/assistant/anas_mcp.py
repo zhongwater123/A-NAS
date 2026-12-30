@@ -56,10 +56,38 @@ class UnixHTTP(http.client.HTTPConnection):
 
 
 def broker(method: str, path: str, body: dict | None = None) -> str:
+    change = method == "POST"
+    history_unavailable = "暂时无法读取最近更改，不代表没有更改记录。"
+    result_unknown = (
+        "没有收到这批更改的完整结果，不能确定是否执行。recent_changes 只能提供只读线索；"
+        "即使只有一条记录的摘要和时间相符，也不能仅凭它确认是这一批，或判断执行了多少。"
+        "没有能确认本批结果的证据时，结果仍未知；不要再次提交。"
+    )
+    payload = json.dumps(body, ensure_ascii=False).encode() if body is not None else None
     conn = UnixHTTP(BROKER)
-    conn.request(method, path, json.dumps(body, ensure_ascii=False).encode() if body is not None else None,
-                 {"Content-Type": "application/json"})
-    return conn.getresponse().read().decode()
+    try:
+        try:
+            conn.connect()
+        except OSError:
+            return "暂时连不上文件服务，这次没有发出更改请求。" if change else history_unavailable
+        try:
+            conn.request(method, path, payload, {"Content-Type": "application/json"})
+            with conn.getresponse() as response:
+                # The Go broker frames its HTTP/1.1 replies. EOF alone
+                # cannot distinguish a full receipt from a partial one.
+                if response.length is None and not response.chunked:
+                    return result_unknown if change else history_unavailable
+                receipt = response.read().decode()
+        except (OSError, http.client.HTTPException, UnicodeDecodeError):
+            # A write failure may come after bytes have reached the broker;
+            # work the broker accepted does not stop just because we lost its reply.
+            return result_unknown if change else history_unavailable
+        if not receipt.strip():
+            return result_unknown if change else history_unavailable
+        return receipt
+    finally:
+        with contextlib.suppress(OSError):
+            conn.close()
 
 
 @server.tool()
@@ -80,7 +108,7 @@ def submit_changes(summary: str, operations: list[dict]) -> str:
 
 @server.tool(annotations=READ_ONLY)
 def recent_changes() -> str:
-    """列出最近提交给用户的文件更改，以及每一批是已执行、被拒绝还是没有确认。"""
+    """只读查看最近的文件更改记录及状态；仅凭摘要和时间不能确认某次回执丢失的提交。"""
     return broker("GET", "/recent")
 
 
@@ -95,12 +123,14 @@ class PhotoError(Exception):
 def refused(status: int, raw: bytes) -> PhotoError:
     """What the photo API said when it answered anything but 200."""
     try:
-        error = json.loads(raw or b"{}").get("error") or {}
+        error = json.loads(raw or b"{}").get("error", {})
+        code, message = error.get("code", ""), error.get("message", "")
     except (ValueError, AttributeError):
         return PhotoError(f"相册返回了看不懂的结果（{status}）")
+    if not isinstance(code, str) or not isinstance(message, str):
+        return PhotoError(f"相册返回了看不懂的结果（{status}）")
     # What to do next, in the tools' own words; the API's message says only what happened.
-    code = error.get("code") or ""
-    return PhotoError(NEXT_STEP.get(code) or error.get("message") or f"相册返回 {status}", code)
+    return PhotoError(NEXT_STEP.get(code) or message or f"相册返回 {status}", code)
 
 
 # Refusals an assistant can act on, by the photo API's error code.
@@ -112,25 +142,36 @@ NEXT_STEP = {
 }
 
 
-def photos(path: str, **query) -> dict:
-    """One read of the photo API; any failure is a PhotoError the model can read."""
+def photo_bytes(path: str, **query) -> bytes:
+    """Read one photo API response, whether JSON or a view."""
     query = {key: value for key, value in query.items() if value}
     conn = UnixHTTP(PHOTOS)
     try:
         conn.request("GET", "/api/v1/photos" + path + ("?" + urllib.parse.urlencode(query) if query else ""))
         response = conn.getresponse()
         raw = response.read()
-    except OSError:
-        # Also what an assistant sees after the photo service restarted under it.
+    except (OSError, http.client.HTTPException):
+        # A restart can also cut short a response the service already began.
         raise PhotoError("相册暂时连不上，请稍后再试") from None
     finally:
         conn.close()
     if response.status != 200:
         raise refused(response.status, raw)
+    if not raw:
+        raise PhotoError("相册没有返回内容，请稍后再试")
+    return raw
+
+
+def photos(path: str, **query) -> dict:
+    """A JSON object from the photo service, or a PhotoError the model can read."""
+    raw = photo_bytes(path, **query)
     try:
-        return json.loads(raw or b"{}")
+        data = json.loads(raw)
     except ValueError:
-        raise PhotoError(f"相册返回了看不懂的结果（{response.status}）") from None
+        data = None
+    if not isinstance(data, dict):
+        raise PhotoError("相册返回了看不懂的结果")
+    return data
 
 
 # A month of one library longer than this is reported as cut short.
@@ -181,23 +222,39 @@ def read_text(photo_id: str, whole: bool) -> dict:
     with the ones nobody checked yet, and the text (all of it, or for a search result only an
     excerpt of a photo that is no document). Empty for a photo with no text to give."""
     reading = photos(f"/assets/{urllib.parse.quote(photo_id, safe='')}/text")
-    if reading["status"] == "queued":
+    incomplete = "相册返回的文字信息不完整，请稍后再试"
+    status = reading.get("status")
+    if not isinstance(status, str) or not status.strip():
+        raise PhotoError(incomplete)
+    if status == "queued":
         return {"text_status": "照片上的文字还没读完"} if whole else {}
-    if reading["status"] == "failed":
+    if status == "failed":
         return {"text_status": "照片上的文字没能读出来"} if whole else {}
-    if reading["status"] != "read":
+    if status != "read":
         return {}
+    # Validate only the values this tool consumes. A partial field is not
+    # an empty field or one whose value has passed its checks.
+    entries, kind, text = reading.get("fields"), reading.get("kind", ""), reading.get("text", "")
+    if (not isinstance(entries, list) or not isinstance(kind, str) or not isinstance(text, str)
+            or (whole and not isinstance(reading.get("complete"), bool))):
+        raise PhotoError(incomplete)
+    fields, unchecked = {}, []
+    for field in entries:
+        if (not isinstance(field, dict) or not isinstance(field.get("name"), str)
+                or not isinstance(field.get("value"), str) or not isinstance(field.get("passed"), bool)):
+            raise PhotoError(incomplete)
+        if field["value"]:
+            fields[field["name"]] = field["value"]
+            if not field["passed"]:
+                unchecked.append(field["name"])
     data = {}
-    document = DOCUMENTS.get(reading.get("kind", ""))
+    document = DOCUMENTS.get(kind)
     if document:
         data["document"] = document
-    fields = {field["name"]: field["value"] for field in reading["fields"] if field["value"]}
     if fields:
         data["fields"] = fields
-        unchecked = [field["name"] for field in reading["fields"] if field["value"] and not field["passed"]]
-        if unchecked:
-            data["unchecked"] = unchecked
-    text = reading.get("text", "")
+    if unchecked:
+        data["unchecked"] = unchecked
     if whole:
         data["text"] = text
         if not reading["complete"]:
@@ -205,6 +262,14 @@ def read_text(photo_id: str, whole: bool) -> dict:
     elif not document and text:
         data["text"] = text if len(text) <= EXCERPT else text[:EXCERPT] + "…"
     return data
+
+
+def optional_text(photo_id: str, *, whole: bool) -> dict:
+    # A failed extra read says nothing about the photo or whether it has text.
+    try:
+        return read_text(photo_id, whole)
+    except PhotoError:
+        return {"text_status": "本次未能读取这张照片的文字，请稍后再试"}
 
 
 def result(data: dict) -> CallToolResult:
@@ -252,11 +317,10 @@ def search_photos(query: str, page: str = ""):
         # The results that matched by name or by their text lead the first page; what was read
         # from them comes along, so that one search answers what a document says.
         for item in items[:min(found.get("names", 0) + found.get("texts", 0), TEXT_RESULTS)]:
-            with contextlib.suppress(PhotoError):
-                item.update(read_text(item["id"], whole=False))
+            item.update(optional_text(item["id"], whole=False))
     data = {"query": query, "closest": found.get("closest", 0), "photos": items}
     if not found.get("semantic"):
-        data["note"] = "设备上的 AI 暂时不可用，只按名称与标签匹配。"
+        data["note"] = "本次未按画面相似度搜索，结果可能不全。"
     if found.get("next"):
         data["next"] = found["next"]
     return result(data)
@@ -308,7 +372,7 @@ def photo_details(photo_id: str):
         if asset.get("mediaType", "").startswith("image/"):
             data.update(photos(f"/assets/{quoted}/metadata"))
         if asset.get("text"):
-            data.update(read_text(photo_id, whole=True))
+            data.update(optional_text(photo_id, whole=True))
     except PhotoError as error:
         return failed(error)
     data.update(width=asset["width"], height=asset["height"], bytes=asset["sizeBytes"])
@@ -320,6 +384,8 @@ def photo_details(photo_id: str):
 def similar_photos(photo_id: str, page: str = ""):
     try:
         page_of = photos(f"/assets/{urllib.parse.quote(photo_id, safe='')}/similar", cursor=page, limit="30")
+        if page_of.get("ready") is False:
+            return result({"photos": [], "note": "这张照片还没整理好，请稍后再找相似照片。"})
         return paged(page_of, libraries())
     except PhotoError as error:
         return failed(error)
@@ -328,18 +394,7 @@ def similar_photos(photo_id: str, page: str = ""):
 def photo_view(photo_id: str) -> bytes:
     """A photo's view from the photo service: a JPEG of at most 1600 pixels without the
     original's metadata (ADR 0024 decision 6)."""
-    conn = UnixHTTP(PHOTOS)
-    try:
-        conn.request("GET", f"/api/v1/photos/assets/{urllib.parse.quote(photo_id, safe='')}/view")
-        response = conn.getresponse()
-        raw = response.read()
-    except OSError:
-        raise PhotoError("相册暂时连不上，请稍后再试") from None
-    finally:
-        conn.close()
-    if response.status != 200:
-        raise refused(response.status, raw)
-    return raw
+    return photo_bytes(f"/assets/{urllib.parse.quote(photo_id, safe='')}/view")
 
 
 @server.tool(annotations=READ_ONLY, structured_output=False, description=(

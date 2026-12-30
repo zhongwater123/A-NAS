@@ -12,9 +12,10 @@ import { DeviceTemperatures, diskTemperature } from "./DeviceTemperatures";
 import { describeFinding } from "./health";
 import { HostStateBanner, HostStatePending } from "./hostState";
 import { Group, PageHeader, Pill, RefreshButton, Row, type Tone, useSettingsKit } from "./parts";
-import { type VolumesView, volumeState, volumeUsage } from "./StorageSection";
+import { VolumeReadNotice, volumeState, volumeUsage } from "./StorageSection";
 import styles from "./settings.module.css";
 import { temperatureLevel } from "./Temperature";
+import type { VolumesView } from "./useVolumes";
 
 // OverviewSection is Settings → 概览. The device heads the page, drawn with a
 // bay for each disk, and says whether it is all right; under it are how much
@@ -51,6 +52,7 @@ export function OverviewSection({
       <>
         {header}
         <HostStatePending host={host} />
+        <VolumeReadNotice volumes={volumes} />
         <CompanionCredit />
       </>
     );
@@ -89,6 +91,7 @@ export function OverviewSection({
         <Warmest snapshot={snapshot} />
         <Uptime seconds={system.uptimeSeconds} observedAt={snapshot.observedAt} />
       </div>
+      <VolumeReadNotice volumes={volumes} />
       <HealthFindings
         snapshot={snapshot}
         update={hasNewVersion(update) || waitsForRestart(update) ? update : undefined}
@@ -148,12 +151,14 @@ function StorageSummary({
       {volumes.items === undefined ? (
         <>
           <span className={words}>—</span>
-          <span className={styles.ovFactNote}>正在读取</span>
+          <span className={styles.ovFactNote}>{volumes.error ? "暂时无法读取" : "正在读取"}</span>
         </>
       ) : !volume ? (
         <>
-          <span className={words}>尚未创建数据卷</span>
-          <span className={styles.ovFactNote}>{isAdmin ? `${disks}，前往存储完成初始化` : "等待管理员初始化"}</span>
+          <span className={words}>{volumes.historical ? "上次未发现数据卷" : "尚未创建数据卷"}</span>
+          {!volumes.historical && (
+            <span className={styles.ovFactNote}>{isAdmin ? `${disks}，前往存储完成初始化` : "等待管理员初始化"}</span>
+          )}
         </>
       ) : usage?.known ? (
         <>
@@ -165,12 +170,15 @@ function StorageSummary({
             <i style={{ width: `${Math.max(usage.percent, 1)}%` }} />
           </span>
           <span className={styles.ovFactNote}>
-            已用 {formatBytes(usage.used)}，共 {formatBytes(usage.capacity)}
+            {volumes.historical ? "上次：" : ""}已用 {formatBytes(usage.used)}，共 {formatBytes(usage.capacity)}
           </span>
         </>
       ) : (
         <>
-          <span className={words}>{volumeState(volume.state).label}</span>
+          <span className={words}>
+            {volumes.historical ? "上次：" : ""}
+            {volumeState(volume.state).label}
+          </span>
           <span className={styles.ovFactNote}>已用空间未知</span>
         </>
       )}

@@ -1,7 +1,9 @@
 import { errorText } from "../api/errorMessages";
 import type { FileEntry, Space, Volume } from "../api.generated";
-import { fileTypeLabel, isPDFPreviewable, isPreviewableImage } from "../lib/fileTypes";
+import { fileTypeLabel, isPDFPreviewable, isPreviewableImage, isTextPreviewable } from "../lib/fileTypes";
 import { spaceLabel as kindLabel } from "../lib/spaces";
+import { createDateFormatter } from "../lib/time";
+import type { TransferLocation } from "../transfers/api";
 import { FileOrder, FileSort, isPinned } from "./useFileOrder";
 
 export type FileView = "list" | "icons";
@@ -16,7 +18,6 @@ export type FileBrowserItem = {
   sizeBytes: number;
   entry?: FileEntry;
   resource?: FileResource;
-  planned?: boolean;
 };
 export type FileClipboard = { entries: FileEntry[]; mode: "copy" | "move" };
 export type FileFolder = { id: string; name: string };
@@ -25,13 +26,17 @@ export type FileFolder = { id: string; name: string };
 // space open under a viewing grant is beyond what the assistant may read.
 export const othersSpace = "他人的个人空间（只读查看）";
 
+// The personal space's shortcuts to the apps that keep their own files: the
+// photo library (the 图库投影 of CONTEXT.md), 音乐 and 影视中心. The window
+// calls them 快捷方式, the word a family member knows for an icon that opens
+// something else.
 export const personalFileResources: FileBrowserItem[] = [
   {
     id: "resource:photos",
     name: "图库",
     kind: "resource",
-    type: "图库投影",
-    detail: "个人图库",
+    type: "快捷方式",
+    detail: "在相册中打开",
     modifiedAt: "",
     sizeBytes: 0,
     resource: "photos",
@@ -40,7 +45,7 @@ export const personalFileResources: FileBrowserItem[] = [
     id: "resource:music",
     name: "音乐",
     kind: "resource",
-    type: "功能入口",
+    type: "快捷方式",
     detail: "在音乐中打开",
     modifiedAt: "",
     sizeBytes: 0,
@@ -50,8 +55,8 @@ export const personalFileResources: FileBrowserItem[] = [
     id: "resource:movies",
     name: "影视",
     kind: "resource",
-    type: "功能入口",
-    detail: "影视中心",
+    type: "快捷方式",
+    detail: "在影视中心打开",
     modifiedAt: "",
     sizeBytes: 0,
     resource: "movies",
@@ -90,8 +95,7 @@ export function volumeUsage(volume?: Volume) {
 }
 
 export interface SelectionState {
-  // The items selected, and the one last clicked, which may have been
-  // clicked out of the selection with Ctrl.
+  // Visible selected items and the current item from that selection.
   items: FileBrowserItem[];
   item?: FileBrowserItem;
   order: FileOrder;
@@ -169,51 +173,88 @@ export function sortedBy(order: FileOrder, sort: FileSort, shown: FileBrowserIte
 
 // withPins pins the folders, or unpins them when all of them are pinned.
 export function withPins(order: FileOrder, folders: FileBrowserItem[]): FileOrder {
-  const ids = folders.map((item) => item.id);
-  const allPinned = folders.length > 0 && folders.every((item) => isPinned(item, order));
-  return {
-    ...order,
-    pinned: allPinned ? order.pinned.filter((id) => !ids.includes(id)) : [...new Set([...order.pinned, ...ids])],
-  };
+  const pinned = new Set(order.pinned);
+  const unpin = folders.every((item) => isPinned(item, order));
+  for (const item of folders) {
+    if (unpin) pinned.delete(item.id);
+    else pinned.add(item.id);
+  }
+  return { ...order, pinned };
 }
 
 export function messageOf(error: unknown): string {
   return errorText(error);
 }
 
+const fileClockOptions = { hour: "2-digit", minute: "2-digit" } as const;
+const fileThisYearOptions = { month: "2-digit", day: "2-digit", ...fileClockOptions } as const;
+const fileOtherYearOptions = { year: "numeric", ...fileThisYearOptions } as const;
+
+// All rows in this render use the same local day for choosing a layout.
+export function createFileDateFormatter() {
+  const format = createDateFormatter();
+  let today: Date | undefined;
+  return (value: string): string => {
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return "—";
+    const now = (today ??= new Date());
+    const sameYear = date.getFullYear() === now.getFullYear();
+    if (sameYear && date.getMonth() === now.getMonth() && date.getDate() === now.getDate()) {
+      return format(date, fileClockOptions);
+    }
+    return format(date, sameYear ? fileThisYearOptions : fileOtherYearOptions);
+  };
+}
+
 export function formatFileDate(value: string): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "—";
-  const today = new Date();
-  const sameDay =
-    date.getFullYear() === today.getFullYear() &&
-    date.getMonth() === today.getMonth() &&
-    date.getDate() === today.getDate();
-  return new Intl.DateTimeFormat(
-    "zh-CN",
-    sameDay
-      ? { hour: "2-digit", minute: "2-digit" }
-      : {
-          year: date.getFullYear() === today.getFullYear() ? undefined : "numeric",
-          month: "2-digit",
-          day: "2-digit",
-          hour: "2-digit",
-          minute: "2-digit",
-        },
-  ).format(date);
+  return createFileDateFormatter()(value);
 }
 
 // isViewable says whether the file manager's viewer can show a file.
 export function isViewable(name: string): boolean {
-  return isPreviewableImage(name) || isPDFPreviewable(name);
+  return isPreviewableImage(name) || isPDFPreviewable(name) || isTextPreviewable(name);
 }
 
 export function fileSortLabel(sort: FileSort): string {
   return { manual: "手动排序", name: "名称", modifiedAt: "修改时间", type: "类型", sizeBytes: "大小" }[sort];
 }
 
-export function duplicateFileName(name: string): string {
-  const dot = name.lastIndexOf(".");
-  if (dot <= 0) return `${name} - 副本`;
-  return `${name.slice(0, dot)} - 副本${name.slice(dot)}`;
+// What the person answered to a paste's name conflicts; the wording and the
+// names follow the uploads' (transfers/TransferCenter.tsx).
+export type PasteConflictChoice = "skip" | "rename";
+
+const nameEncoder = new TextEncoder();
+
+// withSuffix puts suffix before a file's extension, or after a folder's whole
+// name, and shortens the rest when that would pass the 255-byte limit, as the
+// server does for uploads (internal/files/upload.go).
+function withSuffix({ name, kind }: Pick<FileEntry, "name" | "kind">, suffix: string): string {
+  const dot = kind === "file" ? name.lastIndexOf(".") : -1;
+  const extension = dot > 0 ? name.slice(dot) : "";
+  const stem = dot > 0 ? name.slice(0, dot) : name;
+  const tail = suffix + extension;
+  // encodeInto stops at a complete character. If even the first character
+  // cannot fit beside the extension, treat the entire name as a stem.
+  const remaining = 255 - nameEncoder.encode(tail).length;
+  if (remaining > 0) {
+    const { read } = nameEncoder.encodeInto(stem, new Uint8Array(remaining));
+    if (read) return stem.slice(0, read) + tail;
+  }
+  const { read } = nameEncoder.encodeInto(name, new Uint8Array(255 - nameEncoder.encode(suffix).length));
+  return name.slice(0, read) + suffix;
 }
+
+// numberedFileName is the name that keeps both: the entry's own for 0, then
+// "name (1).ext", "name (2).ext"…
+export function numberedFileName(entry: Pick<FileEntry, "name" | "kind">, number: number): string {
+  return number ? withSuffix(entry, ` (${number})`) : entry.name;
+}
+
+// duplicateFileName names a copy beside its original: "name - 副本.ext" for 0,
+// then "name - 副本 (2).ext", "name - 副本 (3).ext"…
+export function duplicateFileName(entry: Pick<FileEntry, "name" | "kind">, number: number): string {
+  return withSuffix(entry, number ? ` - 副本 (${number + 1})` : " - 副本");
+}
+
+// Only an explicit receipt check must not fall back to a different location.
+export type FileLocationIntent = TransferLocation & { receiptTarget?: true };

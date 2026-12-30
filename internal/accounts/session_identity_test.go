@@ -2,6 +2,7 @@ package accounts_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"path/filepath"
 	"reflect"
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zhongwater123/A-NAS/internal/accountid"
 	"github.com/zhongwater123/A-NAS/internal/accounts"
 )
 
@@ -100,6 +102,91 @@ func TestSessionDirectoryResolvesOnlyLiveSessions(t *testing.T) {
 	if remembered := service.RememberedSessions(ctx); len(remembered) != 0 {
 		t.Fatalf("expired sessions are still remembered: %#v", remembered)
 	}
+}
+
+// The services that run as root ask the directory who a session belongs to,
+// and it checks for itself: the row of a session that ended can still be in
+// the database, since the Product Service removes it only when it next meets
+// it, and may have failed to.
+func TestSessionDirectoryRefusesASessionWhoseRowIsStillThere(t *testing.T) {
+	ctx := context.Background()
+	newFixture := func(t *testing.T, now func() time.Time) (token, path string) {
+		t.Helper()
+		path = filepath.Join(t.TempDir(), "control.db")
+		store, err := accounts.OpenSQLite(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = store.Close() })
+		service := accounts.NewService(store, &identityRecorder{}, accounts.Options{PasswordCost: cheapPasswords, Now: now})
+		admin, err := service.SetupAdministrator(ctx, "owner", "correct horse battery staple")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := service.CreateMember(ctx, admin, "alice", "alice password for testing"); err != nil {
+			t.Fatal(err)
+		}
+		session, err := service.Authenticate(ctx, "alice", "alice password for testing")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return session.Token, path
+	}
+	resolve := func(t *testing.T, token, path string) (identity, user error) {
+		t.Helper()
+		db, err := sql.Open("sqlite3", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = db.Close() }()
+		var rows int
+		if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM sessions WHERE token_hash = ?", accountid.TokenHash(token)).Scan(&rows); err != nil || rows != 1 {
+			t.Fatalf("the session has %d rows, %v; want the one this test is about", rows, err)
+		}
+		directory := accounts.NewSessionDirectory(path)
+		defer func() { _ = directory.Close() }()
+		_, identity = directory.ResolveSessionIdentity(ctx, token)
+		_, user = directory.ResolveSessionUser(ctx, token)
+		return identity, user
+	}
+
+	t.Run("live", func(t *testing.T) {
+		token, path := newFixture(t, time.Now)
+		if identity, user := resolve(t, token, path); identity != nil || user != nil {
+			t.Fatalf("a live session resolves to %v and %v", identity, user)
+		}
+	})
+	t.Run("expired", func(t *testing.T) {
+		// Signed in a year before the directory's clock.
+		token, path := newFixture(t, func() time.Time { return time.Now().UTC().AddDate(-1, 0, 0) })
+		identity, user := resolve(t, token, path)
+		if !errors.Is(identity, accounts.ErrSessionNotFound) {
+			t.Errorf("ResolveSessionIdentity() = %v, want ErrSessionNotFound", identity)
+		}
+		if !errors.Is(user, accounts.ErrSessionNotFound) {
+			t.Errorf("ResolveSessionUser() = %v, want ErrSessionNotFound", user)
+		}
+	})
+	t.Run("of a disabled account", func(t *testing.T) {
+		token, path := newFixture(t, time.Now)
+		db, err := sql.Open("sqlite3", path+"?_busy_timeout=5000")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// DisableUser also deletes the account's sessions, so only the
+		// account is disabled here.
+		_, err = db.ExecContext(ctx, "UPDATE users SET status = ? WHERE username = 'alice'", accounts.UserStatusDisabled)
+		if err := errors.Join(err, db.Close()); err != nil {
+			t.Fatal(err)
+		}
+		identity, user := resolve(t, token, path)
+		if !errors.Is(identity, accounts.ErrSessionNotFound) {
+			t.Errorf("ResolveSessionIdentity() = %v, want ErrSessionNotFound", identity)
+		}
+		if !errors.Is(user, accounts.ErrSessionNotFound) {
+			t.Errorf("ResolveSessionUser() = %v, want ErrSessionNotFound", user)
+		}
+	})
 }
 
 func TestSessionDirectoryResolvesActiveAccountsByUID(t *testing.T) {

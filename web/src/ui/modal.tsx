@@ -4,17 +4,32 @@
 // window's palette through the --ph-* variables its root sets.
 import { X } from "lucide-react";
 import { Dialog } from "radix-ui";
-import type { ReactNode, RefObject } from "react";
+import { type ReactNode, type RefObject, useRef, useState } from "react";
 
+import { lastPointerWasTouch } from "../lib/touch";
 import styles from "./modal.module.css";
+import { escapeBelongsElsewhere } from "./windowAlert";
+
+// ModalClose is the dialog's own 取消: it closes it as the × does, so it
+// asks about unsaved content too.
+export const ModalClose = Dialog.Close;
+
+// field is what the member fills in, as opposed to the dialog's buttons.
+const field = "input:not([type=file], [type=hidden]), select, textarea";
+// first is a field to start in. Typing would change a date, which the forms
+// fill in already, and Space a checkbox, which some act on at once.
+const first =
+  "input:enabled:not([type=file], [type=hidden], [type=date], [type=checkbox], [type=radio]), select:enabled, textarea:enabled";
 
 export function Modal({
   title,
   container,
   busy,
+  dirty,
   wide,
   large,
   onClose,
+  onEscape,
   children,
   footer,
 }: {
@@ -22,33 +37,63 @@ export function Modal({
   // container is the window, where the dialog opens.
   container: RefObject<HTMLElement | null>;
   busy?: boolean;
+  // dirty says the dialog holds something the member entered and has not
+  // saved. Closing it any way then asks first; a caller that takes the
+  // dialog away itself, after saving, is not asked.
+  dirty?: boolean;
   wide?: boolean;
   // large holds a grid of photos, which scrolls on its own.
   large?: boolean;
   onClose: () => void;
+  // onEscape lets a dialog with steps of its own take Escape back a step;
+  // preventing the event keeps the dialog open.
+  onEscape?: (event: KeyboardEvent) => void;
   children: ReactNode;
   footer?: ReactNode;
 }) {
+  const content = useRef<HTMLDivElement>(null);
+  const edited = useRef<HTMLElement | undefined>(undefined);
+  const [asking, setAsking] = useState(false);
+  const leave = () => {
+    if (busy) return;
+    if (dirty) setAsking(true);
+    else onClose();
+  };
   return (
     <Dialog.Root
       open
       modal={false}
       onOpenChange={(open) => {
-        if (!open && !busy) onClose();
+        if (!open) leave();
       }}
     >
       <Dialog.Portal container={container.current}>
-        <div
-          className={styles.fcBackdrop}
-          aria-hidden="true"
-          onPointerDown={() => {
-            if (!busy) onClose();
-          }}
-        />
+        <Backdrop onPress={leave} />
         <Dialog.Content
+          ref={content}
           className={`${styles.fcModal} ${wide ? styles.wide : ""} ${large ? styles.large : ""}`}
           aria-describedby={undefined}
+          inert={asking}
+          onFocus={(event) => {
+            if (event.target.matches(field)) edited.current = event.target;
+          }}
           onInteractOutside={(event) => event.preventDefault()}
+          onOpenAutoFocus={(event) => {
+            // Radix would start on the ×, where typing is lost and Enter
+            // closes the dialog. It does not ask when a field with autoFocus
+            // has the focus already. After a tap no field takes it, since
+            // that would raise the keyboard over the dialog.
+            event.preventDefault();
+            const start = lastPointerWasTouch() ? null : content.current?.querySelector<HTMLElement>(first);
+            (start ?? content.current)?.focus();
+          }}
+          onEscapeKeyDown={(event) => {
+            const target = event.target instanceof Element ? event.target : null;
+            const window = container.current;
+            const elsewhere = window && target && target !== target.ownerDocument.body && !window.contains(target);
+            if (elsewhere || escapeBelongsElsewhere(event, content.current)) event.preventDefault();
+            else onEscape?.(event);
+          }}
         >
           <header className={styles.fcModalHead}>
             <Dialog.Title>{title}</Dialog.Title>
@@ -58,6 +103,74 @@ export function Modal({
           </header>
           <div className={styles.fcModalBody}>{children}</div>
           {footer && <footer className={styles.fcModalFoot}>{footer}</footer>}
+        </Dialog.Content>
+        {asking && (
+          <Unsaved container={container} edited={edited} onStay={() => setAsking(false)} onDiscard={onClose} />
+        )}
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+
+// Backdrop dims the window behind a dialog; pressing it closes the dialog.
+function Backdrop({ className = "", onPress }: { className?: string; onPress: () => void }) {
+  return (
+    <div
+      className={`${styles.fcBackdrop} ${className}`}
+      aria-hidden="true"
+      onPointerDown={onPress}
+      // The press would otherwise take the focus from the question it opens.
+      onMouseDown={(event) => event.preventDefault()}
+    />
+  );
+}
+
+// Unsaved asks, over a dialog being closed, whether to give up what was
+// entered. Staying is what Escape, a press outside and Enter do; it gives
+// the focus back to the field the member was in, to go on writing.
+function Unsaved({
+  container,
+  edited,
+  onStay,
+  onDiscard,
+}: {
+  container: RefObject<HTMLElement | null>;
+  edited: RefObject<HTMLElement | undefined>;
+  onStay: () => void;
+  onDiscard: () => void;
+}) {
+  const stay = useRef<HTMLButtonElement>(null);
+  return (
+    <Dialog.Root
+      open
+      modal={false}
+      onOpenChange={(open) => {
+        if (!open) onStay();
+      }}
+    >
+      <Dialog.Portal container={container.current}>
+        <Backdrop className={styles.over} onPress={onStay} />
+        <Dialog.Content
+          role="alertdialog"
+          className={`${styles.fcModal} ${styles.unsaved}`}
+          aria-describedby={undefined}
+          onInteractOutside={(event) => event.preventDefault()}
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            stay.current?.focus();
+          }}
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            edited.current?.focus();
+          }}
+        >
+          <Dialog.Title>放弃未保存的内容？</Dialog.Title>
+          <div className={styles.fcUnsavedActions}>
+            <Dialog.Close ref={stay}>继续编辑</Dialog.Close>
+            <button type="button" className={styles.discard} onClick={onDiscard}>
+              放弃
+            </button>
+          </div>
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

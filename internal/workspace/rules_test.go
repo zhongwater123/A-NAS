@@ -57,7 +57,7 @@ func TestOneCallMakesAtMostMaxEdits(t *testing.T) {
 
 // An agent reads the reason and acts on it: an edit without old text is its
 // own mistake, and text it copied from a folded data URL sends it to the
-// whole page. Neither is "the text occurs N times".
+// whole page. Neither is an ambiguous match.
 func TestAnEditSaysWhyItsOldTextCannotBeUsed(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t)

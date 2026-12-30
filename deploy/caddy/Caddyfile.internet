@@ -25,6 +25,8 @@
 }
 
 :80 {
+	@assets path /assets/*
+	encode @assets zstd gzip
 	reverse_proxy 127.0.0.1:8080
 }
 
@@ -36,6 +38,8 @@
 		}
 	}
 	header Strict-Transport-Security "max-age=31536000"
+	@assets path /assets/*
+	encode @assets zstd gzip
 	# The Product Service's internet listener: requests there are the
 	# internet's by the socket they arrive on.
 	reverse_proxy 127.0.0.1:8081

@@ -1,7 +1,7 @@
 # 就绪脚本让失败的启动与启动中的停止各等满超时
 
 状态：resolved（只取决于 systemd 257 的进程与信号语义，在 Debian 13 测试镜像中用最小单元与系统测试确定性复现和回归；实机没有可补充的证据）
-更新时间：2026-11-26
+更新时间：2026-12-06
 
 ## 症状与影响
 
@@ -64,6 +64,7 @@
 
 - `PrivatePIDs=` 下 `wait-port.sh` 看不到主进程，`hermes serve` 一启动就退出时，单元仍显示“启动中”，到 `TimeoutStartSec`（120 秒）才失败。要早于此判失败，需要主进程自己报告就绪（`Type=notify`），没有做；做时 `anas-assistant-api@.service` 也要设 `StartLimitIntervalSec=0`，理由同向量索引。
 - [`deploy/AGENTS.md`](../../deploy/AGENTS.md) 记下这两条，供以后的单元与测试替身遵守。
+- `wait-ready.sh` 的 `kill -0 "$MAINPID"` 在负载下会把启动中的 Qdrant 当成已退出，2026-12-06 改为看单元的 cgroup（[调查](2026-12-06-vector-readiness-takes-a-starting-qdrant-for-exited.md)）。
 
 ## 关联
 

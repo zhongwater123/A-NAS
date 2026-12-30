@@ -60,6 +60,9 @@ type Options struct {
 	// TransferPath is where one-time transfer links are served; a link is
 	// the caller's origin, this path and the key.
 	TransferPath string
+	// Serving ends when the store is no longer served, and every
+	// subscriptions/listen stream with it. Nil never ends.
+	Serving context.Context
 }
 
 type server struct {
@@ -73,8 +76,12 @@ func New(store *workspace.Store, options Options) http.Handler {
 	if options.Logger == nil {
 		options.Logger = slog.Default()
 	}
+	if options.Serving == nil {
+		options.Serving = context.Background()
+	}
 	s := &server{store: store, options: options}
 	mcpServer := s.mcpServer()
+	mcpServer.AddReceivingMiddleware(s.endListens)
 	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return mcpServer }, &mcp.StreamableHTTPOptions{
 		Stateless: true, JSONResponse: true, MaxRequestBodyBytes: MaxRequestBytes, Logger: options.Logger,
 	})
@@ -99,6 +106,25 @@ func New(store *workspace.Store, options Options) http.Handler {
 }
 
 const callerKey = "caller"
+
+// endListens ends an agent's subscriptions/listen when options.Serving ends.
+// Claude Code keeps one open per session, waiting for tool list changes, and
+// the SDK holds it until its context ends: the service's stop would wait the
+// whole grace for it, and a store taken out of service would stay open
+// (docs/investigations/2026-12-01-workspace-stop-held-by-mcp-listen-streams.md).
+// Ended this way, the SDK answers the listen's result and the stream ends
+// whole. Other requests, such as a tool call in progress, are left to finish.
+func (s *server) endListens(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, request mcp.Request) (mcp.Result, error) {
+		if _, listen := request.(*mcp.SubscriptionsListenRequest); listen {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithCancel(ctx)
+			defer cancel()
+			defer context.AfterFunc(s.options.Serving, cancel)()
+		}
+		return next(ctx, method, request)
+	}
+}
 
 // addTool adds a tool whose handler gets the caller verify confirmed.
 // Refusals are answers too, never errors: VNAS's Hermes stops using a server

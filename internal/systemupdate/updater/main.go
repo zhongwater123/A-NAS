@@ -100,6 +100,18 @@ func (execCommands) Run(ctx context.Context, name string, args ...string) ([]byt
 	return exec.CommandContext(ctx, name, args...).CombinedOutput()
 }
 
+func (execCommands) Output(ctx context.Context, name string, args ...string) ([]byte, error) {
+	out, err := exec.CommandContext(ctx, name, args...).Output()
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && len(exitErr.Stderr) > 0 {
+		if len(out) > 0 && out[len(out)-1] != '\n' {
+			out = append(out, '\n')
+		}
+		out = append(out, exitErr.Stderr...)
+	}
+	return out, err
+}
+
 func freeBytes(path string) (int64, error) {
 	var stats syscall.Statfs_t
 	if err := syscall.Statfs(path, &stats); err != nil {

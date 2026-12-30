@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -23,9 +24,19 @@ type ImportRequest struct {
 	Content       io.Reader
 	MotionContent io.Reader
 	MotionName    string
+	// ModifiedMS is the original file's modification time in Unix
+	// milliseconds, kept to find the asset by later (MatchAssets); 0 when
+	// unknown.
+	ModifiedMS int64
+	// reuse returns an available asset of the library with the same bytes
+	// instead of importing another (UploadRequest.Reuse).
+	reuse bool
 	// recorded runs in the transaction that creates the asset, so that what
 	// it records commits with the asset or not at all (SaveFilm).
 	recorded func(ctx context.Context, tx *sql.Tx, assetID string) error
+	// paired runs in the transaction in which a Live Photo's MOV uploaded on
+	// its own completes stills, with their IDs (Upload).
+	paired func(ctx context.Context, tx *sql.Tx, stillIDs []string) error
 }
 
 // Import persists one original, a photo or a video, and creates its photo
@@ -49,6 +60,8 @@ func (s *Service) Import(ctx context.Context, p Principal, request ImportRequest
 type UploadResult struct {
 	Asset     *Asset
 	Completed []Asset
+	// Reused is set when Asset already held the same bytes (ImportRequest.reuse).
+	Reused bool
 }
 
 // Upload imports an original uploaded on its own. A Live Photo's MOV whose
@@ -65,17 +78,22 @@ func (s *Service) Upload(ctx context.Context, p Principal, request ImportRequest
 		return UploadResult{}, err
 	}
 	defer s.discardStaging(staged.name)
+	return s.uploadStaged(ctx, p, lib, name, request, staged)
+}
+
+// uploadStaged imports a staged original uploaded on its own.
+func (s *Service) uploadStaged(ctx context.Context, p Principal, lib library, name string, request ImportRequest, staged stagedObject) (UploadResult, error) {
 	if video := staged.video; video != nil && video.liveID != "" && video.clip && strings.EqualFold(filepath.Ext(name), ".mov") {
-		completed, err := s.completeLivePhotos(ctx, p, lib, name, staged, video.liveID, video.duration)
+		completed, err := s.completeLivePhotos(ctx, p, lib, name, staged, video.liveID, video.duration, request.paired)
 		if !errors.Is(err, ErrNoLiveStill) {
 			return UploadResult{Completed: completed}, err
 		}
 	}
-	asset, err := s.importStaged(ctx, p, lib, name, request, staged)
+	asset, reused, err := s.importOrReuse(ctx, p, lib, name, request, staged)
 	if err != nil {
 		return UploadResult{}, err
 	}
-	return UploadResult{Asset: &asset}, nil
+	return UploadResult{Asset: &asset, Reused: reused}, nil
 }
 
 // importTarget checks an import's name and that p may add to its library
@@ -117,31 +135,50 @@ func (s *Service) stageOriginal(ctx context.Context, content io.Reader) (stagedO
 // importStaged publishes a staged original, with a Live Photo's or motion
 // photo's video for a still, and creates its asset.
 func (s *Service) importStaged(ctx context.Context, p Principal, lib library, name string, request ImportRequest, staged stagedObject) (Asset, error) {
+	asset, _, err := s.importOrReuse(ctx, p, lib, name, request, staged)
+	return asset, err
+}
+
+// importOrReuse is importStaged that, with request.reuse, returns an
+// available asset of lib with the same bytes instead and reports so. The
+// lookup holds the commit lock, so two identical uploads finishing at once
+// make one asset.
+func (s *Service) importOrReuse(ctx context.Context, p Principal, lib library, name string, request ImportRequest, staged stagedObject) (Asset, bool, error) {
 	var companion *motionImport
 	liveID := ""
 	if staged.video != nil {
 		// Only a still has a Live Photo's or motion photo's video.
 		if request.MotionContent != nil {
-			return Asset{}, ErrInvalidMotion
+			return Asset{}, false, ErrInvalidMotion
 		}
 	} else {
 		var err error
 		if companion, err = s.prepareMotion(ctx, staged, request); err != nil {
-			return Asset{}, err
+			return Asset{}, false, err
 		}
 		if companion != nil {
 			defer s.discardStaging(companion.object.name)
 		}
 		if liveID, err = s.stillLiveID(staged.name); err != nil {
-			return Asset{}, err
+			return Asset{}, false, err
 		}
 	}
 
 	s.commitMu.Lock()
 	defer s.commitMu.Unlock()
+	if request.reuse {
+		existing, err := s.sameContent(ctx, p, lib, staged.id)
+		if err != nil {
+			return Asset{}, false, err
+		}
+		if existing != "" {
+			asset, err := s.Get(ctx, p, existing)
+			return asset, err == nil, err
+		}
+	}
 	created, err := s.publish(staged)
 	if err != nil {
-		return Asset{}, err
+		return Asset{}, false, err
 	}
 	motionCreated := false
 	if companion != nil {
@@ -150,7 +187,7 @@ func (s *Service) importStaged(ctx context.Context, p Principal, lib library, na
 			if created {
 				_ = s.removeObject(staged.id)
 			}
-			return Asset{}, err
+			return Asset{}, false, err
 		}
 	}
 	assetID := s.randomID("photo")
@@ -164,10 +201,12 @@ func (s *Service) importStaged(ctx context.Context, p Principal, lib library, na
 		metadata := staged.metadata
 		// A video that so far was only a Live Photo's has no size yet.
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO objects(id, size_bytes, media_type, width, height, orientation, created_at, live_id)
-			 VALUES(?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET live_id = IFNULL(objects.live_id, excluded.live_id),
-			 width = IIF(objects.width = 0, excluded.width, objects.width), height = IIF(objects.height = 0, excluded.height, objects.height)`,
-			staged.id, staged.size, staged.mediaType, metadata.width, metadata.height, metadata.orientation, now, liveID); err != nil {
+			`INSERT INTO objects(id, size_bytes, media_type, width, height, orientation, created_at, live_id, location_removed)
+			 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET live_id = IFNULL(objects.live_id, excluded.live_id),
+			 width = IIF(objects.width = 0, excluded.width, objects.width), height = IIF(objects.height = 0, excluded.height, objects.height),
+			 location_removed = MAX(objects.location_removed, excluded.location_removed)`,
+			staged.id, staged.size, staged.mediaType, metadata.width, metadata.height, metadata.orientation, now, liveID,
+			metadata.locationRemoved); err != nil {
 			return err
 		}
 		if staged.video != nil {
@@ -176,13 +215,19 @@ func (s *Service) importStaged(ctx context.Context, p Principal, lib library, na
 			}
 		}
 		var takenAt any
-		if !metadata.takenAt.IsZero() {
-			takenAt = formatTime(metadata.takenAt)
+		taken := metadata.takenAt
+		if taken.IsZero() {
+			// Screenshots and pictures saved from chat apps often keep the
+			// time only in their names.
+			taken = takenAtFromName(name, s.location, s.now())
+		}
+		if !taken.IsZero() {
+			takenAt = formatTime(taken)
 		}
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO assets(id, library_id, directory_id, object_id, name, uploaded_by, imported_at, taken_at)
-			 VALUES(?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?)`,
-			assetID, lib.id, request.DirectoryID, staged.id, name, p.UserID, now, takenAt); err != nil {
+			`INSERT INTO assets(id, library_id, directory_id, object_id, name, uploaded_by, imported_at, taken_at, modified_ms)
+			 VALUES(?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?, NULLIF(?, 0))`,
+			assetID, lib.id, request.DirectoryID, staged.id, name, p.UserID, now, takenAt, max(request.ModifiedMS, 0)); err != nil {
 			return err
 		}
 		if companion != nil {
@@ -218,14 +263,14 @@ func (s *Service) importStaged(ctx context.Context, p Principal, lib library, na
 		if created {
 			_ = s.removeObject(staged.id)
 		}
-		return Asset{}, err
+		return Asset{}, false, err
 	}
 	s.wakeMedia()
 	hinted := []assetRecord{imported}
 	if err := s.addDuplicateHints(ctx, s.db, p, hinted); err != nil {
-		return Asset{}, err
+		return Asset{}, false, err
 	}
-	return hinted[0].Asset, nil
+	return hinted[0].Asset, false, nil
 }
 
 // Get returns an asset p may see. Trashed assets are visible only to those
@@ -349,8 +394,21 @@ func (s *Service) TimelineMonths(ctx context.Context, p Principal, libraryID str
 	if err != nil {
 		return nil, err
 	}
+	large, err := s.prefersTimelineMonthRanges(ctx, p, lib.id)
+	if err != nil {
+		return nil, err
+	}
+	if large {
+		if months, handled, err := s.timelineMonthsByRange(ctx, p, lib.id); handled || err != nil {
+			return months, err
+		}
+	}
+	return s.timelineMonthsByScan(ctx, p, lib.id)
+}
+
+func (s *Service) timelineMonthsByScan(ctx context.Context, p Principal, libraryID string) ([]TimelineMonth, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT IFNULL(taken_at, imported_at), NOT `+notVideo("assets.object_id")+` FROM assets
-WHERE library_id = ? AND `+listedAssets(p, "assets")+` ORDER BY IFNULL(taken_at, imported_at) DESC`, lib.id)
+WHERE library_id = ? AND `+listedAssets(p, "assets")+` ORDER BY IFNULL(taken_at, imported_at) DESC`, libraryID)
 	if err != nil {
 		return nil, err
 	}
@@ -366,15 +424,11 @@ WHERE library_id = ? AND `+listedAssets(p, "assets")+` ORDER BY IFNULL(taken_at,
 		if err != nil {
 			return nil, err
 		}
-		// Local months follow the UTC order, so equal months are adjacent.
-		month := at.In(s.location).Format(monthLayout)
-		if last := len(months) - 1; last < 0 || months[last].Month != month {
-			months = append(months, TimelineMonth{Month: month})
-		}
-		months[len(months)-1].Photos++
+		part := TimelineMonth{Month: at.In(s.location).Format(monthLayout), Photos: 1}
 		if video {
-			months[len(months)-1].Videos++
+			part.Videos = 1
 		}
+		months = appendTimelineMonth(months, part)
 	}
 	return months, rows.Err()
 }
@@ -382,7 +436,7 @@ WHERE library_id = ? AND `+listedAssets(p, "assets")+` ORDER BY IFNULL(taken_at,
 // TimelineInMonth pages through one month (YYYY-MM) of a library's timeline
 // the way Timeline does.
 func (s *Service) TimelineInMonth(ctx context.Context, p Principal, libraryID, month, cursor string, limit int) (Page, error) {
-	start, err := time.ParseInLocation(monthLayout, month, s.location)
+	start, err := time.Parse(monthLayout, month)
 	if err != nil {
 		return Page{}, ErrInvalidMonth
 	}
@@ -391,8 +445,14 @@ func (s *Service) TimelineInMonth(ctx context.Context, p Principal, libraryID, m
 		return Page{}, err
 	}
 	const sortKey = "IFNULL(a.taken_at, a.imported_at)"
-	return s.newestFirst(ctx, p, "a.library_id = ? AND "+sortKey+" >= ? AND "+sortKey+" < ?",
-		[]any{lib.id, formatTime(start), formatTime(start.AddDate(0, 1, 0))}, cursor, limit)
+	spans := localMonthSpans(start, s.location)
+	args := []any{lib.id}
+	var clauses []string
+	for _, span := range spans {
+		clauses = append(clauses, "("+sortKey+" >= ? AND "+sortKey+" < ?)")
+		args = append(args, formatTime(span.start), formatTime(span.end))
+	}
+	return s.newestFirst(ctx, p, "a.library_id = ? AND ("+strings.Join(clauses, " OR ")+")", args, cursor, limit)
 }
 
 // newestFirst pages through the assets listed to p that condition selects,
@@ -409,8 +469,10 @@ func (s *Service) newestFirst(ctx context.Context, p Principal, condition string
 		if _, err := parseTime(at); err != nil {
 			return Page{}, ErrInvalidCursor
 		}
-		where += " AND (" + sortKey + " < ? OR (" + sortKey + " = ? AND a.id < ?))"
-		args = append(args, at, at, id)
+		// Give SQLite an upper bound on the timeline index so a deep page
+		// starts at the cursor timestamp rather than scanning from the top.
+		where += " AND " + sortKey + " <= ? AND (" + sortKey + " < ? OR (" + sortKey + " = ? AND a.id < ?))"
+		args = append(args, at, at, at, id)
 	}
 	records, err := s.queryAssets(ctx, s.db, where+" ORDER BY "+sortKey+" DESC, a.id DESC LIMIT ?", append(args, limit+1)...)
 	if err != nil {
@@ -687,10 +749,11 @@ func (s *Service) Purge(ctx context.Context, p Principal, assetID string) error 
 	return err
 }
 
-// EmptyTrash permanently deletes every trashed asset of a library that p may
-// purge. An administrator can never empty a member's private trash, and an
-// assistant can never empty any.
-func (s *Service) EmptyTrash(ctx context.Context, p Principal, libraryID string) (int, error) {
+// EmptyTrash permanently deletes the trashed assets of a library that p may
+// purge, up to the newest deletion p saw listed: an asset trashed later stays.
+// An administrator can never empty a member's private trash, and an assistant
+// can never empty any.
+func (s *Service) EmptyTrash(ctx context.Context, p Principal, libraryID string, until time.Time) (int, error) {
 	if p.Assistant {
 		return 0, ErrForbidden
 	}
@@ -700,6 +763,7 @@ func (s *Service) EmptyTrash(ctx context.Context, p Principal, libraryID string)
 	if err != nil {
 		return 0, err
 	}
+	records = slices.DeleteFunc(records, func(record assetRecord) bool { return record.Trash.TrashedAt.After(until) })
 	return s.purge(ctx, p.UserID, "photo.purged", records)
 }
 
@@ -794,8 +858,7 @@ func forgetUnusedObjects(ctx context.Context, tx *sql.Tx, objectIDs []string) (u
 }
 
 // removeObjectFiles removes the files of objects forgetUnusedObjects took out
-// of the catalog. A file left behind by a failure here has no catalog row;
-// Reconcile removes it.
+// of the catalog. Reconcile reports any leftover original on the next open.
 func (s *Service) removeObjectFiles(unused unusedObjects) error {
 	s.detected.forget(unused.ids)
 	var removeErr error

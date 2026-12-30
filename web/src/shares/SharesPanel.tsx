@@ -3,7 +3,8 @@ import { Inbox, Search, Send, Share2, X } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 
 import { usePeople } from "../people/people";
-import { listShares, type Share } from "./api";
+import type { TransferLocation } from "../transfers/api";
+import { listShares, type Share, type Unread } from "./api";
 import { Avatar, nameOf, names, PeopleStack } from "./avatars";
 import { errorText, isUnread, phaseLabel, phaseOf, receipt, remaining, shareTitle, topLevel, when } from "./format";
 import palette from "./palette.module.css";
@@ -30,9 +31,15 @@ function allShares(data: InfiniteData<Page, number>): Share[] {
   return [...byId.values()];
 }
 
-export function SharesPanel() {
+// The list to show when no share is named: the one with news, as the summary
+// toast and the rail's badge count both lists. Received shares come first.
+const newsIn = (unread: Unread): Direction => (!unread.received && unread.sent ? "sent" : "received");
+
+// onShowInFiles opens the file manager at the folder a share was saved in.
+export function SharesPanel({ onShowInFiles }: { onShowInFiles?: (place: TransferLocation) => void }) {
   const { userId, focus, unread, windowVisible } = useShares();
-  const [direction, setDirection] = useState<Direction>("received");
+  // Chosen when the window opens and at a request, not as the counts change under the reader.
+  const [direction, setDirection] = useState<Direction>(() => newsIn(unread));
   const [selected, setSelected] = useState<string>();
   // Every five seconds while the window shows, the pages loaded so far are
   // read again from the first, each from where the one before now ends.
@@ -63,13 +70,13 @@ export function SharesPanel() {
     return () => observer.disconnect();
   }, []);
   const layout = layoutFor(width);
-  // A share another window asks for opens; a request for none lists the received ones.
+  // A share another window asks for opens; a request for none shows the list with news.
   const [focusSeen, setFocusSeen] = useState<typeof focus>();
   if (focus !== focusSeen) {
     setFocusSeen(focus);
     if (focus) {
       setSelected(focus.id || undefined);
-      if (!focus.id) setDirection("received");
+      if (!focus.id) setDirection(newsIn(unread));
     }
   }
   const people = usePeople();
@@ -172,6 +179,7 @@ export function SharesPanel() {
             preferredRecipient={focus?.id === selected ? focus.recipientId : undefined}
             onBack={() => setSelected(undefined)}
             onDirection={(value) => setDirection(value)}
+            onShowInFiles={onShowInFiles}
           />
         ) : (
           <div className={styles.shPlaceholder}>

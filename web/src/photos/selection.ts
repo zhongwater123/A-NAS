@@ -14,6 +14,7 @@ const between = (order: PhotoAsset[], from: string, to: string) => {
 export function useSelection(order: PhotoAsset[]) {
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const anchor = useRef<string>(undefined);
+  const emptiedByRemoval = useRef(new WeakSet<ReadonlySet<string>>());
   // What was selected when a marquee or swipe began, which it adds to.
   const base = useRef<ReadonlySet<string>>(undefined);
   // The callbacks read the latest order and selection without changing identity.
@@ -22,6 +23,7 @@ export function useSelection(order: PhotoAsset[]) {
   useLayoutEffect(() => {
     orderRef.current = order;
     selectedRef.current = selected;
+    if (emptiedByRemoval.current.delete(selected)) anchor.current = undefined;
   });
 
   const toggle = useCallback((asset: PhotoAsset, range: boolean) => {
@@ -79,6 +81,21 @@ export function useSelection(order: PhotoAsset[]) {
     setSelected(new Set());
     anchor.current = undefined;
   }, []);
+  const finishRemoval = useCallback((started: ReadonlySet<string>, removed: string[]) => {
+    const hidden = new Set(removed);
+    if (anchor.current !== undefined && hidden.has(anchor.current)) anchor.current = undefined;
+    // A gesture may be queued. It has moved the anchor already, but its
+    // selection comes with the next render, so only then is it known whether
+    // this clears the selection or leaves the gesture's. An updater must not
+    // touch the ref: the layout effect resets the anchor once cleared commits.
+    const cleared = new Set<string>();
+    emptiedByRemoval.current.add(cleared);
+    setSelected((current) => {
+      if (current === started) return cleared;
+      const kept = [...current].filter((id) => !hidden.has(id));
+      return kept.length === current.size ? current : new Set(kept);
+    });
+  }, []);
   const replace = useCallback((ids: Iterable<string>) => setSelected(new Set(ids)), []);
-  return { selected, toggle, setGroup, marquee, beginSwipe, endGesture, clear, replace };
+  return { selected, toggle, setGroup, marquee, beginSwipe, endGesture, clear, finishRemoval, replace };
 }

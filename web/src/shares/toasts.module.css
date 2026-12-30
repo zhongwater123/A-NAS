@@ -1,12 +1,7 @@
-/* 分享's desktop toasts, beside VNAS's under the status bar. They are on the
-   desktop from the start, without the window's styles; the palette is
-   palette.module.css. */
+/* 分享's desktop toasts, in the desktop's stack of notices under the status
+   bar (desktop.module.css .notice-stack). They are on the desktop from the
+   start, without the window's styles; the palette is palette.module.css. */
 .sh-toasts {
-  position: fixed;
-  z-index: 78;
-  top: 120px;
-  right: 22px;
-  width: min(344px, calc(100vw - 140px));
   display: grid;
   gap: 10px;
   pointer-events: none;

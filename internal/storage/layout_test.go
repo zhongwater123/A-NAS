@@ -256,6 +256,11 @@ func TestAMirrorMissingADiskNamesItAndTakesNoOtherPlan(t *testing.T) {
 	if _, err := service.ConfirmPlan(ctx, storageAdministrator, replacement.ID, replacement.ConfirmationPhrase); err != nil {
 		t.Fatal(err)
 	}
+	reader.failing = true
+	if _, err := service.ExecutePlan(ctx, storageAdministrator, replacement.ID); !errors.Is(err, storage.ErrOperationAttention) {
+		t.Fatalf("replacement before host recovery = %v", err)
+	}
+	reader.failing = false
 	if _, err := service.ExecutePlan(ctx, storageAdministrator, replacement.ID); err != nil {
 		t.Fatalf("ExecutePlan(replacement) error = %v", err)
 	}

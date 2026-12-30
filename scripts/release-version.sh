@@ -32,7 +32,8 @@ debian_of_tag() {
 # newest_release COMMIT: the Debian version of COMMIT's newest release tag,
 # or nothing when it has none; it fails when dpkg cannot rank two of them.
 newest_release() {
-  local tag version newest=
+  local tags tag version newest=
+  tags=$(git -C "$repo" tag --points-at "$1" --list 'v[0-9]*') || return
   while read -r tag; do
     version=$(debian_of_tag "$tag") || continue
     if [[ -n $newest ]]; then
@@ -40,7 +41,7 @@ newest_release() {
         { (($? == 1)) && continue; echo "release-version: dpkg cannot rank $version and $newest" >&2; exit 1; }
     fi
     newest=$version
-  done < <(git -C "$repo" tag --points-at "$1" --list 'v[0-9]*')
+  done <<<"$tags"
   [[ -z $newest ]] || echo "$newest"
 }
 
@@ -135,8 +136,12 @@ date=$(TZ=UTC git -C "$repo" log -1 --format=%cd --date=format-local:%Y%m%d HEAD
 # The newest release the commit carries or follows on its first-parent line.
 # git describe names one tag, the commit's own first; a v-tag that is not a
 # release, such as v1.1, is excluded and the next one asked for.
+# --always distinguishes the expected no-matching-tag case (an object ID)
+# from a failed Git read, which must not look like a valid fallback version.
 excluded=()
-while tag=$(git -C "$repo" describe --tags --first-parent --abbrev=0 --match 'v[0-9]*' "${excluded[@]}" HEAD 2>/dev/null); do
+while :; do
+  tag=$(git -C "$repo" describe --always --tags --first-parent --abbrev=0 --match 'v[0-9]*' "${excluded[@]}" HEAD)
+  [[ "$tag" == v[0-9]* ]] || break
   base=$(newest_release "$tag^{commit}")
   if [[ -n $base ]]; then
     count=$(git -C "$repo" rev-list --count --first-parent "$tag..HEAD")
@@ -145,4 +150,5 @@ while tag=$(git -C "$repo" describe --tags --first-parent --abbrev=0 --match 'v[
   fi
   excluded+=(--exclude "$tag")
 done
-echo "0~dev$date.$(git -C "$repo" rev-list --count --first-parent HEAD)+g$commit"
+count=$(git -C "$repo" rev-list --count --first-parent HEAD)
+echo "0~dev$date.$count+g$commit"

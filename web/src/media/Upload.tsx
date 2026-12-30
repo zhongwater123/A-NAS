@@ -19,8 +19,9 @@ import {
 } from "lucide-react";
 import { CSSProperties, DragEvent, FormEvent, ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
-import type { FileEntry } from "../api.generated";
-import { createDirectory, listEntries } from "../files/api";
+import { dropReadMessage } from "../api/errorMessages";
+import { createDirectory } from "../files/api";
+import { usePickerEntries, visibleFolders } from "../files/usePickerEntries";
 import { formatBytes } from "../lib/bytes";
 import { spaceLabel } from "../lib/spaces";
 import type { Category, LibraryKind, MediaLibrary } from "./api";
@@ -32,8 +33,8 @@ import {
   acceptedTypes,
   type Destination,
   type FileRole,
-  pickedFromDrop,
   pickedFromList,
+  readMediaDrop,
   type UploadItem,
   type Uploads,
 } from "./uploads";
@@ -202,9 +203,10 @@ export function UploadDialog({
   const root = roots.find((folder) => folder.entryId === rootId) ?? roots[0];
   const [trail, setTrail] = useState<{ id: string; name: string }[]>([]);
   const [browsing, setBrowsing] = useState(false);
-  const [folders, setFolders] = useState<FileEntry[]>();
   const [naming, setNaming] = useState<string>();
-  const [error, setError] = useState("");
+  const [operationError, setError] = useState("");
+  const [dropUnreadable, setDropUnreadable] = useState(false);
+  const pickerRevision = useRef(0);
   const [over, setOver] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
@@ -217,32 +219,9 @@ export function UploadDialog({
 
   // Libraries are polled, so the listing follows the space, not the object.
   const spaceId = library?.spaceId ?? "";
-  // Each folder browsed shows nothing until its own folders arrive.
-  const browsed = browsing && spaceId && parentId ? JSON.stringify([spaceId, parentId]) : "";
-  const [browsedBefore, setBrowsedBefore] = useState(browsed);
-  if (browsedBefore !== browsed) {
-    setBrowsedBefore(browsed);
-    if (browsed) setFolders(undefined);
-  }
-  useEffect(() => {
-    if (!browsing || !spaceId || !parentId) return;
-    let live = true;
-    listEntries(spaceId, parentId).then(
-      (items) => {
-        if (live) setFolders(items.filter((item) => item.kind === "directory" && !item.name.startsWith(".")));
-      },
-      (caught) => {
-        if (live) {
-          setFolders([]);
-          setError(messageOf(caught));
-        }
-      },
-    );
-    return () => {
-      live = false;
-    };
-  }, [browsing, spaceId, parentId]);
-
+  const listing = usePickerEntries(browsing && parentId ? spaceId : "", parentId, visibleFolders);
+  const folders = listing.data;
+  const error = operationError || (listing.error ? messageOf(listing.error) : "");
   const items = uploads.items;
   const ready = items.filter((item) => item.state === "ready");
   const readyBytes = ready.reduce((sum, item) => sum + item.file.size, 0);
@@ -290,8 +269,27 @@ export function UploadDialog({
     if (!hasFiles(event)) return;
     event.preventDefault();
     setOver(false);
-    if (!library) return;
-    void pickedFromDrop(event.dataTransfer).then(uploads.add);
+    const element = dialog.current;
+    if (!library || !element) return;
+    // A related drop does not answer an earlier unreadable batch. A file
+    // picked explicitly can clear its warning, even if the callback is late.
+    const revision = pickerRevision.current;
+    readMediaDrop(
+      event.dataTransfer,
+      (files) => {
+        if (dialog.current === element) uploads.add(files);
+      },
+      () => {
+        if (dialog.current === element && pickerRevision.current === revision) setDropUnreadable(true);
+      },
+    );
+  };
+  const pick = (files: FileList | null) => {
+    const chosen = pickedFromList(files);
+    if (!chosen.length) return;
+    pickerRevision.current++;
+    setDropUnreadable(false);
+    uploads.add(chosen);
   };
 
   let summary: ReactNode;
@@ -458,7 +456,7 @@ export function UploadDialog({
               {browsing && (
                 <div className={styles.mcPicker}>
                   <div className={`${styles.mcPickerList} ${styles.short}`} role="list" aria-label="子文件夹">
-                    {!folders ? (
+                    {listing.isError ? null : !folders ? (
                       <span className={`${styles.mcSpinner} ${styles.small}`} />
                     ) : (
                       folders.map((entry) => (
@@ -547,7 +545,7 @@ export function UploadDialog({
                 hidden
                 aria-label="选择要上传的文件"
                 onChange={(event) => {
-                  uploads.add(pickedFromList(event.target.files));
+                  pick(event.target.files);
                   event.target.value = "";
                 }}
               />
@@ -562,7 +560,7 @@ export function UploadDialog({
                 hidden
                 aria-label="选择要上传的文件夹"
                 onChange={(event) => {
-                  uploads.add(pickedFromList(event.target.files));
+                  pick(event.target.files);
                   event.target.value = "";
                 }}
               />
@@ -647,6 +645,11 @@ export function UploadDialog({
               {(library.kind === "mixed" && mixedHints[scope]) || hints[library.kind]}
             </p>
           </div>
+        )}
+        {dropUnreadable && (
+          <p className={styles.mcFormError} role="alert">
+            {dropReadMessage}，请用“选择文件”或“选择文件夹”重选。
+          </p>
         )}
         {error && (
           <p className={styles.mcFormError} role="alert">

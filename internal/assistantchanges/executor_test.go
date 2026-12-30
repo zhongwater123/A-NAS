@@ -106,6 +106,23 @@ func (f *fixture) approve(submission string) string {
 
 const editPlan = `{"summary":"计划加一项","operations":[{"op":"write","path":"/nas/个人空间/计划.md","source":"/nas/助手/待确认/计划.md"}]}`
 
+func TestRecentDistinguishesAnUnreadableLedgerFromNoChanges(t *testing.T) {
+	f := newFixture(t)
+	if got := f.exec.Recent("alice"); got != "最近没有更改。" {
+		t.Fatalf("no ledger: %q", got)
+	}
+	dir := filepath.Join(f.exec.Root, "alice")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "changes.json"), []byte("[{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.exec.Recent("alice"); !strings.Contains(got, "暂时无法读取最近更改") {
+		t.Fatalf("damaged ledger: %q", got)
+	}
+}
+
 func TestAnApprovedWriteIsAppliedOnceFromTheCopyTheMemberSaw(t *testing.T) {
 	f := newFixture(t)
 	f.put("assistant/alice/files/待确认/计划.md", "# 计划\n- 买菜\n- 买牛奶\n")

@@ -33,9 +33,26 @@ replace() {
     rm -f -- "$1.incoming"
     return 1
   fi
-  chmod "$2" "$1.incoming"
-  mv -f -- "$1.incoming" "$1"
+  if ! chmod "$2" "$1.incoming" || ! mv -fT -- "$1.incoming" "$1"; then
+    rm -f -- "$1.incoming"
+    fail "Could not replace $1"
+    return 1
+  fi
 }
+
+# Keep the administrator's site before replacing it. Both paths are on the
+# same filesystem: a failed copy leaves only private staging, and publishing
+# by link never overwrites a backup that appeared since the check.
+backup_caddy() (
+  if [[ -e "$site.before-a-nas" ]]; then
+    [[ -f "$site.before-a-nas" && ! -L "$site.before-a-nas" ]]
+    return
+  fi
+  stage=$(mktemp -d /etc/caddy/.a-nas-backup.XXXXXX) || return 1
+  trap 'rm -rf -- "$stage"' EXIT
+  cp -p -- "$site" "$stage/Caddyfile" || return 1
+  ln -T -- "$stage/Caddyfile" "$site.before-a-nas"
+)
 
 install -d -o root -g a-nas -m 0750 /etc/a-nas
 if ! grep -Eqx 'SEARXNG_SECRET=[0-9a-f]{64}' /etc/a-nas/search.env 2>/dev/null; then
@@ -76,26 +93,29 @@ fi
 # Caddy serves the LAN Web entry (ADR 0012); a-nas-host depends on it. Turning
 # Caddy off (systemctl disable --now caddy) turns the entry off: its site here
 # stays current, and nothing here starts Caddy.
-if command -v caddy >/dev/null; then
-  install -d -o root -g root -m 0755 /etc/caddy
-  # Keep the administrator's own configuration the first time A-NAS replaces it.
-  if [[ -f /etc/caddy/Caddyfile && ! -e /etc/caddy/Caddyfile.before-a-nas ]] &&
-    ! grep -Fqx '# Managed by A-NAS.' /etc/caddy/Caddyfile; then
-    cp -p /etc/caddy/Caddyfile /etc/caddy/Caddyfile.before-a-nas
-  fi
+render_caddy() {
   if "$internet"; then
     sed -e "s|@INTERNET_HOST@|$internet_host|g" -e "s|@TUNNEL_ADDRESS@|$tunnel_address|g" \
-      -e "s|@RELAY_ADDRESS@|$relay_address|g" "$share/Caddyfile.internet" >/etc/caddy/Caddyfile.incoming
+      -e "s|@RELAY_ADDRESS@|$relay_address|g" "$share/Caddyfile.internet"
   else
-    cp -- "$share/Caddyfile" /etc/caddy/Caddyfile.incoming
+    cat -- "$share/Caddyfile"
   fi
-  if ! caddy validate --adapter caddyfile --config /etc/caddy/Caddyfile.incoming >/dev/null 2>&1; then
-    rm -f -- /etc/caddy/Caddyfile.incoming
-    fail "Caddy's A-NAS site does not validate; /etc/caddy/Caddyfile stays as it was"
-  elif replace /etc/caddy/Caddyfile 0644; then
-    # Caddy not yet started reads the new file when it starts. Caddy is
-    # ordered after this service, so a job for it waits until this one ends:
-    # --no-block queues it instead of waiting for it here.
+}
+
+if command -v caddy >/dev/null; then
+  site=/etc/caddy/Caddyfile
+  if ! install -d -o root -g root -m 0755 /etc/caddy; then
+    fail "Could not prepare /etc/caddy"
+  elif [[ -f "$site" && $(head -n 1 -- "$site") != '# Managed by A-NAS.' ]] && ! backup_caddy; then
+    fail "Could not save $site.before-a-nas; $site stays as it was"
+  elif ! rm -f -- "$site.incoming" || ! render_caddy >"$site.incoming"; then
+    rm -f -- "$site.incoming"
+    fail "Could not generate the Caddy site; $site stays as it was"
+  elif ! caddy validate --adapter caddyfile --config "$site.incoming" >/dev/null 2>&1; then
+    rm -f -- "$site.incoming"
+    fail "Caddy's A-NAS site does not validate; $site stays as it was"
+  elif replace "$site" 0644; then
+    # Caddy is ordered after this service. Queue its job without waiting.
     systemctl --no-block try-reload-or-restart caddy.service || fail "Caddy did not take its new site; see journalctl -u caddy"
   fi
 fi

@@ -3,7 +3,7 @@
 // both. Every key carries the account: a page signed in as someone else
 // never shows what the last account read, and what another account read is
 // dropped as soon as this one reads.
-import { QueryClient, useMutation, useQuery } from "@tanstack/react-query";
+import { QueryClient, useMutation, useMutationState, useQuery } from "@tanstack/react-query";
 import { useEffect } from "react";
 
 import { APIError } from "../api/client";
@@ -13,6 +13,7 @@ import {
   listTodoOwners,
   listTodoReminders,
   listTodos,
+  listTodosForEdit,
   type Todo,
   type TodoOwner,
   type TodoReminder,
@@ -43,6 +44,7 @@ const keys = {
   list: (account: string) => ["todos", account, "list"] as const,
   owners: (account: string) => ["todos", account, "owners"] as const,
   reminders: (account: string) => ["todos", account, "reminders"] as const,
+  acknowledge: (account: string) => ["todos", account, "acknowledge"] as const,
 };
 
 const noReminders: TodoReminder[] = [];
@@ -86,25 +88,45 @@ export function useTodoReminders(account: string): TodoReminder[] {
     { queryKey: keys.reminders(account), queryFn: ({ signal }) => listTodoReminders(signal), ...dueRefetch },
     todoClient,
   );
+  const pending = useMutationState(
+    {
+      filters: { mutationKey: keys.acknowledge(account), exact: true, status: "pending" },
+      // Only useAcknowledgeReminders writes mutations under this key.
+      select: (mutation) => mutation.state.variables as string[],
+    },
+    todoClient,
+  );
   if (query.error instanceof APIError && query.error.status === 401) return noReminders;
-  return query.data ?? noReminders;
+  const reminders = query.data ?? noReminders;
+  if (!pending.length) return reminders;
+  const hiddenKeys = new Set(pending.flat());
+  return reminders.filter((reminder) => !hiddenKeys.has(reminder.key));
 }
 
-/** 知道了: takes the reminders away at once, and reads them again once the server answered. */
+/** 知道了: hide pending keys in both views, and remove only confirmed keys from the list. */
 export function useAcknowledgeReminders(account: string) {
+  const key = keys.reminders(account);
   return useMutation(
     {
+      mutationKey: keys.acknowledge(account),
+      // The local NAS may still be reachable. Never queue this acknowledgement
+      // for a later connection, when another account could be signed in.
+      networkMode: "always",
       mutationFn: (acknowledged: string[]) => acknowledgeTodoReminders(acknowledged),
-      onMutate: async (acknowledged) => {
-        const key = keys.reminders(account);
-        // A read already on its way may have left before this; it is dropped,
-        // or it would bring back what was just acknowledged.
+      onSuccess: async (_result, acknowledged) => {
+        // A read already on its way may have left before the confirmation.
         await todoClient.cancelQueries({ queryKey: key });
+        // A cache write would clear a 401 already reported by a newer read.
+        const error = todoClient.getQueryState(key)?.error;
+        if (error instanceof APIError && error.status === 401) return;
         todoClient.setQueryData<TodoReminder[]>(key, (current) =>
           current?.filter((reminder) => !acknowledged.includes(reminder.key)),
         );
       },
-      onSettled: () => todoClient.invalidateQueries({ queryKey: keys.reminders(account) }),
+      onSettled: () => {
+        // A failed write reveals its reminders without waiting for this read.
+        void todoClient.invalidateQueries({ queryKey: key });
+      },
     },
     todoClient,
   );
@@ -132,6 +154,35 @@ export function changedTodo(account: string, todo: Todo): void {
 /** Reads the list again, as when someone else changed a to-do first. */
 export function readListAgain(account: string): Promise<void> {
   return todoClient.invalidateQueries({ queryKey: keys.list(account) });
+}
+
+// Conflict recovery must not join a read that left before the rejected
+// edit. Unlike the ordinary list policy, this check makes one attempt.
+export async function readTodoEditList(account: string, current: () => boolean): Promise<Todo[] | undefined> {
+  const queryKey = keys.list(account);
+  await todoClient.cancelQueries({ queryKey, exact: true });
+  if (!current()) return undefined;
+  return todoClient.fetchQuery({
+    queryKey,
+    queryFn: ({ signal }) => listTodosForEdit(signal),
+    staleTime: 0,
+    retry: false,
+    networkMode: "always",
+  });
+}
+
+// A refused/vanished item must not return from a previous list read. Keep
+// any list access error in place rather than turning it into a cached empty.
+export function forgetUnreadableTodos(account: string, id?: string) {
+  const queryKey = keys.list(account);
+  void todoClient.cancelQueries({ queryKey, exact: true });
+  const query = todoClient.getQueryCache().find<Todo[]>({ queryKey, exact: true });
+  if (query?.state.data) {
+    query.setState({
+      data: id === undefined ? undefined : query.state.data.filter((item) => item.id !== id),
+      dataUpdatedAt: id === undefined ? 0 : query.state.dataUpdatedAt,
+    });
+  }
 }
 
 /** Reads the account's to-dos and reminders again now, as when someone wakes the local console. */

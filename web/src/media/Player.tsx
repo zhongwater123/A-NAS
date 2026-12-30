@@ -107,6 +107,27 @@ export interface PlayRequest {
   restart?: boolean;
 }
 
+type ExitClockSignal = "metadata" | "playing";
+
+interface ExitClock {
+  source: string;
+  loadedSource: string;
+  offset: number;
+}
+
+interface ExitProgress {
+  request: PlayRequest;
+  clock?: ExitClock;
+  last: number;
+}
+
+function readExitClock(element: HTMLVideoElement | null, clock: ExitClock | undefined) {
+  if (!element || !clock || element.getAttribute("src") !== clock.source) return;
+  if (clock.loadedSource && element.currentSrc !== clock.loadedSource) return;
+  const position = clock.offset + element.currentTime;
+  return Number.isFinite(position) && position >= 0 ? position : undefined;
+}
+
 // useHeldFocus keeps the keyboard on the player. Its keys work only while
 // focus is inside it, and a control that goes away while focused, such as
 // the episode button while the next episode loads, leaves focus on the page;
@@ -158,6 +179,59 @@ function SkipIcon({ forward }: { forward?: boolean }) {
   );
 }
 
+type SubtitleTrack = VideoDetail["subtitles"][number];
+// SubtitleChoice is the subtitle someone picked, kept by what it is rather
+// than its ID, which differs between episodes: off, or a track's language,
+// name and whether it is a separate file.
+export type SubtitleChoice = "off" | Pick<SubtitleTrack, "language" | "label" | "external">;
+
+// languageOf reads a subtitle's language however it is written: a subtitle
+// file's zh-Hans or en, as the library names them, or the video's own chi or
+// eng, as FFmpeg reports them. Intl writes both the same way (zh, en); und,
+// an undetermined language, is none.
+function languageOf(tag?: string): { tag: string; language: string } | undefined {
+  if (!tag) return undefined;
+  let canonical = tag.toLowerCase();
+  try {
+    canonical = Intl.getCanonicalLocales(tag)[0];
+  } catch {
+    // Not a language tag; it can still match itself.
+  }
+  const language = canonical.split("-")[0];
+  return language === "und" ? undefined : { tag: canonical, language };
+}
+
+// subtitleFor picks the subtitle a video starts with: the one most like the
+// choice made on an earlier episode, else the video's default track or a
+// Chinese subtitle file beside it.
+export function subtitleFor(tracks: SubtitleTrack[], choice?: SubtitleChoice): string {
+  if (choice === "off") return "off";
+  if (choice) {
+    const wanted = languageOf(choice.language);
+    // The same tag (简体中文 for 简体中文) before the same language (any
+    // 中文). Among those the same name, as 繁体中文 beside 简体中文 or a full
+    // translation beside a forced one, and the same kind of source come
+    // first, the source before the name. A track without a language is known
+    // by its name.
+    const passes: ((track: SubtitleTrack) => boolean)[] = wanted
+      ? [
+          (track) => languageOf(track.language)?.tag === wanted.tag,
+          (track) => languageOf(track.language)?.language === wanted.language,
+        ]
+      : [(track) => track.label === choice.label];
+    for (const same of passes) {
+      const like = tracks.filter(same);
+      const beside = like.filter((track) => track.external === choice.external);
+      const named = (some: SubtitleTrack[]) => some.find((track) => track.label === choice.label);
+      const best = named(beside) ?? beside[0] ?? named(like) ?? like[0];
+      if (best) return best.id;
+    }
+  }
+  const preferred =
+    tracks.find((track) => track.default) ?? tracks.find((track) => track.external && track.language?.startsWith("zh"));
+  return preferred?.id ?? "off";
+}
+
 // Player plays one video over the media center. A converted stream cannot
 // seek, so the player restarts it at the new position and adds that offset
 // to the stream's own clock; positions it has already received play from
@@ -197,6 +271,8 @@ export function Player({
   const [muted, setMuted] = useState(false);
   const [rate, setRate] = useState(1);
   const [subtitle, setSubtitle] = useState("off");
+  // The subtitle picked in this player, which the next episode keeps.
+  const [subtitleChoice, setSubtitleChoice] = useState<SubtitleChoice>();
   const [cues, setCues] = useState<Cue[]>([]);
   const [menu, setMenu] = useState<MenuName>();
   const [panel, setPanel] = useState<PanelTab>();
@@ -225,11 +301,33 @@ export function Player({
   const lastSaved = useRef(0);
   // Only a video that actually played goes into the history.
   const started = useRef(false);
+  const latestVariant = useRef<AbortController | undefined>(undefined);
+  const exitSource = useRef<{ request: PlayRequest; signal: ExitClockSignal }>(undefined);
+  const exitProgress = useRef<ExitProgress>(undefined);
   const hideTimer = useRef(0);
 
   const converted = playback ? playback.mode !== "direct" : false;
   const duration = playback?.duration || detail?.duration || 0;
   const absolute = useCallback(() => (converted ? offset : 0) + (video.current?.currentTime ?? 0), [converted, offset]);
+
+  // Until another source of this request has a clock, keep the last actual
+  // position. Its offset belongs to that clock, not to a later decision.
+  const rememberExitPosition = () => {
+    const progress = exitProgress.current;
+    if (progress?.request !== request) return;
+    progress.last = readExitClock(video.current, progress.clock) ?? progress.last;
+  };
+  const acceptExitClock = (element: HTMLVideoElement) => {
+    if (!source || !playback || detail?.id !== request.videoId || exitSource.current?.request !== request) return;
+    // A held media event from a retiring source must not label its time as
+    // coming from the newly selected URL.
+    if (element.currentSrc && element.currentSrc !== element.src) return;
+    // During the skip debounce, events still belong to the retiring stream.
+    if (pendingSeek.current !== undefined) return;
+    const clock = { source, loadedSource: element.currentSrc, offset: converted ? offset : 0 };
+    const position = readExitClock(element, clock);
+    if (position !== undefined) exitProgress.current = { request, clock, last: position };
+  };
 
   // Another video starts without the last one's state.
   const [requestBefore, setRequestBefore] = useState(request);
@@ -274,6 +372,7 @@ export function Player({
       },
       onFallback: () => {
         if (feed.current !== next) return;
+        rememberExitPosition();
         next.close();
         feed.current = undefined;
         setSource(url);
@@ -285,7 +384,9 @@ export function Player({
   useEffect(() => () => feed.current?.close(), []);
 
   // begin points the video at a decision, starting at an absolute position.
-  const begin = (decision: Playback, start: number, play: boolean) => {
+  const begin = (decision: Playback, start: number, play: boolean, exitClockSignal: ExitClockSignal = "metadata") => {
+    rememberExitPosition();
+    exitSource.current = { request, signal: exitClockSignal };
     resumePlaying.current = play;
     setPlayback(decision);
     setWaiting(true);
@@ -315,10 +416,7 @@ export function Player({
     const start = !request.restart && saved && !saved.watched && saved.position > resumeFloor ? saved.position : 0;
     setDetail(value);
     setResumed(start > 0 ? start : undefined);
-    const preferred =
-      value.subtitles.find((track) => track.default) ??
-      value.subtitles.find((track) => track.external && track.language?.startsWith("zh"));
-    setSubtitle(preferred?.id ?? "off");
+    setSubtitle(subtitleFor(value.subtitles, subtitleChoice));
     begin(decision, start, true);
   });
   useEffect(() => {
@@ -327,6 +425,7 @@ export function Player({
     pendingSeek.current = undefined;
     fellBack.current = false;
     started.current = false;
+    exitProgress.current = undefined;
     lastSaved.current = 0;
     Promise.all([getVideo(request.videoId), getPlayback(request.videoId, { caps })]).then(
       ([value, decision]) => {
@@ -344,19 +443,22 @@ export function Player({
   const save = useCallback(
     (force = false) => {
       if (!detail || !playback || !started.current) return;
+      const progress = exitProgress.current;
+      if (progress?.request !== request) return;
       const now = Date.now();
       if (!force && now - lastSaved.current < saveEvery) return;
       lastSaved.current = now;
-      const position = absolute();
+      const position = readExitClock(video.current, progress.clock) ?? progress.last;
       if (position <= 0 && !force) return;
       saveProgress(detail.id, position, duration).then(onSaved, () => undefined);
     },
-    [detail, playback, absolute, duration, onSaved],
+    [detail, playback, request, duration, onSaved],
   );
 
-  // Save when the player closes or moves on to another episode.
+  // Read the current video's clock while the child ref is still attached.
+  // A passive cleanup would run after React cleared it.
   const saveOnClose = useEffectEvent(() => save(true));
-  useEffect(() => () => saveOnClose(), []);
+  useLayoutEffect(() => () => saveOnClose(), []);
   // The control that moved on, a panel's episode or the countdown's button,
   // goes away with the video, so the player keeps the keyboard itself.
   const go = (videoId: string) => {
@@ -390,23 +492,27 @@ export function Player({
   const seek = (target: number, settle = 0) => {
     const element = video.current;
     if (!element || !playback) return;
+    latestVariant.current?.abort();
     target = Math.max(0, Math.min(duration ? duration - 1 : target, target));
     setCountdown(undefined);
     setTime(target);
-    if (!converted) {
-      if (!buffered(element, target)) setJump(target);
-      element.currentTime = target;
-      return;
-    }
     window.clearTimeout(restart.current);
-    const local = target - offset;
-    if (local >= 0 && buffered(element, local)) {
+    const local = converted ? target - offset : target;
+    const available = local >= 0 && buffered(element, local);
+    // A deliberate seek (including restart) wins even while paused on a
+    // replacement source that has metadata but no trusted clock yet.
+    if (!converted || available) {
+      // Metadata may arrive after the seek. It must not restore a stale start.
+      pendingStart.current = 0;
       pendingSeek.current = undefined;
-      setJump(undefined);
+      setJump(available ? undefined : target);
       element.currentTime = local;
+      if (started.current && readExitClock(element, exitProgress.current?.clock) === undefined)
+        exitProgress.current = { request, last: target };
       return;
     }
     pendingSeek.current = target;
+    if (started.current) exitProgress.current = { request, last: target };
     setJump(target);
     const playing = !element.paused || resumePlaying.current;
     restart.current = window.setTimeout(() => {
@@ -418,21 +524,35 @@ export function Player({
   // Where the next skip starts: a pending seek's target, or the picture.
   const position = () => pendingSeek.current ?? absolute();
 
+  // Only the newest settings decision for this playback request can change the player.
+  useLayoutEffect(
+    () => () => {
+      latestVariant.current?.abort();
+    },
+    [request],
+  );
+
   const reconfigure = async (options: { audio?: number; quality?: Quality }) => {
     if (!detail || !playback) return;
+    latestVariant.current?.abort();
+    const variant = new AbortController();
+    latestVariant.current = variant;
     const position = absolute();
-    const playing = !(video.current?.paused ?? true);
     setMenu(undefined);
     try {
       const decision = await getPlayback(detail.id, {
+        signal: variant.signal,
         caps,
         audio: options.audio ?? playback.audio,
         quality: options.quality ?? playback.quality,
       });
+      if (variant.signal.aborted) return;
       holdFrame();
-      begin(decision, position, playing);
+      // The old stream can play past the captured position while this
+      // decision is pending. Metadata alone does not show the new picture.
+      begin(decision, position, video.current?.paused === false, "playing");
     } catch (caught) {
-      setFailure(messageOf(caught));
+      if (!variant.signal.aborted) setFailure(messageOf(caught));
     }
   };
 
@@ -526,6 +646,7 @@ export function Player({
         element.currentTime = pendingStart.current;
         pendingStart.current = 0;
       }
+      if (started.current && exitSource.current?.signal === "metadata") acceptExitClock(element);
       if (resumePlaying.current)
         playSafely(element, () => {
           setPaused(true);
@@ -537,6 +658,7 @@ export function Player({
       const element = video.current;
       if (!element) return;
       if (scrub === undefined && pendingSeek.current === undefined) setTime(absolute());
+      rememberExitPosition();
       readRanges();
       if (!element.paused) save();
     },
@@ -561,6 +683,7 @@ export function Player({
     onWaiting: () => setWaiting(true),
     onPlaying: () => {
       started.current = true;
+      if (video.current) acceptExitClock(video.current);
       setWaiting(false);
       setFrozen(false);
       if (pendingSeek.current === undefined) setJump(undefined);
@@ -1130,6 +1253,10 @@ export function Player({
                   aria-checked={track.id === subtitle}
                   onClick={() => {
                     setSubtitle(track.id);
+                    const picked = detail.subtitles.find((item) => item.id === track.id);
+                    setSubtitleChoice(
+                      picked ? { language: picked.language, label: picked.label, external: picked.external } : "off",
+                    );
                     setMenu(undefined);
                   }}
                 >

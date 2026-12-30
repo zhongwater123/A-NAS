@@ -570,9 +570,24 @@ func TestPlaylistsBelongToTheirMember(t *testing.T) {
 			t.Fatalf("unexpected playlist: %s", list.ID)
 		}
 	}
-	name, order := "Evening", []string{b, a}
-	if playlist, err = f.library.UpdatePlaylist(f.ctx, f.admin, playlist.ID, music.PlaylistChange{Name: &name, TrackIDs: &order}); err != nil || playlist.Name != "Evening" || playlist.TrackIDs[0] != b {
+	name, order, read := "Evening", []string{b, a}, playlist.UpdatedAt
+	if playlist, err = f.library.UpdatePlaylist(f.ctx, f.admin, playlist.ID, music.PlaylistChange{Name: &name, TrackIDs: &order, UpdatedAt: &read}); err != nil || playlist.Name != "Evening" || playlist.TrackIDs[0] != b {
 		t.Fatalf("update = %+v, %v", playlist, err)
+	}
+	// A window that read the list before a song was added must not drop it.
+	if playlist, err = f.library.AddToPlaylist(f.ctx, f.admin, playlist.ID, []string{a}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.library.UpdatePlaylist(f.ctx, f.admin, playlist.ID, music.PlaylistChange{TrackIDs: &order, UpdatedAt: &read}); !errors.Is(err, music.ErrPlaylistChanged) {
+		t.Errorf("an order made from an older list: %v", err)
+	}
+	if _, err := f.library.UpdatePlaylist(f.ctx, f.admin, playlist.ID, music.PlaylistChange{TrackIDs: &order}); !errors.Is(err, music.ErrInvalid) {
+		t.Errorf("an order that does not say what it was made from: %v", err)
+	}
+	if lists, _ := f.library.Playlists(f.ctx, f.admin); !slices.ContainsFunc(lists, func(list music.Playlist) bool {
+		return list.ID == playlist.ID && slices.Equal(list.TrackIDs, []string{b, a, a})
+	}) {
+		t.Errorf("the refused order changed the playlist: %+v", lists)
 	}
 	if _, err := f.library.UpdatePlaylist(f.ctx, f.member, playlist.ID, music.PlaylistChange{Name: &name}); !errors.Is(err, music.ErrNotFound) {
 		t.Errorf("member changed another member's playlist: %v", err)

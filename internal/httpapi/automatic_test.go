@@ -64,7 +64,8 @@ var unaskedPaths = func() *regexp.Regexp {
 // unaskable are operations the tool is sent to and cannot make a request
 // for, and why.
 var unaskable = map[string]string{
-	"PATCH /api/v1/uploads/{transferId}": "its body is application/offset+octet-stream, which the tool has no way to write",
+	"PATCH /api/v1/uploads/{transferId}":      "its body is application/offset+octet-stream, which the tool has no way to write",
+	"PATCH /api/v1/photos/uploads/{uploadId}": "its body is application/offset+octet-stream, which the tool has no way to write",
 }
 
 // maxAnswer is the longest body the proxy holds to check; a longer one, and a

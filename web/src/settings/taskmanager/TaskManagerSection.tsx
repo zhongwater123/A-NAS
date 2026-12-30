@@ -11,10 +11,21 @@ import {
   Search,
   Thermometer,
 } from "lucide-react";
-import { type CSSProperties, type ReactNode, useId, useRef, useState } from "react";
+import {
+  type CSSProperties,
+  type Dispatch,
+  memo,
+  type ReactNode,
+  type SetStateAction,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { formatBytes, formatRate } from "../../lib/bytes";
-import { useHistory, useSnapshot } from "../../ui/useSnapshot";
+import { useSnapshot } from "../../ui/useSnapshot";
 import { useWindowShown } from "../../ui/useWindowShown";
 import { Banner, PageHeader } from "../parts";
 import styles from "../settings.module.css";
@@ -49,11 +60,20 @@ const availabilityText: Record<Exclude<Availability, "available">, string> = {
 
 export function TaskManagerSection() {
   const [section, setSection] = useState("设备运行状态");
+  const [deviceTab, setDeviceTab] = useState<DeviceTab>("总览");
+  const [deviceHistory, rememberHistory] = useState<readonly DeviceSample[]>([]);
+  const [tasks, setTasks] = useState<TaskControls>(defaultTaskControls);
+  // The opening owns only the device trend and the user's choices. The
+  // active board alone owns its snapshot, request and rendered details.
   return (
     <>
       <PageHeader title="任务管理器" />
       <Choices label="任务管理器板块" items={["设备运行状态", "服务与进程"]} value={section} onChange={setSection} />
-      {section === "设备运行状态" ? <DevicePanel /> : <TasksPanel />}
+      {section === "设备运行状态" ? (
+        <DevicePanel tab={deviceTab} setTab={setDeviceTab} remembered={deviceHistory} remember={rememberHistory} />
+      ) : (
+        <TasksPanel controls={tasks} setControls={setTasks} />
+      )}
     </>
   );
 }
@@ -117,11 +137,30 @@ function AvailabilityNote({ status }: { status: Availability }) {
     </p>
   );
 }
-function DevicePanel() {
+function DevicePanel({
+  tab,
+  setTab,
+  remembered,
+  remember,
+}: {
+  tab: DeviceTab;
+  setTab: (tab: DeviceTab) => void;
+  remembered: readonly DeviceSample[];
+  remember: (history: readonly DeviceSample[]) => void;
+}) {
   const root = useRef<HTMLElement>(null);
   const view = useSnapshot(readDevice, useWindowShown(root));
-  const history = useHistory(view.data);
-  const [tab, setTab] = useState<DeviceTab>("总览");
+  const data = view.data;
+  const history = useMemo(
+    () =>
+      data && data.observedAt !== remembered.at(-1)?.observedAt
+        ? [...remembered, deviceSample(data)].slice(-60)
+        : remembered,
+    [data, remembered],
+  );
+  useEffect(() => {
+    if (history !== remembered) remember(history);
+  }, [history, remember, remembered]);
   return (
     <section ref={root} className={styles.tmPanel} aria-label="设备运行状态">
       <Choices label="设备资源" items={deviceTabs} value={tab} onChange={setTab} />
@@ -152,13 +191,53 @@ function aggregate(data: DeviceSnapshot, kind: "receive" | "transmit" | "read" |
   );
   return values.some((value) => value === null) ? null : values.reduce<number>((sum, value) => sum + value!, 0);
 }
-function DeviceDetails({ tab, data, history }: { tab: DeviceTab; data: DeviceSnapshot; history: DeviceSnapshot[] }) {
+// Unlike the live snapshot, these points need only the values that the charts
+// draw. A device's present labels, metadata and sensor groups are not history.
+function deviceSample(data: DeviceSnapshot) {
+  const acceleratorUsage = (items: DeviceSnapshot["gpu"]["items"]) =>
+    items.map(({ id, usagePercent }) => ({ id, usagePercent }));
+  return {
+    observedAt: data.observedAt,
+    time: Date.parse(data.observedAt),
+    cpu: data.cpu.usagePercent,
+    cpuTemperature: data.cpu.temperature?.celsius ?? null,
+    memory: memoryPercent(data),
+    receive: aggregate(data, "receive"),
+    transmit: aggregate(data, "transmit"),
+    read: aggregate(data, "read"),
+    write: aggregate(data, "write"),
+    gpu: acceleratorUsage(data.gpu.items),
+    npu: acceleratorUsage(data.npu.items),
+    network: data.network.items.map(({ id, receiveBytesPerSecond, transmitBytesPerSecond }) => ({
+      id,
+      receiveBytesPerSecond,
+      transmitBytesPerSecond,
+    })),
+    disks: data.disks.items.map(({ id, readBytesPerSecond, writeBytesPerSecond }) => ({
+      id,
+      readBytesPerSecond,
+      writeBytesPerSecond,
+    })),
+  };
+}
+type DeviceSample = ReturnType<typeof deviceSample>;
+
+const DeviceDetails = memo(function DeviceDetails({
+  tab,
+  data,
+  history,
+}: {
+  tab: DeviceTab;
+  data: DeviceSnapshot;
+  history: readonly DeviceSample[];
+}) {
+  const times = history.map((point) => point.time);
   const cpu = (
     <Metric
       title="CPU 使用率"
       value={percent(data.cpu.usagePercent)}
-      times={history.map((point) => Date.parse(point.observedAt))}
-      values={history.map((point) => point.cpu.usagePercent)}
+      times={times}
+      values={history.map((point) => point.cpu)}
       max={100}
       icon={<Cpu />}
       detail={`${data.cpu.logicalCores} 个逻辑核心`}
@@ -169,8 +248,8 @@ function DeviceDetails({ tab, data, history }: { tab: DeviceTab; data: DeviceSna
       title="内存使用率"
       tone="violet"
       value={percent(memoryPercent(data))}
-      times={history.map((point) => Date.parse(point.observedAt))}
-      values={history.map(memoryPercent)}
+      times={times}
+      values={history.map((point) => point.memory)}
       max={100}
       icon={<MemoryStick />}
       detail={`${size(data.memory.usedBytes)} / ${size(data.memory.totalBytes)}`}
@@ -189,10 +268,10 @@ function DeviceDetails({ tab, data, history }: { tab: DeviceTab; data: DeviceSna
             secondary={{
               label: "发送",
               value: rate(aggregate(data, "transmit")),
-              values: history.map((point) => aggregate(point, "transmit")),
+              values: history.map((point) => point.transmit),
             }}
-            times={history.map((point) => Date.parse(point.observedAt))}
-            values={history.map((point) => aggregate(point, "receive"))}
+            times={times}
+            values={history.map((point) => point.receive)}
             icon={<NetworkIcon />}
             tone="teal"
             detail={data.network.status === "partial" ? "数据不完整" : undefined}
@@ -204,10 +283,10 @@ function DeviceDetails({ tab, data, history }: { tab: DeviceTab; data: DeviceSna
             secondary={{
               label: "写入",
               value: rate(aggregate(data, "write")),
-              values: history.map((point) => aggregate(point, "write")),
+              values: history.map((point) => point.write),
             }}
-            times={history.map((point) => Date.parse(point.observedAt))}
-            values={history.map((point) => aggregate(point, "read"))}
+            times={times}
+            values={history.map((point) => point.read)}
             icon={<HardDrive />}
             tone="amber"
             detail={data.disks.status === "partial" ? "数据不完整" : undefined}
@@ -261,8 +340,8 @@ function DeviceDetails({ tab, data, history }: { tab: DeviceTab; data: DeviceSna
           title="CPU 温度"
           tone="rose"
           value={celsius(data.cpu.temperature)}
-          times={history.map((point) => Date.parse(point.observedAt))}
-          values={history.map((point) => point.cpu.temperature?.celsius ?? null)}
+          times={times}
+          values={history.map((point) => point.cpuTemperature)}
           max={100}
           scale="0–100 °C"
           icon={<Thermometer />}
@@ -301,20 +380,18 @@ function DeviceDetails({ tab, data, history }: { tab: DeviceTab; data: DeviceSna
               <Metric
                 title="接收速度"
                 value={rate(item.receiveBytesPerSecond)}
-                times={history.map((point) => Date.parse(point.observedAt))}
+                times={times}
                 values={history.map(
-                  (point) =>
-                    point.network.items.find((network) => network.id === item.id)?.receiveBytesPerSecond ?? null,
+                  (point) => point.network.find((network) => network.id === item.id)?.receiveBytesPerSecond ?? null,
                 )}
                 detail={`累计接收 ${size(item.receiveBytes)}`}
               />
               <Metric
                 title="发送速度"
                 value={rate(item.transmitBytesPerSecond)}
-                times={history.map((point) => Date.parse(point.observedAt))}
+                times={times}
                 values={history.map(
-                  (point) =>
-                    point.network.items.find((network) => network.id === item.id)?.transmitBytesPerSecond ?? null,
+                  (point) => point.network.find((network) => network.id === item.id)?.transmitBytesPerSecond ?? null,
                 )}
                 detail={`累计发送 ${size(item.transmitBytes)}`}
               />
@@ -346,17 +423,17 @@ function DeviceDetails({ tab, data, history }: { tab: DeviceTab; data: DeviceSna
             <Metric
               title="读取速度"
               value={rate(item.readBytesPerSecond)}
-              times={history.map((point) => Date.parse(point.observedAt))}
+              times={times}
               values={history.map(
-                (point) => point.disks.items.find((disk) => disk.id === item.id)?.readBytesPerSecond ?? null,
+                (point) => point.disks.find((disk) => disk.id === item.id)?.readBytesPerSecond ?? null,
               )}
             />
             <Metric
               title="写入速度"
               value={rate(item.writeBytesPerSecond)}
-              times={history.map((point) => Date.parse(point.observedAt))}
+              times={times}
               values={history.map(
-                (point) => point.disks.items.find((disk) => disk.id === item.id)?.writeBytesPerSecond ?? null,
+                (point) => point.disks.find((disk) => disk.id === item.id)?.writeBytesPerSecond ?? null,
               )}
             />
           </div>
@@ -364,7 +441,7 @@ function DeviceDetails({ tab, data, history }: { tab: DeviceTab; data: DeviceSna
       ))}
     </>
   );
-}
+});
 function ResourceTitle({ title, detail, aside }: { title: string; detail: string; aside?: ReactNode }) {
   return (
     <header className={styles.tmResourceTitle}>
@@ -451,9 +528,10 @@ function Accelerators({
 }: {
   kind: "gpu" | "npu";
   data: DeviceSnapshot;
-  history: DeviceSnapshot[];
+  history: readonly DeviceSample[];
 }) {
   const group = data[kind];
+  const times = history.map((point) => point.time);
   return (
     <>
       <AvailabilityNote status={group.status} />
@@ -463,10 +541,8 @@ function Accelerators({
           <Metric
             title={`${kind.toUpperCase()} 使用率`}
             value={percent(item.usagePercent)}
-            times={history.map((point) => Date.parse(point.observedAt))}
-            values={history.map(
-              (point) => point[kind].items.find((device) => device.id === item.id)?.usagePercent ?? null,
-            )}
+            times={times}
+            values={history.map((point) => point[kind].find((device) => device.id === item.id)?.usagePercent ?? null)}
             max={100}
             detail={item.usagePercent === null ? acceleratorMissing(item.usageStatus) : undefined}
           />
@@ -630,10 +706,26 @@ const columns = [
   { key: "writeBytesPerSecond", label: "硬盘写入速度", format: rate },
 ] as const;
 type SortKey = (typeof columns)[number]["key"];
-function TasksPanel() {
+const taskKinds = ["运行中的服务", "进程"] as const;
+type TaskKind = (typeof taskKinds)[number];
+type TaskControls = {
+  kind: TaskKind;
+  query: string;
+  sort: { key: SortKey; descending: boolean };
+};
+const defaultTaskControls: TaskControls = {
+  kind: "运行中的服务",
+  query: "",
+  sort: { key: "cpuPercent", descending: true },
+};
+type SetTaskControls = Dispatch<SetStateAction<TaskControls>>;
+function TasksPanel({ controls, setControls }: { controls: TaskControls; setControls: SetTaskControls }) {
   const root = useRef<HTMLElement>(null);
   const view = useSnapshot(readTasks, useWindowShown(root));
-  const [kind, setKind] = useState("运行中的服务");
+  const { kind } = controls;
+  const changeKind = (next: TaskKind) => {
+    setControls((current) => (current.kind === next ? current : { ...defaultTaskControls, kind: next }));
+  };
   return (
     <section ref={root} className={styles.tmPanel} aria-label="服务与进程">
       {!view.data ? (
@@ -671,10 +763,11 @@ function TasksPanel() {
           </div>
           <TaskTable
             icons={view.data.icons}
-            navigation={<Choices label="任务列表" items={["运行中的服务", "进程"]} value={kind} onChange={setKind} />}
+            navigation={<Choices label="任务列表" items={taskKinds} value={kind} onChange={changeKind} />}
             key={kind}
             group={kind === "进程" ? view.data.processes : view.data.services}
-            processes={kind === "进程"}
+            controls={controls}
+            setControls={setControls}
           />
         </>
       )}
@@ -683,17 +776,19 @@ function TasksPanel() {
 }
 function TaskTable({
   group,
-  processes,
+  controls,
+  setControls,
   navigation,
   icons,
 }: {
   group: Group<Task>;
-  processes: boolean;
+  controls: TaskControls;
+  setControls: SetTaskControls;
   navigation: ReactNode;
   icons?: Record<string, string>;
 }) {
-  const [query, setQuery] = useState("");
-  const [sort, setSort] = useState<{ key: SortKey; descending: boolean }>({ key: "cpuPercent", descending: true });
+  const { kind, query, sort } = controls;
+  const processes = kind === "进程";
   const needle = query.trim().toLocaleLowerCase();
   const rows = group.items
     .filter(
@@ -718,7 +813,10 @@ function TaskTable({
             aria-label={processes ? "搜索进程名称或 PID" : "搜索服务名称"}
             placeholder={processes ? "搜索名称或 PID" : "搜索服务名称"}
             value={query}
-            onChange={(event) => setQuery(event.target.value)}
+            onChange={(event) => {
+              const query = event.target.value;
+              setControls((current) => ({ ...current, query }));
+            }}
           />
         </label>
         <span>{readable ? `${rows.length} / ${group.items.length} 项` : "数量不可用"}</span>
@@ -745,9 +843,12 @@ function TaskTable({
                     <button
                       title={column.key === "cpuPercent" ? "以整机 CPU 总容量为 100%" : undefined}
                       onClick={() =>
-                        setSort((previous) => ({
-                          key: column.key,
-                          descending: previous.key === column.key ? !previous.descending : true,
+                        setControls((current) => ({
+                          ...current,
+                          sort: {
+                            key: column.key,
+                            descending: current.sort.key !== column.key || !current.sort.descending,
+                          },
                         }))
                       }
                     >

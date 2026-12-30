@@ -1,7 +1,7 @@
 # 在实验 NAS 上启用剪辑中心的配乐分析
 
-状态：draft（见“已验证与未验证”；实验 NAS 上的安装还没做）
-更新时间：2026-11-19
+状态：partial（新运行环境已在实验 NAS 完成第 4 步，还没有用它分析过歌，见“已验证与未验证”）
+更新时间：2026-12-24
 
 ## 目的
 
@@ -20,7 +20,7 @@
   - 用户已同意在实验 NAS 上装 allin1（2026-11-18 决定：待议期间只在开发机与实验 NAS 上运行）。
   - 实验 NAS 已装与本手册同一提交的 `a-nas`（[部署 A-NAS 软件包](deploy-a-nas-packages.md)），剪辑中心的开关在实验 NAS 上已打开。
   - 一台 x86_64 的构建机（Windows 开发机的 WSL），有 Docker、jq、`ai/requirements-dev.txt` 固定版本的 uv：NATTEN 要按 NAS 的处理器编译，arm64 的开发机 C 编出的运行环境不能用。
-- **资源**：运行环境压缩包约 300 MB，解开约 860 MB；权重约 95 MB。Worker 只在分析时运行，峰值内存见[用时与内存](../architecture/montage-music.md#用时与内存)，单元上限 `MemoryMax`。
+- **资源**：运行环境压缩包约 460 MB，解开约 1.6 GB；权重约 95 MB。Worker 只在分析时运行，峰值内存见[用时与内存](../architecture/montage-music.md#用时与内存)，单元上限 `MemoryMax`。
 - **风险**：分析期间 Worker 占满它能用的核，放在 `anas.slice` 下，前台操作优先；内存超过上限时只结束 Worker，这首歌 5 分钟后再试，连续失败 3 次后记为不可用（`analysis_failed`）。
 - **停止条件**（出现任一项立即停止）：
   - 构建报告下载与 `deploy/montage-music/sources.json` 或锁文件的哈希不符、`pip check` 不通过，或 `madmom's model files are in the runtime`；
@@ -33,7 +33,10 @@
   - 第 1 步在 Windows 开发机的 WSL（x86_64）上完整跑过，得到运行环境 `40109f4bba9b6c36.tar.gz`；
   - 用签名软件源里的软件包装进 Debian 13 的 systemd 容器，一首 150 秒的歌分析到 `ready`：分离 88.8 秒、allin1 302.2 秒（7 线程），峰值 2145 MiB。
   - 2026-11-19，实验 NAS 上的第 4 步（`a-nas` `99446cf5f15a`）：套接字 `active`，`systemd-analyze verify` 没有输出，Worker 没有网络、看不到数据卷，运行环境里没有 madmom 的模型文件。
-- **未验证**：实验 NAS 上的第 5 步，以及 10 首对照歌在 NAS 的处理器上的结果、用时与峰值内存。
+  - 2026-11-19，实验 NAS 上用旧运行环境 `40109f4bba9b6c36` 分析过一首 202 秒的歌：共 499 秒，峰值约 2.2 GiB（[用时与内存](../architecture/montage-music.md#用时与内存)）。
+  - 2026-12-16，依赖升级后的运行环境 `d396360b34512f58`：第 1 步在共享开发服务器（x86_64）上跑过，分析结果与 `40109f4bba9b6c36` 相同（[对照](../architecture/montage-music.md#验证)）。
+  - 2026-12-24，`d396360b34512f58` 的第 3、4 步：随 `a-nas` `ac4ef302f852` 装上实验 NAS，套接字 `active`，`systemd-analyze verify` 没有输出，运行环境里没有 madmom 的模型文件。
+- **未验证**：用 `d396360b34512f58` 在单元的沙箱里分析一首歌，即实验 NAS 上的第 5 步；10 首对照歌在 NAS 的处理器上的结果、用时与峰值内存。
 
 ## 步骤
 
@@ -44,7 +47,7 @@
    ```
 
    - 预期：输出 `build/montage-music-runtime.json`，`id` 与 `scripts/lib/content.sh` 的 `montage_music_runtime_id` 相同。NATTEN 单文件编译时约占 2 GiB，`ANAS_NATTEN_JOBS` 默认 2。
-   - 完成标准：`build/montage-music-runtime/<id>.tar.gz` 存在。
+   - 完成标准：脚本成功退出，`build/montage-music-runtime/<id>.tar.gz` 存在，清单含这次核对的 wheel 文件名与 SHA-256。若重跑报错，即使上一次完整清单仍在，也不算本次通过。
 
 2. **备好权重**。从 Hugging Face 的固定版本下载两份权重（地址与版本见 [`allin1-harmonix-all.json`](../../deploy/models/allin1-harmonix-all.json)、[`htdemucs.json`](../../deploy/models/htdemucs.json)），按内容库的布局放好：`CONTENT/models/<清单的 sha256>/<文件>`，`CONTENT/montage-music-runtimes/<id>.tar.gz`。
    - 完成标准：下一步的构建不报 `missing or not as pinned`（它按清单逐个核对大小与 SHA-256）。
@@ -68,6 +71,7 @@
    apt install /var/tmp/montage-music/*.deb
    ```
 
+   - 已装过的设备升级 `a-nas` 时：`a-nas-montage-music` 只依赖同一版本的 `a-nas`，所以要按新版本重新打包，和产品包写进同一条 apt 命令。运行环境的 ID 变了，也把新的运行环境包一起写上；权重包没变就不用再装。
    - 完成标准：`systemctl is-active anas-montage-music.socket` 是 `active`，`a-nas-check` 没有 `FAIL`。
 
 5. **实测**。测试账号的“音乐”文件夹里放一首 4 分钟左右的测试歌（开发机 C 的 `~/Music/QQ音乐`，只放在实验 NAS 上），在剪辑中心建项目、选这首歌。以 root 记下用时与峰值内存：

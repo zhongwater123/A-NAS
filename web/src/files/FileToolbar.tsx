@@ -1,7 +1,5 @@
 import {
   ArrowDown,
-  ArrowLeft,
-  ArrowRight,
   ArrowUp,
   ArrowUpDown,
   ChevronDown,
@@ -9,7 +7,6 @@ import {
   ClipboardPaste,
   Copy,
   Download,
-  Ellipsis,
   FolderOpen,
   FolderPlus,
   Grid2X2,
@@ -24,6 +21,7 @@ import {
 } from "lucide-react";
 
 import type { Space } from "../api.generated";
+import { Menu, MenuItem } from "../ui/Menu";
 import styles from "./files.module.css";
 import { FileFolder, FileView, fileSortLabel, SelectionCommands, spaceLabel } from "./model";
 import { FileOrder, FileSort } from "./useFileOrder";
@@ -71,18 +69,6 @@ export function FileNavigationBar({
   return (
     <div className={styles.fileNavigationBar}>
       <div className={styles.fileHistoryActions}>
-        <button
-          className={styles.fileIconButton}
-          aria-label="后退"
-          title="后退"
-          disabled={!trail.length || loading}
-          onClick={() => onNavigate(trail.length - 1)}
-        >
-          <ArrowLeft />
-        </button>
-        <button className={styles.fileIconButton} aria-label="前进" title="前进" disabled>
-          <ArrowRight />
-        </button>
         <button
           className={styles.fileIconButton}
           aria-label="向上一级"
@@ -151,32 +137,37 @@ export function FileCommandBar({
   can,
   commands,
   canCreate,
+  canRemove,
   onToggleCreate,
   order,
   onOrder,
   view,
   onView,
-  viewMenuOpen,
-  onViewMenuOpen,
   activity,
 }: {
   can: SelectionCommands;
   commands: FileCommands;
   canCreate: boolean;
+  canRemove: boolean;
   onToggleCreate: () => void;
   order: FileOrder;
   onOrder: (order: FileOrder) => void;
   view: FileView;
   onView: (view: FileView) => void;
-  viewMenuOpen: boolean;
-  onViewMenuOpen: (open: boolean) => void;
   // What is running, if anything.
   activity: string;
 }) {
   const { sortBy, direction } = order;
   return (
     <div className={styles.fileActionBar} aria-label="文件命令">
-      <button className={styles.fileCommandButton} disabled={!canCreate} onClick={onToggleCreate}>
+      {/* A narrow window shows the icons alone, so every command is named here too. */}
+      <button
+        className={styles.fileCommandButton}
+        aria-label="新建"
+        title="新建文件夹"
+        disabled={!canCreate}
+        onClick={onToggleCreate}
+      >
         <FolderPlus />
         <span>新建</span>
       </button>
@@ -242,19 +233,10 @@ export function FileCommandBar({
         <span>重命名</span>
       </button>
       <button
-        className={`${styles.fileCommandButton} ${styles.fileCommandOptional}`}
-        aria-label="共享"
-        title="共享功能规划中"
-        disabled
-      >
-        <Share2 />
-        <span>共享</span>
-      </button>
-      <button
         className={`${styles.fileCommandButton} ${styles.danger}`}
         aria-label="删除"
         title="移到回收站"
-        disabled={!can.mutate}
+        disabled={!canRemove}
         onClick={commands.remove}
       >
         <Trash2 />
@@ -272,48 +254,30 @@ export function FileCommandBar({
         <span>排序</span>
       </button>
       <div className={styles.fileViewControl}>
-        <button
-          className={styles.fileCommandButton}
-          aria-expanded={viewMenuOpen}
-          onClick={() => onViewMenuOpen(!viewMenuOpen)}
+        <Menu
+          label="查看"
+          triggerClassName={styles.fileCommandButton}
+          triggerTitle="切换列表或图标视图"
+          className={`${styles.fileContextMenu} ${styles.fileViewMenu}`}
+          align="end"
+          trigger={
+            <>
+              {view === "list" ? <List /> : <Grid2X2 />}
+              <span>查看</span>
+              <ChevronDown />
+            </>
+          }
         >
-          {view === "list" ? <List /> : <Grid2X2 />}
-          <span>查看</span>
-          <ChevronDown />
-        </button>
-        {viewMenuOpen && (
-          <div className={styles.fileViewMenu}>
-            <button
-              className={view === "list" ? styles.active : ""}
-              onClick={() => {
-                onView("list");
-                onViewMenuOpen(false);
-              }}
-            >
-              <List />
-              列表视图
-            </button>
-            <button
-              className={view === "icons" ? styles.active : ""}
-              onClick={() => {
-                onView("icons");
-                onViewMenuOpen(false);
-              }}
-            >
-              <Grid2X2 />
-              图标视图
-            </button>
-          </div>
-        )}
+          <MenuItem current={view === "list"} onSelect={() => onView("list")}>
+            <List />
+            列表视图
+          </MenuItem>
+          <MenuItem current={view === "icons"} onSelect={() => onView("icons")}>
+            <Grid2X2 />
+            图标视图
+          </MenuItem>
+        </Menu>
       </div>
-      <button
-        className={`${styles.fileCommandButton} ${styles.fileCommandOptional}`}
-        aria-label="更多操作"
-        title="更多操作"
-        disabled
-      >
-        <Ellipsis />
-      </button>
       {activity && (
         <span className={styles.fileActivity} role="status">
           <span className="loader" />

@@ -2,6 +2,7 @@ import { HardDrive, Minus, Plus, UsersRound } from "lucide-react";
 
 import type { Space } from "../api.generated";
 import { spaceLabel } from "../lib/spaces";
+import { CountInput } from "../ui/CountInput";
 import workspaceStyles from "../ui/workspace.module.css";
 import type { SnapshotOrigin } from "./api";
 import styles from "./backup.module.css";
@@ -104,18 +105,7 @@ export function Stepper({
       >
         <Minus />
       </button>
-      <input
-        type="number"
-        min={min}
-        max={max}
-        value={value}
-        disabled={disabled}
-        aria-label={label}
-        onChange={(event) => {
-          const next = Math.round(Number(event.target.value));
-          if (Number.isFinite(next)) onChange(Math.min(max, Math.max(min, next)));
-        }}
-      />
+      <CountInput value={value} min={min} max={max} disabled={disabled} aria-label={label} onChange={onChange} />
       <button
         type="button"
         aria-label={`${label}加一`}

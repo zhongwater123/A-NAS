@@ -15,6 +15,8 @@
 2. 延续既有计划、判断优先级或接手未完成工作时，读 `docs/status/CURRENT.md`。
 3. 涉及产品概念、领域命名或资源身份时，读 `CONTEXT.md`。
 4. 改下面“局部规则”中的目录前，读其中的 AGENTS.md；其余文档按“文档路由”只读与任务相关的。
+5. 会话本身跑在共享开发服务器上时，先读[在服务器上工作](docs/development/environments/shared-dev-server.md#在服务器上工作)；在自己的电脑上工作不受那一节约束。
+6. 修缺陷、加固、优化，或接到没有指明缺陷的任务（试用、审查、找问题）时，先读[什么问题值得修](CONTRIBUTING.md#什么问题值得修)：不满足条件的只记进清单，不开 PR。
 
 ## 局部规则
 
@@ -54,7 +56,7 @@
 ## 验证
 
 - 检查不访问实验 NAS，只写可丢弃的构建产物，可直接运行。纯文档跑 `make docs-check`；Go、构建、CI 或跨模块契约跑 `make check`（要联网，新的漏洞公告会让它在代码没变时失败：先升级受影响的依赖）；其他变更跑能证明结果的最小检查。细节见[测试与验证](docs/development/testing.md)。
-- 先跑相关的单个测试：`go test ./internal/<包> -run <名称>`、`cd web && npx vitest run src/<文件>`、`cd ai && python3 -m unittest <模块>`；Windows 上 Go 在 WSL 中运行。改完全部文件再一次格式化、一次门禁：几个会话共用 WSL，每多一轮都要多等几十分钟。
+- 先跑相关的单个测试：`go test ./internal/<包> -run <名称>`、`cd web && npx vitest run src/<文件>`、`cd ai && python3 -m unittest <模块>`；Windows 上 Go 在 WSL 中运行。改完全部文件再一次格式化、一次门禁：几个会话共用服务器与 WSL，每多一轮都要多等几十分钟。
 - 提交前运行 `make fmt`（编辑后的钩子也会运行）；改并发代码另跑 `make race-test`。
 - 跨进程接缝（服务之间、Go 与 Python、服务与 Hermes）两边的测试读同一份样例（[跨进程契约](docs/development/testing.md#跨进程契约)）；AI 助手与剪辑规划交部署前，跑一次带真实运行环境的系统测试。
 
@@ -76,7 +78,7 @@
 
 - 一个分支同一时间只有一个写入者，子代理与子会话也算；接手别人的分支，先等对方推送并停手。给子代理或子会话的简报写明分支、基线提交与完成标准。
 - 转述子代理、子会话或其他开发者的结论前，自己看 diff、输出或运行结果；没核实的写明“未核实”。
-- 几个进程接力完成的功能按 [CONTRIBUTING.md 的“跨组件的功能”](CONTRIBUTING.md#跨组件的功能)。
+- 几个进程接力完成的功能按 [跨组件的功能](docs/development/large-changes.md#跨组件的功能)。
 
 ## 完工
 

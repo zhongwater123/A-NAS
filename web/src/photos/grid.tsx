@@ -15,6 +15,7 @@ import {
 import { touchScreen } from "../lib/touch";
 import { getPhoto, type PhotoAsset } from "./api";
 import type { Box, Entry } from "./layout";
+import { isStillPhoto } from "./nearbyThumbnails";
 import type { ScrollerHandle } from "./PhotoScroller";
 import styles from "./photos.module.css";
 import { Tile } from "./Tile";
@@ -118,17 +119,16 @@ export function DayHeader({
 const thumbnailCheckInterval = 3000;
 const thumbnailChecks = 20;
 
-// usePendingThumbnails rechecks photos whose thumbnails are still being
-// rendered for about a minute, so the grid stops loading their full-size
-// originals once the thumbnails exist.
-export function usePendingThumbnails(
+// Videos keep their existing thumbnail polling; still photos are only
+// checked in and around the viewport by PhotoScroller.
+export function useVideoThumbnails(
   assets: PhotoAsset[] | undefined,
   onReady: (ready: Map<string, PhotoAsset>) => void,
 ) {
   const pending = useMemo(
     () =>
       (assets ?? [])
-        .filter((asset) => asset.thumbnail === "pending")
+        .filter((asset) => !isStillPhoto(asset) && asset.thumbnail === "pending")
         .map((asset) => asset.id)
         .join(","),
     [assets],

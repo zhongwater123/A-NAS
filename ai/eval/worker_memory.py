@@ -24,6 +24,7 @@ later runs being the ones that count.
         --manifest /manifests/embeddinggemma-2-740m.json --cache-dir /cache ...
 
 PET is a photo with one animal and no face, GROUP one with several faces.
+An incomplete run stops the measured Worker just as a successful run does.
 """
 
 import argparse
@@ -36,8 +37,14 @@ import sys
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
-AI = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# Also support the documented standalone invocation with python -I.
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from anas_ai.protocol import MAX_FRAME
+
+AI = sys.path[0]
 
 
 def call(path, request, image=None):
@@ -51,14 +58,21 @@ def call(path, request, image=None):
         else:
             with open(image, "rb") as file:
                 socket.send_fds(conn, [frame], [file.fileno()])
-        header = b""
-        while len(header) < 4:
-            header += conn.recv(4 - len(header))
-        (length,) = struct.unpack(">I", header)
-        body = b""
-        while len(body) < length:
-            body += conn.recv(length - len(body))
-        return json.loads(body)
+        with conn.makefile("rb") as stream:
+            return read_response(stream)
+
+
+def read_response(stream):
+    header = stream.read(4)
+    if len(header) != 4:
+        raise EOFError("Worker disconnected before its response header was complete")
+    (length,) = struct.unpack(">I", header)
+    if length > MAX_FRAME:
+        raise ValueError("Worker response exceeds the frame limit")
+    body = stream.read(length)
+    if len(body) != length:
+        raise EOFError("Worker disconnected before its response body was complete")
+    return json.loads(body)
 
 
 def resident(pid):
@@ -81,35 +95,23 @@ def own_cgroup():
     return "/sys/fs/cgroup"
 
 
-CGROUP = own_cgroup()
-
-
-def cgroup(name):
-    with open(f"{CGROUP}/memory.{name}", encoding="ascii") as file:
+def cgroup(directory, name):
+    with open(f"{directory}/memory.{name}", encoding="ascii") as file:
         return int(file.read())
 
 
-def anonymous():
+def anonymous(directory):
     """The cgroup's anonymous memory: what the kernel cannot reclaim without swap."""
-    with open(f"{CGROUP}/memory.stat", encoding="ascii") as file:
+    with open(f"{directory}/memory.stat", encoding="ascii") as file:
         for line in file:
             key, _, value = line.partition(" ")
             if key == "anon":
                 return int(value)
-    return 0
+    raise ValueError("memory.stat has no anon entry")
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--photo", required=True, help="a photo with one animal and no face")
-    parser.add_argument("--faces-photo", required=True, help="a photo with several faces")
-    parser.add_argument("--text-photo", help="a photo with text, read after the other models are released")
-    parser.add_argument("worker", nargs=argparse.REMAINDER, help="-- and the Worker's arguments")
-    args = parser.parse_args()
-    worker_args = args.worker[1:] if args.worker[:1] == ["--"] else args.worker
-    path = os.path.join(tempfile.mkdtemp(), "ai.sock")
-    worker = subprocess.Popen([sys.executable, "-m", "anas_ai.worker", "--socket", path, *worker_args],
-                              cwd=AI, env={**os.environ, "PYTHONPATH": AI})
+def measure(args, path, worker):
+    directory = own_cgroup()
     deadline = time.monotonic() + 300
     while not os.path.exists(path):
         if time.monotonic() > deadline or worker.poll() is not None:
@@ -125,7 +127,7 @@ def main():
             if not response.get("ok"):
                 raise SystemExit(f"{name}: {response}")
         rss, rss_peak = resident(worker.pid)
-        current, peak = cgroup("current"), cgroup("peak")
+        current, peak = cgroup(directory, "current"), cgroup(directory, "peak")
         print(f"{name:20s}{rss >> 20:8d}{(rss_peak - last_rss) >> 20:8d}{current >> 20:8d}{(peak - last_cgroup) >> 20:8d}")
         last_rss, last_cgroup = rss, current
         return request is not None and response
@@ -134,7 +136,8 @@ def main():
     info = step("info", {"op": "info"})
     print(f"  info says memoryBytes = {info.get('memoryBytes', 0) >> 20} MiB, "
           f"ocrMemoryBytes = {info.get('ocrMemoryBytes', 0) >> 20} MiB")
-    started, started_anonymous = cgroup("current"), anonymous()
+    if args.text_photo:
+        started, started_anonymous = cgroup(directory, "current"), anonymous(directory)
     step("embed_image", {"op": "embed_image"}, args.photo)
     detected = step("detect_objects", {"op": "detect_objects"}, args.photo)
     step("detect_faces (none)", {"op": "detect_faces"}, args.photo)
@@ -143,45 +146,69 @@ def main():
     step("embed_animals", {"op": "embed_animals", "boxes": boxes}, args.photo)
     if args.text_photo:
         step("release detector", {"op": "release", "what": "detector"})
-        before, before_anonymous = cgroup("current"), anonymous()
-        # The cgroup also counts the page cache llama-server maps the model
-        # from, which the kernel can reclaim; the gate weighs what it cannot,
-        # the anonymous memory, sampled while the reading runs.
-        highest = [before_anonymous]
-        reading_done = threading.Event()
+        measure_reading(directory, started, started_anonymous, step, args.text_photo)
 
-        def sample():
-            while not reading_done.wait(0.2):
-                highest[0] = max(highest[0], anonymous())
 
-        sampler = threading.Thread(target=sample)
-        sampler.start()
-        # Since Linux 6.12 a write resets the peak for reads through the same
-        # descriptor: the reading phase's own peak. Older kernels keep the
-        # peak since the start.
-        with open(f"{CGROUP}/memory.peak", "r+", encoding="ascii") as peak_file:
+def sample_anonymous(directory, baseline, done):
+    highest = None
+    while not done.wait(0.2):
+        highest = max(baseline if highest is None else highest, anonymous(directory))
+    return highest
+
+
+def measure_reading(directory, started, started_anonymous, step, photo):
+    before, before_anonymous = cgroup(directory, "current"), anonymous(directory)
+    # The cgroup peak includes reclaimable file pages. Sample anonymous
+    # memory separately while reading, never reporting an empty sample as zero.
+    done = threading.Event()
+
+    # Reset and read the same descriptor. On older kernels a rejected
+    # buffered write would be retried at seek and close, hiding the fallback.
+    with open(f"{directory}/memory.peak", "r+b", buffering=0) as peak_file, ThreadPoolExecutor(max_workers=1) as sampler:
+        try:
+            samples = sampler.submit(sample_anonymous, directory, before_anonymous, done)
             try:
-                peak_file.write("reset")
-                peak_file.flush()
+                peak_file.write(b"reset")
                 since = "the release"
             except OSError:
                 since = "the start (this kernel cannot reset the peak)"
             began = time.monotonic()
+            reading = step("read_text", {"op": "read_text", "kind": "text"}, photo)
+        finally:
+            done.set()
+        highest = samples.result()
+        peak_file.seek(0)
+        peak = int(peak_file.read())
+    print(f"  read in {time.monotonic() - began:.1f} s, {len(reading['reading']['text'])} characters, "
+          f"finish {reading['reading']['finish']}")
+    print(f"  cgroup peak since {since}: {(peak - before) >> 20} MiB over the released Worker, "
+          f"{(peak - started) >> 20} MiB over its start")
+    if highest is None:
+        print("  anonymous memory unavailable: no samples during reading")
+    else:
+        print(f"  anonymous peak: {(highest - before_anonymous) >> 20} MiB over the released Worker, "
+              f"{(highest - started_anonymous) >> 20} MiB over its start")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--photo", required=True, help="a photo with one animal and no face")
+    parser.add_argument("--faces-photo", required=True, help="a photo with several faces")
+    parser.add_argument("--text-photo", help="a photo with text, read after the other models are released")
+    parser.add_argument("worker", nargs=argparse.REMAINDER, help="-- and the Worker's arguments")
+    args = parser.parse_args()
+    worker_args = args.worker[1:] if args.worker[:1] == ["--"] else args.worker
+    with tempfile.TemporaryDirectory() as directory:
+        path = os.path.join(directory, "ai.sock")
+        with subprocess.Popen([sys.executable, "-m", "anas_ai.worker", "--socket", path, *worker_args],
+                              cwd=AI, env={**os.environ, "PYTHONPATH": AI}) as worker:
             try:
-                reading = step("read_text", {"op": "read_text", "kind": "text"}, args.text_photo)
+                measure(args, path, worker)
             finally:
-                reading_done.set()
-                sampler.join()
-            peak_file.seek(0)
-            peak = int(peak_file.read())
-        print(f"  read in {time.monotonic() - began:.1f} s, {len(reading['reading']['text'])} characters, "
-              f"finish {reading['reading']['finish']}")
-        print(f"  cgroup peak since {since}: {(peak - before) >> 20} MiB over the released Worker, "
-              f"{(peak - started) >> 20} MiB over its start")
-        print(f"  anonymous peak: {(highest[0] - before_anonymous) >> 20} MiB over the released Worker, "
-              f"{(highest[0] - started_anonymous) >> 20} MiB over its start")
-    worker.terminate()
-    worker.wait()
+                # Graceful termination lets the Worker stop its OCR child too.
+                if worker.poll() is None:
+                    worker.terminate()
+                # Popen's context manager waits before the directory is removed.
 
 
 if __name__ == "__main__":

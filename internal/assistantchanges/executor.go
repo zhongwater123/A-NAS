@@ -494,7 +494,10 @@ func (e *Executor) Recent(account string) string {
 	l.Lock()
 	changes, err := e.load(account)
 	l.Unlock()
-	if err != nil || len(changes) == 0 {
+	if err != nil {
+		return "暂时无法读取最近更改，不代表没有更改记录。"
+	}
+	if len(changes) == 0 {
 		return "最近没有更改。"
 	}
 	names := map[string]string{StatusAwaiting: "等待确认", StatusApproved: "已确认", StatusApplying: "执行中", StatusApplied: "已执行",

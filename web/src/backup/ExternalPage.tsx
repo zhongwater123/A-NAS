@@ -1,14 +1,16 @@
 import { ArrowRight, Camera, Database, HardDrive, Images, Laptop, Usb, UsersRound } from "lucide-react";
 
 import workspaceStyles from "../ui/workspace.module.css";
-import { useBackup } from "./BackupCenter";
+import { protectionReadState, useBackup } from "./BackupCenter";
 import styles from "./backup.module.css";
 
 // ExternalPage says plainly what backing up to another disk will be and that
 // it is not available yet; nothing on it pretends to work.
 export function ExternalPage() {
   const { navigate, spaces, data } = useBackup();
-  const allScheduled = spaces.length > 0 && spaces.every((space) => data[space.id]?.schedule?.enabled);
+  const incomplete = spaces.some((space) => protectionReadState(data[space.id]) !== "ready");
+  const allScheduled = !incomplete && spaces.length > 0 && spaces.every((space) => data[space.id]?.schedule?.enabled);
+  const allHaveSnapshots = spaces.every((space) => data[space.id]?.snapshots?.length);
   return (
     <div className={`${styles.bkPage} bk-external-page`}>
       <header className={styles.bkPageHead}>
@@ -53,7 +55,7 @@ export function ExternalPage() {
         <div className={styles.bkExternalCopy}>
           <h3>快照不能代替备份</h3>
           <p>
-            目前快照和文件保存在同一块数据盘上：能找回误删、误改的文件，但这块硬盘损坏时会一起丢失。
+            快照和文件保存在同一个数据卷上：能找回误删、误改的文件，但数据卷损坏时会一起丢失。
             外部备份会把数据另存一份到别的硬盘上。这项功能还在规划中，目前不能使用。
           </p>
         </div>
@@ -115,11 +117,13 @@ export function ExternalPage() {
           <h4>在此之前</h4>
           <p>
             {allScheduled
-              ? "请把重要的照片和文档另外复制一份到电脑或外接设备上。每个空间都已开启定时快照，误删的文件可以找回。"
-              : "请把重要的照片和文档另外复制一份到电脑或外接设备上，并为每个空间开启定时快照。"}
+              ? `请把重要的照片和文档另外复制一份到电脑或外接设备上。每个空间都已开启定时快照${allHaveSnapshots ? "，误删的文件可以找回" : ""}。`
+              : incomplete
+                ? "部分空间的快照保护状态暂未确认。请把重要的照片和文档另外复制一份到电脑或外接设备上。"
+                : "请把重要的照片和文档另外复制一份到电脑或外接设备上，并为每个空间开启定时快照。"}
           </p>
         </div>
-        {!allScheduled && (
+        {!allScheduled && !incomplete && (
           <button
             type="button"
             className={`${workspaceStyles.bkSecondary} ${styles.small} ${workspaceStyles.small}`}

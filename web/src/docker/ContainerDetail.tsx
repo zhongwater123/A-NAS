@@ -27,6 +27,7 @@ import {
   webPorts,
 } from "./model";
 import { ContainerGlyph, StatePill } from "./parts";
+import type { DockerReadWindow } from "./readWindow";
 
 export type DetailTab = "overview" | "logs";
 
@@ -34,13 +35,14 @@ interface DetailProps {
   item: ContainerSummary;
   app?: AppRef;
   tab: DetailTab;
+  readWindow: DockerReadWindow;
   backLabel: string;
   actions: ContainerActions;
   onTab: (tab: DetailTab) => void;
   onBack: () => void;
 }
 
-export function ContainerDetail({ item, app, tab, backLabel, actions, onTab, onBack }: DetailProps) {
+export function ContainerDetail({ item, app, tab, readWindow, backLabel, actions, onTab, onBack }: DetailProps) {
   const condition = describeContainer(item);
   const pending = actions.pending[item.id];
   const failure = actions.failures[item.id];
@@ -122,7 +124,7 @@ export function ContainerDetail({ item, app, tab, backLabel, actions, onTab, onB
       {tab === "overview" ? (
         <Overview item={item} app={app} condition={condition} onLogs={() => onTab("logs")} />
       ) : (
-        <ContainerLogs item={item} />
+        <ContainerLogs item={item} readWindow={readWindow} />
       )}
     </div>
   );

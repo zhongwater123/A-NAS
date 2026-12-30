@@ -59,6 +59,7 @@ export function pageFor(query: WebSearchQuery): WebSearchUpdate {
     paused: [],
     busy: [],
     pending: 0,
+    answered: 1,
   };
   const results = [1, 2].map((n) => {
     const number = (page - 1) * 2 + n;

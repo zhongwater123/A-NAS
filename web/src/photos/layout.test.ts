@@ -1,73 +1,77 @@
 import { describe, expect, it } from "vitest";
 
-import type { PhotoAsset } from "./api";
-import { assetAspect, flatEntries, justify, tileGap, timelineEntries } from "./layout";
+import { asset } from "../test/handlers/photos";
+import {
+  assetAspect,
+  type Entry,
+  flatEntries,
+  justify,
+  type MonthState,
+  type Split,
+  tileGap,
+  timelineEntries,
+} from "./layout";
 import { dayLabel } from "./model";
 
-const photo = (id: string, takenAt: string, width = 4000, height = 3000): PhotoAsset => ({
-  id,
-  libraryId: "library:mine",
-  name: `${id}.jpg`,
-  mediaType: "image/jpeg",
-  sizeBytes: 1,
-  uploadedBy: "user:alice",
-  importedAt: "2026-10-08T09:00:00Z",
-  takenAt,
-  width,
-  height,
-  thumbnail: "ready",
+const photo = (id: string, day = "2026-05-02", width = 4000, height = 3000) =>
+  asset(id, { takenAt: `${day}T08:00:00Z`, width, height });
+const photos = ["a", "b", "c", "d", "e"].map((id) => photo(id));
+
+// written writes entries down: the photos of a row, any other by its kind and title.
+const written = (entries: Entry[]) =>
+  entries.map((entry) =>
+    entry.kind === "row"
+      ? entry.boxes.map((box) => box.item.id).join("")
+      : entry.kind === "divider"
+        ? `— ${entry.title}`
+        : entry.kind,
+  );
+
+it("fills each row to the width and keeps every photo's shape, but for slivers", () => {
+  const mixed = Array.from({ length: 9 }, (_, n) =>
+    n % 3 ? photo(`p${n}`) : photo(`p${n}`, "2026-05-02", 3000, 4000),
+  );
+  const rows = justify(mixed, assetAspect, 900, 180);
+  expect(rows.flatMap((row) => row.boxes).map((box) => box.item)).toEqual(mixed);
+  for (const { boxes } of rows.slice(0, -1)) {
+    const last = boxes.at(-1)!;
+    expect(boxes[0].left).toBe(0);
+    expect(boxes[1].left - boxes[0].width).toBeCloseTo(tileGap, 0);
+    expect(Math.round(last.left + last.width)).toBe(900);
+    for (const box of boxes) expect(box.width / box.height).toBeCloseTo(assetAspect(box.item), 1);
+  }
+  const shapes = [photo("wide", "2026-05-02", 12_000, 1000), photo("unknown", "2026-05-02", 0, 0)];
+  expect(shapes.map(assetAspect)).toEqual([3, 1]);
 });
 
-describe("justify", () => {
-  it("fills each row to the width and keeps every photo's shape", () => {
-    const photos = Array.from({ length: 9 }, (_, index) =>
-      photo(`p${index}`, "2026-05-01T08:00:00Z", index % 3 ? 4000 : 3000, index % 3 ? 3000 : 4000),
-    );
-    const rows = justify(photos, assetAspect, 900, 180);
-    expect(rows.flatMap((row) => row.boxes).map((box) => box.item.id)).toEqual(photos.map((item) => item.id));
-    for (const row of rows.slice(0, -1)) {
-      const last = row.boxes.at(-1)!;
-      expect(Math.round(last.left + last.width)).toBe(900);
-      for (const box of row.boxes) expect(box.width / box.height).toBeCloseTo(assetAspect(box.item), 1);
-    }
-    expect(rows[1].boxes[0].left).toBe(0);
-    expect(rows[0].boxes[1].left - rows[0].boxes[0].width).toBeCloseTo(tileGap, 0);
-  });
-
-  it("keeps panoramas from turning a row into a sliver", () => {
-    expect(assetAspect(photo("wide", "", 12000, 1000))).toBe(3);
-    expect(assetAspect(photo("unknown", "", 0, 0))).toBe(1);
-  });
-});
-
-describe("timelineEntries", () => {
-  it("heads months and days, and holds unloaded months open by their size", () => {
-    const may = [
-      photo("a", "2026-05-02T08:00:00Z"),
-      photo("b", "2026-05-02T07:00:00Z"),
-      photo("c", "2026-05-01T08:00:00Z"),
-    ];
+describe("the timeline", () => {
+  it("heads months and days, and holds months not loaded open by their size", () => {
     const now = new Date("2026-10-10T08:00:00Z");
-    const entries = timelineEntries(
-      [
-        { month: "2026-05", photos: 3, videos: 0 },
-        { month: "2025-12", photos: 40, videos: 0 },
-      ],
-      new Map([["2026-05", { assets: may }]]),
-      [],
-      900,
-      180,
-      now,
-    );
-    expect(entries.map((entry) => entry.kind)).toEqual(["month", "day", "row", "day", "row", "month", "placeholder"]);
-    expect(entries[0].label).toBe("2026年5月");
-    expect(entries[1].kind === "day" && entries[1].ids).toEqual(["a", "b"]);
-    expect(entries[1].label).toBe(dayLabel(new Date("2026-05-02T08:00:00Z"), now));
+    const may = [photo("a"), photo("b"), photo("c", "2026-05-01")];
+    const months = [
+      { month: "2026-05", photos: 3, videos: 0 },
+      { month: "2025-12", photos: 40, videos: 0 },
+    ];
+    const entries = timelineEntries(months, new Map([["2026-05", { assets: may }]]), [], 900, 180, now);
+    expect(written(entries)).toEqual(["month", "day", "ab", "day", "c", "month", "placeholder"]);
     // The floating date of a row is its day.
-    expect(entries[2].label).toBe(entries[1].label);
-    const placeholder = entries.at(-1)!;
-    expect(placeholder.kind === "placeholder" && placeholder.month).toBe("2025-12");
-    expect(placeholder.size).toBeGreaterThan(180 * 3);
+    const [second, first] = [may[0], may[2]].map((day) => dayLabel(new Date(day.takenAt!), now));
+    expect(entries.map((entry) => entry.label)).toEqual([
+      "2026年5月",
+      second,
+      second,
+      first,
+      first,
+      "2025年12月",
+      "2025年12月",
+    ]);
+    expect(entries.at(-1)!.size).toBeGreaterThan(180 * 3);
+    // A month half read keeps the height it was given, so that nothing below it jumps.
+    const height = (state: MonthState) =>
+      timelineEntries(months.slice(1), new Map([["2025-12", state]]), [], 900, 180, now)
+        .map((entry) => entry.size)
+        .reduce((sum, size) => sum + size);
+    expect(height({ assets: may, progress: { state: "loading" } })).toBe(height({}));
   });
 
   it("puts uploads first and leaves out months that emptied", () => {
@@ -78,56 +82,41 @@ describe("timelineEntries", () => {
       900,
       180,
     );
-    expect(entries.map((entry) => entry.kind)).toEqual(["heading", "pending"]);
-    expect(entries[0].kind === "heading" && entries[0].detail).toBe("正在上传 1 张");
+    expect(written(entries)).toEqual(["heading", "pending"]);
+    expect(entries[0]).toMatchObject({ detail: "正在上传 1 张" });
   });
 });
 
-describe("flatEntries", () => {
-  it("asks for more while pages remain and ends with a note otherwise", () => {
-    const photos = [photo("a", "2026-05-02T08:00:00Z")];
-    expect(flatEntries(photos, 900, 180, true).at(-1)?.kind).toBe("more");
-    expect(flatEntries(photos, 900, 180, false, "以上是相关度较高的照片").at(-1)?.kind).toBe("end");
-    expect(flatEntries([], 900, 180, false, "以上是相关度较高的照片")).toEqual([]);
-  });
+const split = (at: number, title: string): Split => ({ at, title, text: "" });
+it.each<{ when: string; splits: Split[]; footer?: string; lists: string[]; labels: string[] }>([
+  { when: "more to load", splits: [], footer: "more:p2", lists: ["abcde", "more"], labels: ["", ""] },
+  { when: "nothing more", splits: [], lists: ["abcde", "end"], labels: ["", ""] },
+  {
+    when: "two groups, in either order",
+    splits: [split(3, "相关度较低"), split(1, "文字匹配")],
+    lists: ["a", "— 文字匹配", "bc", "— 相关度较低", "de", "end"],
+    labels: ["", "", "文字匹配", "", "相关度较低", ""],
+  },
+  {
+    when: "a group from the start, and two at one place, the last standing",
+    splits: [split(0, "文字匹配"), split(3, "相关度较低"), split(3, "其他")],
+    lists: ["— 文字匹配", "abc", "— 其他", "de", "end"],
+    labels: ["", "文字匹配", "", "其他", ""],
+  },
+  {
+    when: "a group whose photos are not loaded",
+    splits: [split(5, "相关度较低")],
+    footer: "more:p2",
+    lists: ["abcde", "more"],
+    labels: ["", ""],
+  },
+])("lays out a list with $when", ({ splits, footer, lists, labels }) => {
+  const entries = flatEntries(photos, 2000, 180, footer, "以上是相关度较高的照片", splits);
+  expect(written(entries)).toEqual(lists);
+  // Rows float the title of their group while they scroll by.
+  expect(entries.map((entry) => entry.label)).toEqual(labels);
+});
 
-  it("starts the photos after a split on new rows behind a divider", () => {
-    const photos = ["a", "b", "c", "d", "e"].map((id) => photo(id, "2026-05-02T08:00:00Z"));
-    const split = { at: 2, title: "相关度较低", text: "差距较大" };
-    const entries = flatEntries(photos, 2000, 180, true, "", [split]);
-    expect(entries.map((entry) => entry.kind)).toEqual(["row", "divider", "row", "more"]);
-    const ids = (entry: (typeof entries)[number]) =>
-      entry.kind === "row" ? entry.boxes.map((box) => box.item.id) : [];
-    expect(ids(entries[0])).toEqual(["a", "b"]);
-    expect(ids(entries[2])).toEqual(["c", "d", "e"]);
-    // Rows after the divider float its title while they scroll by.
-    expect([entries[0].label, entries[2].label]).toEqual(["", "相关度较低"]);
-    // A split at or past the loaded photos waits for them.
-    expect(flatEntries(photos, 2000, 180, true, "", [{ ...split, at: 5 }]).map((entry) => entry.kind)).toEqual([
-      "row",
-      "more",
-    ]);
-  });
-
-  it("heads a group in the middle and ends it, the last of splits at one place standing", () => {
-    const photos = ["a", "b", "c", "d", "e"].map((id) => photo(id, "2026-05-02T08:00:00Z"));
-    const texts = { at: 1, title: "照片中的文字匹配“发票”", text: "机器识别", group: "text" as const };
-    const rest = { at: 3, title: "相关度较低", text: "差距较大" };
-    const entries = flatEntries(photos, 2000, 180, false, "", [rest, texts]);
-    expect(entries.map((entry) => entry.kind)).toEqual(["row", "divider", "row", "divider", "row"]);
-    expect(entries.filter((entry) => entry.kind === "divider").map((entry) => entry.title)).toEqual([
-      texts.title,
-      rest.title,
-    ]);
-    expect(entries.map((entry) => entry.label)).toEqual(["", "", texts.title, "", rest.title]);
-    // A group headed at the start has no rows before it; one that would end
-    // where the next starts gives way to it.
-    const at0 = flatEntries(photos, 2000, 180, false, "", [
-      { ...texts, at: 0 },
-      { ...rest, at: 3 },
-      { ...texts, at: 3, title: "其他" },
-    ]);
-    expect(at0.map((entry) => entry.kind)).toEqual(["divider", "row", "divider", "row"]);
-    expect(at0.filter((entry) => entry.kind === "divider").map((entry) => entry.title)).toEqual([texts.title, "其他"]);
-  });
+it("ends an empty list without a note", () => {
+  expect(flatEntries([], 900, 180, undefined, "以上是相关度较高的照片")).toEqual([]);
 });

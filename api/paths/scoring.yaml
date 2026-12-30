@@ -158,6 +158,7 @@
   post:
     operationId: createScoringBatch
     summary: Start importing a folder as a new batch
+    description: The JSON request body is limited to 64 KiB.
     x-anas-posture: admin
     parameters: [{ $ref: "../components/common.yaml#/parameters/CSRFToken" }]
     requestBody: { required: true, content: { application/json: { schema: { $ref: "../components/scoring.yaml#/schemas/ScoringBatchInput" } } } }
@@ -165,6 +166,7 @@
       "201": { description: The new batch, content: { application/json: { schema: { $ref: "../components/scoring.yaml#/schemas/ScoringBatch" } } } }
       "400": { $ref: "../components/common.yaml#/responses/ProductError" }
       "403": { $ref: "../components/common.yaml#/responses/ProductError" }
+      "413": { $ref: "../components/common.yaml#/responses/ProductError" }
       "422": { $ref: "../components/common.yaml#/responses/ProductError" }
       "507": { $ref: "../components/common.yaml#/responses/ProductError" }
 /api/v1/modules/scoring/admin/batches/{batchId}:

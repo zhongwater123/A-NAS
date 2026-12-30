@@ -5,11 +5,14 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"io"
 	"log/slog"
 	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/accounts"
@@ -17,7 +20,13 @@ import (
 	"github.com/zhongwater123/A-NAS/internal/files"
 )
 
-var shanghai = time.FixedZone("CST", 8*60*60)
+// The set-up of the snapshot tests, and what a space's plan does by itself:
+// when it takes a snapshot, which it keeps and what it says of a failure.
+
+var (
+	shanghai    = time.FixedZone("CST", 8*60*60)
+	snapshotLog = slog.New(slog.DiscardHandler)
+)
 
 // switchableVolume stands in for the data volume guard; it can go offline.
 type switchableVolume struct{ offline atomic.Bool }
@@ -28,6 +37,12 @@ func (v *switchableVolume) Check(context.Context, string, bool) error {
 	}
 	return nil
 }
+
+// snapshotCredentials lets an administrator view a member's space.
+type snapshotCredentials struct{ acceptingCredentials }
+
+func (snapshotCredentials) GrantViewing(context.Context, accounts.ViewingRequest) error { return nil }
+func (snapshotCredentials) RevokeViewing(context.Context, string) error                 { return nil }
 
 type snapshotFixture struct {
 	t             *testing.T
@@ -46,6 +61,11 @@ type snapshotFixture struct {
 	// driver, when set before open, names the database/sql driver that the
 	// catalog is opened through.
 	driver string
+	// onClock, when set, runs whenever the service reads the clock.
+	onClock func()
+	// onLookup, when set, runs before the scheduler finds a space, which it
+	// then does not find if this fails.
+	onLookup func(spaceID string) error
 }
 
 // at is a local time on 2026-10-12, a Monday, plus whole days.
@@ -61,7 +81,7 @@ func newSnapshotFixture(t *testing.T) *snapshotFixture {
 		t.Fatalf("open account store: %v", err)
 	}
 	t.Cleanup(func() { _ = accountStore.Close() })
-	accountService := accounts.NewService(accountStore, acceptingCredentials{}, accounts.Options{})
+	accountService := accounts.NewService(accountStore, snapshotCredentials{}, accounts.Options{PasswordCost: fixturePasswordCost})
 	admin, err := accountService.SetupAdministrator(ctx, "owner", "correct horse battery staple")
 	if err != nil {
 		t.Fatalf("setup administrator: %v", err)
@@ -70,31 +90,24 @@ func newSnapshotFixture(t *testing.T) *snapshotFixture {
 	if err != nil {
 		t.Fatalf("create member: %v", err)
 	}
-	fixture := &snapshotFixture{
-		t: t, accounts: accountService, admin: admin, member: member,
-		catalogPath: filepath.Join(t.TempDir(), "files.db"), volumeRoot: filepath.Join(t.TempDir(), "volume"),
-		clock: clocktest.New(at(0, 10, 30)), volume: &switchableVolume{},
-	}
 	spaces, err := accountService.ListSpaces(ctx, admin)
 	if err != nil {
 		t.Fatalf("list spaces: %v", err)
-	}
-	for _, space := range spaces {
-		if space.Kind == accounts.SpaceKindShared {
-			fixture.shared = space
-		} else {
-			fixture.private = space
-		}
 	}
 	memberSpaces, err := accountService.ListSpaces(ctx, member)
 	if err != nil {
 		t.Fatalf("list member spaces: %v", err)
 	}
-	fixture.memberPrivate = findPrivateSpace(t, memberSpaces)
-	return fixture
+	return &snapshotFixture{
+		t: t, accounts: accountService, admin: admin, member: member,
+		private: findPrivateSpace(t, spaces), memberPrivate: findPrivateSpace(t, memberSpaces), shared: findSharedSpace(t, spaces),
+		catalogPath: filepath.Join(t.TempDir(), "files.db"), volumeRoot: filepath.Join(t.TempDir(), "volume"),
+		clock: clocktest.New(at(0, 10, 30)), volume: &switchableVolume{},
+	}
 }
 
 // open opens the catalog; tests that prepare an older catalog call it later.
+// Opening it again is a restart of the service.
 func (f *snapshotFixture) open() *files.Service {
 	f.t.Helper()
 	driver := f.driver
@@ -107,8 +120,13 @@ func (f *snapshotFixture) open() *files.Service {
 	}
 	f.t.Cleanup(func() { _ = catalog.Close() })
 	f.files = files.NewLocalService(catalog, f.volumeRoot, f.accounts, files.Options{
-		DisableCapacityReserve: true, VolumeGuard: f.volume, Now: f.clock.Now, Location: shanghai,
-		SnapshotBackend: f.backend,
+		DisableCapacityReserve: true, VolumeGuard: f.volume, Location: shanghai, SnapshotBackend: f.backend,
+		Now: func() time.Time {
+			if f.onClock != nil {
+				f.onClock()
+			}
+			return f.clock.Now().UTC()
+		},
 	})
 	return f.files
 }
@@ -122,20 +140,43 @@ func (f *snapshotFixture) upload(user accounts.User, space accounts.Space, paren
 	return entry
 }
 
-func (f *snapshotFixture) runDue() {
-	f.t.Helper()
-	if err := f.files.RunDueSnapshots(context.Background(), f.accounts, slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
-		f.t.Fatalf("RunDueSnapshots() error = %v", err)
+// owner is the user who manages the snapshots of a space.
+func (f *snapshotFixture) owner(space accounts.Space) accounts.User {
+	if space.ID == f.memberPrivate.ID {
+		return f.member
 	}
+	return f.admin
+}
+
+func (f *snapshotFixture) takeSnapshot(space accounts.Space, name string) files.Snapshot {
+	f.t.Helper()
+	snapshot, err := f.files.CreateSnapshot(context.Background(), f.owner(space), space.ID, name)
+	if err != nil {
+		f.t.Fatalf("CreateSnapshot(%s) error = %v", name, err)
+	}
+	return snapshot
 }
 
 func (f *snapshotFixture) snapshots(space accounts.Space) []files.Snapshot {
 	f.t.Helper()
-	snapshots, err := f.files.ListSnapshots(context.Background(), f.admin, space.ID)
+	snapshots, err := f.files.ListSnapshots(context.Background(), f.owner(space), space.ID)
 	if err != nil {
 		f.t.Fatalf("ListSnapshots() error = %v", err)
 	}
 	return snapshots
+}
+
+// expectSnapshots fails unless a space lists the snapshots of these names,
+// newest first.
+func (f *snapshotFixture) expectSnapshots(space accounts.Space, names ...string) {
+	f.t.Helper()
+	var got []string
+	for _, snapshot := range f.snapshots(space) {
+		got = append(got, snapshot.Name)
+	}
+	if !slices.Equal(got, names) {
+		f.t.Fatalf("snapshots = %q, want %q", got, names)
+	}
 }
 
 func (f *snapshotFixture) schedule(user accounts.User, space accounts.Space) files.SnapshotSchedule {
@@ -154,377 +195,376 @@ func (f *snapshotFixture) setSchedule(user accounts.User, space accounts.Space, 
 	}
 }
 
-func origins(snapshots []files.Snapshot) map[files.SnapshotOrigin][]string {
-	names := map[files.SnapshotOrigin][]string{}
-	for _, snapshot := range snapshots {
-		names[snapshot.Origin] = append(names[snapshot.Origin], snapshot.Name)
-	}
-	return names
-}
-
-func TestScheduledSnapshotsRunOncePerSlotAndKeepOnlyTheNewest(t *testing.T) {
-	f := newSnapshotFixture(t)
-	f.open()
-	ctx := context.Background()
-	f.upload(f.admin, f.private, "", "notes.txt", "hello")
-	if _, err := f.files.CreateSnapshot(ctx, f.admin, f.private.ID, "整理前"); err != nil {
-		t.Fatalf("CreateSnapshot() error = %v", err)
-	}
-	f.setSchedule(f.admin, f.private, files.SnapshotScheduleSettings{Enabled: true, Frequency: files.FrequencyHourly, Time: "00:15", Keep: 2})
-
-	// 10:15 passed before the schedule was set, so the first run is at 11:15.
-	f.clock.Set(at(0, 10, 31))
-	f.runDue()
-	if got := origins(f.snapshots(f.private))[files.SnapshotOriginScheduled]; len(got) != 0 {
-		t.Fatalf("scheduled snapshots before the first slot = %v", got)
-	}
-	if next := f.schedule(f.admin, f.private).NextRunAt; !next.Equal(at(0, 11, 15)) {
-		t.Fatalf("next run = %v, want 11:15", next.In(shanghai))
-	}
-	f.clock.Set(at(0, 11, 16))
-	f.runDue()
-	f.clock.Set(at(0, 11, 40))
-	f.runDue()
-	if got := origins(f.snapshots(f.private))[files.SnapshotOriginScheduled]; len(got) != 1 || got[0] != "定时快照 2026-10-12 11:16" {
-		t.Fatalf("scheduled snapshots after one slot = %v", got)
-	}
-	f.clock.Set(at(0, 12, 15))
-	f.runDue()
-	f.clock.Set(at(0, 13, 15))
-	f.runDue()
-
-	got := origins(f.snapshots(f.private))
-	if want := []string{"定时快照 2026-10-12 13:15", "定时快照 2026-10-12 12:15"}; len(got[files.SnapshotOriginScheduled]) != 2 ||
-		got[files.SnapshotOriginScheduled][0] != want[0] || got[files.SnapshotOriginScheduled][1] != want[1] {
-		t.Fatalf("scheduled snapshots = %v, want %v", got[files.SnapshotOriginScheduled], want)
-	}
-	if manual := got[files.SnapshotOriginManual]; len(manual) != 1 || manual[0] != "整理前" {
-		t.Fatalf("manual snapshots = %v, want the one taken by hand", manual)
-	}
-	schedule := f.schedule(f.admin, f.private)
-	if schedule.LastRun == nil || schedule.LastRun.Status != files.ScheduleRunSucceeded || schedule.LastRun.SnapshotID != f.snapshots(f.private)[0].ID {
-		t.Fatalf("last run = %+v", schedule.LastRun)
-	}
-	if !schedule.NextRunAt.Equal(at(0, 14, 15)) {
-		t.Fatalf("next run = %v, want 14:15", schedule.NextRunAt.In(shanghai))
-	}
-
-	// A kept snapshot no longer counts against the schedule.
-	kept, err := f.files.KeepSnapshot(ctx, f.admin, f.snapshots(f.private)[1].ID)
-	if err != nil || kept.Origin != files.SnapshotOriginManual {
-		t.Fatalf("KeepSnapshot() = %+v, %v", kept, err)
-	}
-	f.clock.Set(at(0, 14, 15))
-	f.runDue()
-	f.clock.Set(at(0, 15, 15))
-	f.runDue()
-	got = origins(f.snapshots(f.private))
-	if len(got[files.SnapshotOriginScheduled]) != 2 || len(got[files.SnapshotOriginManual]) != 2 {
-		t.Fatalf("snapshots after keeping one = %v", got)
+// expectRun fails unless the last run of a space's plan was this one and the
+// next is expected at next.
+func (f *snapshotFixture) expectRun(space accounts.Space, run files.ScheduleRun, next time.Time) {
+	f.t.Helper()
+	schedule := f.schedule(f.owner(space), space)
+	run.At = run.At.UTC()
+	if schedule.LastRun == nil || *schedule.LastRun != run || !schedule.NextRunAt.Equal(next) {
+		f.t.Fatalf("last run = %+v, next at %v; want %+v, %v", schedule.LastRun, schedule.NextRunAt.In(shanghai), run, next)
 	}
 }
 
-func TestScheduleCatchesUpOnceAndRetriesWhileTheVolumeIsOffline(t *testing.T) {
-	f := newSnapshotFixture(t)
-	f.open()
-	f.upload(f.admin, f.shared, "", "family.txt", "hello")
-	f.setSchedule(f.admin, f.shared, files.SnapshotScheduleSettings{Enabled: true, Frequency: files.FrequencyDaily, Time: "03:00", Keep: 7})
+// scheduleSpaces does something before it finds a space for the scheduler.
+type scheduleSpaces struct {
+	files.SpaceLookup
+	before func(spaceID string) error
+}
 
-	f.volume.offline.Store(true)
-	f.clock.Set(at(1, 3, 0))
-	f.runDue()
-	schedule := f.schedule(f.member, f.shared)
-	if schedule.LastRun == nil || schedule.LastRun.Status != files.ScheduleRunFailed || schedule.LastRun.Error != "volume_unavailable" {
-		t.Fatalf("last run while offline = %+v", schedule.LastRun)
+func (s scheduleSpaces) Space(ctx context.Context, spaceID string) (accounts.Space, error) {
+	if err := s.before(spaceID); err != nil {
+		return accounts.Space{}, err
 	}
-	if !schedule.NextRunAt.Equal(at(1, 3, 15)) {
-		t.Fatalf("retry = %v, want 03:15", schedule.NextRunAt.In(shanghai))
-	}
-	if schedule.CanManage {
-		t.Fatal("a member can manage the shared schedule")
-	}
-	if _, err := f.files.ListSnapshots(context.Background(), f.admin, f.shared.ID); !errors.Is(err, files.ErrVolumeUnavailable) {
-		t.Fatalf("ListSnapshots() offline error = %v, want ErrVolumeUnavailable", err)
-	}
-	f.clock.Set(at(1, 3, 10))
-	f.runDue()
-	if again := f.schedule(f.admin, f.shared).LastRun; !again.At.Equal(schedule.LastRun.At) {
-		t.Fatalf("retried before the delay at %v", again.At)
-	}
-	f.volume.offline.Store(false)
-	f.clock.Set(at(1, 3, 15))
-	f.runDue()
-	if got := f.snapshots(f.shared); len(got) != 1 || got[0].Origin != files.SnapshotOriginScheduled || got[0].FileCount != 1 || got[0].SizeBytes != 5 {
-		t.Fatalf("snapshots after the retry = %+v", got)
-	}
+	return s.SpaceLookup.Space(ctx, spaceID)
+}
 
-	// Off for three days: one snapshot on return, not three.
-	f.clock.Set(at(5, 9, 0))
-	f.runDue()
-	f.runDue()
-	if got := f.snapshots(f.shared); len(got) != 2 {
-		t.Fatalf("snapshots after downtime = %d, want 2", len(got))
+func (f *snapshotFixture) runDue() {
+	f.t.Helper()
+	var spaces files.SpaceLookup = f.accounts
+	if f.onLookup != nil {
+		spaces = scheduleSpaces{f.accounts, f.onLookup}
 	}
-
-	f.setSchedule(f.admin, f.shared, files.SnapshotScheduleSettings{Enabled: true, Frequency: files.FrequencyWeekly, Time: "08:00", Weekday: 1, Keep: 4})
-	if next := f.schedule(f.admin, f.shared).NextRunAt; !next.Equal(at(7, 8, 0)) {
-		t.Fatalf("weekly next run = %v, want Monday 2026-10-19 08:00", next.In(shanghai))
-	}
-	f.setSchedule(f.admin, f.shared, files.SnapshotScheduleSettings{Frequency: files.FrequencyWeekly, Time: "08:00", Weekday: 1, Keep: 4})
-	if schedule := f.schedule(f.admin, f.shared); !schedule.NextRunAt.IsZero() || schedule.Enabled {
-		t.Fatalf("disabled schedule = %+v", schedule)
+	if err := f.files.RunDueSnapshots(context.Background(), spaces, snapshotLog); err != nil {
+		f.t.Fatalf("RunDueSnapshots() error = %v", err)
 	}
 }
 
-func TestOnlyOwnersAndAdministratorsManageSnapshots(t *testing.T) {
-	f := newSnapshotFixture(t)
-	f.open()
-	ctx := context.Background()
-	f.upload(f.admin, f.shared, "", "family.txt", "hello")
-	daily := files.SnapshotScheduleSettings{Enabled: true, Frequency: files.FrequencyDaily, Time: "03:00", Keep: 7}
-
-	if _, err := f.files.CreateSnapshot(ctx, f.member, f.shared.ID, "成员快照"); !errors.Is(err, files.ErrForbidden) {
-		t.Fatalf("member CreateSnapshot(Shared) error = %v, want ErrForbidden", err)
-	}
-	if _, err := f.files.UpdateSnapshotSchedule(ctx, f.member, f.shared.ID, daily); !errors.Is(err, files.ErrForbidden) {
-		t.Fatalf("member UpdateSnapshotSchedule(Shared) error = %v, want ErrForbidden", err)
-	}
-	if _, err := f.files.UpdateSnapshotSchedule(ctx, f.admin, f.memberPrivate.ID, daily); !errors.Is(err, files.ErrForbidden) {
-		t.Fatalf("admin UpdateSnapshotSchedule(member private) error = %v, want ErrForbidden", err)
-	}
-	if _, err := f.files.SnapshotSchedule(ctx, f.admin, f.memberPrivate.ID); !errors.Is(err, files.ErrForbidden) {
-		t.Fatalf("admin SnapshotSchedule(member private) error = %v, want ErrForbidden", err)
-	}
-	if !f.schedule(f.member, f.memberPrivate).CanManage || !f.schedule(f.admin, f.shared).CanManage {
-		t.Fatal("owner or administrator cannot manage their schedule")
-	}
-	snapshot, err := f.files.CreateSnapshot(ctx, f.admin, f.shared.ID, "全家")
-	if err != nil {
-		t.Fatalf("admin CreateSnapshot(Shared) error = %v", err)
-	}
-	if err := f.files.DeleteSnapshot(ctx, f.member, snapshot.ID); !errors.Is(err, files.ErrForbidden) {
-		t.Fatalf("member DeleteSnapshot(Shared) error = %v, want ErrForbidden", err)
-	}
-	if _, err := f.files.KeepSnapshot(ctx, f.member, snapshot.ID); !errors.Is(err, files.ErrForbidden) {
-		t.Fatalf("member KeepSnapshot(Shared) error = %v, want ErrForbidden", err)
-	}
-	// Members still browse and restore from the shared snapshots.
-	if _, err := f.files.ListSnapshotEntries(ctx, f.member, snapshot.ID, ""); err != nil {
-		t.Fatalf("member ListSnapshotEntries(Shared) error = %v", err)
-	}
-
-	for _, invalid := range []files.SnapshotScheduleSettings{
-		{Frequency: "monthly", Time: "03:00", Keep: 7},
-		{Frequency: files.FrequencyDaily, Time: "24:00", Keep: 7},
-		{Frequency: files.FrequencyDaily, Time: "3:00", Keep: 7},
-		{Frequency: files.FrequencyDaily, Time: "03:00", Keep: 0},
-		{Frequency: files.FrequencyDaily, Time: "03:00", Keep: files.MaxScheduledSnapshots + 1},
-		{Frequency: files.FrequencyWeekly, Time: "03:00", Weekday: 7, Keep: 7},
-	} {
-		if _, err := f.files.UpdateSnapshotSchedule(ctx, f.admin, f.shared.ID, invalid); !errors.Is(err, files.ErrInvalidSchedule) {
-			t.Fatalf("UpdateSnapshotSchedule(%+v) error = %v, want ErrInvalidSchedule", invalid, err)
-		}
+// runAt lets the scheduler look for due plans at each of these times.
+func (f *snapshotFixture) runAt(times ...time.Time) {
+	f.t.Helper()
+	for _, now := range times {
+		f.clock.Set(now)
+		f.runDue()
 	}
 }
 
-func TestRestoreSearchAndDownloadFromSnapshots(t *testing.T) {
-	f := newSnapshotFixture(t)
-	f.open()
-	ctx := context.Background()
-	folder, err := f.files.CreateDirectory(ctx, f.admin, f.private.ID, "", "报告")
-	if err != nil {
-		t.Fatalf("CreateDirectory() error = %v", err)
-	}
-	attachments, err := f.files.CreateDirectory(ctx, f.admin, f.private.ID, folder.ID, "附件")
-	if err != nil {
-		t.Fatalf("CreateDirectory() error = %v", err)
-	}
-	first := f.upload(f.admin, f.private, folder.ID, "2026.txt", "first draft")
-	f.upload(f.admin, f.private, attachments.ID, "图.png", "png")
-	f.upload(f.admin, f.private, "", "100%.txt", "percent")
-	take := func(name string) files.Snapshot {
-		t.Helper()
-		snapshot, err := f.files.CreateSnapshot(ctx, f.admin, f.private.ID, name)
-		if err != nil {
-			t.Fatalf("CreateSnapshot(%s) error = %v", name, err)
-		}
-		return snapshot
-	}
-	a := take("A")
-	if a.FileCount != 3 || a.SizeBytes != int64(len("first draft")+len("png")+len("percent")) {
-		t.Fatalf("snapshot totals = %d files, %d bytes", a.FileCount, a.SizeBytes)
-	}
-	if _, err := f.files.DeleteByID(ctx, f.admin, first.ID); err != nil {
-		t.Fatalf("Delete() error = %v", err)
-	}
-	// Keep the second version's modification time apart from the first.
-	time.Sleep(20 * time.Millisecond)
-	f.upload(f.admin, f.private, folder.ID, "2026.txt", "v2")
-	f.clock.Set(at(0, 11, 0))
-	b := take("B")
-	f.clock.Set(at(0, 12, 0))
-	c := take("C")
-
-	matches, truncated, err := f.files.SearchSnapshots(ctx, f.admin, f.private.ID, "2026")
-	if err != nil || truncated || len(matches) != 1 {
-		t.Fatalf("SearchSnapshots(2026) = %+v, %v, %v", matches, truncated, err)
-	}
-	match := matches[0]
-	if match.Path != "报告/2026.txt" || !match.InSpace || len(match.Versions) != 2 {
-		t.Fatalf("match = %+v", match)
-	}
-	newest, oldest := match.Versions[0], match.Versions[1]
-	if newest.SnapshotID != c.ID || newest.Snapshots != 2 || !newest.OldestAt.Equal(b.CreatedAt) || newest.SizeBytes != 2 || newest.ModifiedAt.IsZero() {
-		t.Fatalf("newest version = %+v", newest)
-	}
-	if oldest.SnapshotID != a.ID || oldest.Snapshots != 1 || oldest.SizeBytes != int64(len("first draft")) {
-		t.Fatalf("oldest version = %+v", oldest)
-	}
-	if percent, _, err := f.files.SearchSnapshots(ctx, f.admin, f.private.ID, "%"); err != nil || len(percent) != 1 || percent[0].Name != "100%.txt" {
-		t.Fatalf("SearchSnapshots(%%) = %+v, %v", percent, err)
-	}
-	if folders, _, err := f.files.SearchSnapshots(ctx, f.admin, f.private.ID, "报告"); err != nil || len(folders) != 1 ||
-		folders[0].Kind != files.EntryKindDirectory || len(folders[0].Versions) != 1 || folders[0].Versions[0].Snapshots != 3 {
-		t.Fatalf("SearchSnapshots(报告) = %+v, %v", folders, err)
-	}
-	if _, _, err := f.files.SearchSnapshots(ctx, f.admin, f.private.ID, "  "); !errors.Is(err, files.ErrInvalidQuery) {
-		t.Fatalf("SearchSnapshots(blank) error = %v, want ErrInvalidQuery", err)
-	}
-
-	content, err := f.files.OpenSnapshotContent(ctx, f.admin, a.ID, oldest.EntryID)
-	if err != nil {
-		t.Fatalf("OpenSnapshotContent() error = %v", err)
-	}
-	data, _ := io.ReadAll(content.Reader)
-	_ = content.Reader.Close()
-	if string(data) != "first draft" || content.Name != "2026.txt" || content.SizeBytes != int64(len(data)) {
-		t.Fatalf("snapshot content = %q (%+v)", data, content)
-	}
-
-	// The whole folder goes to the recycle bin, then comes back from A.
-	if _, err := f.files.DeleteByID(ctx, f.admin, folder.ID); err != nil {
-		t.Fatalf("Delete(folder) error = %v", err)
-	}
-	if gone, _, _ := f.files.SearchSnapshots(ctx, f.admin, f.private.ID, "2026"); len(gone) != 1 || gone[0].InSpace {
-		t.Fatalf("search after deleting the folder = %+v", gone)
-	}
-	root, err := f.files.ListSnapshotEntries(ctx, f.admin, a.ID, "")
-	if err != nil {
-		t.Fatalf("ListSnapshotEntries() error = %v", err)
-	}
-	var snapshotFolder files.SnapshotEntry
-	for _, entry := range root {
-		if entry.Name == "报告" {
-			snapshotFolder = entry
-		}
-	}
-	restored, err := f.files.RestoreSnapshotEntry(ctx, f.admin, a.ID, snapshotFolder.ID, "", "", false)
-	if err != nil {
-		t.Fatalf("RestoreSnapshotEntry(folder) error = %v", err)
-	}
-	if restored.Kind != files.EntryKindDirectory || restored.Name != "报告" {
-		t.Fatalf("restored = %+v", restored)
-	}
-	tree, err := f.files.List(ctx, f.admin, f.private.ID, restored.ID)
-	if err != nil || len(tree) != 2 {
-		t.Fatalf("restored folder = %+v, %v", tree, err)
-	}
-	for _, entry := range tree {
-		if entry.Name == "2026.txt" {
-			opened, err := f.files.OpenContent(ctx, f.admin, entry.ID)
-			if err != nil {
-				t.Fatalf("OpenContent() error = %v", err)
-			}
-			restoredData, _ := io.ReadAll(opened.Reader)
-			_ = opened.Reader.Close()
-			if string(restoredData) != "first draft" {
-				t.Fatalf("restored 2026.txt = %q", restoredData)
-			}
-		}
-		if entry.Name == "附件" {
-			inner, err := f.files.List(ctx, f.admin, f.private.ID, entry.ID)
-			if err != nil || len(inner) != 1 || inner[0].Name != "图.png" {
-				t.Fatalf("restored 附件 = %+v, %v", inner, err)
-			}
-		}
-	}
-	if _, err := f.files.RestoreSnapshotEntry(ctx, f.admin, a.ID, snapshotFolder.ID, "", "", false); !errors.Is(err, files.ErrConflict) {
-		t.Fatalf("restoring over an existing folder error = %v, want ErrConflict", err)
-	}
-}
-
-func TestCatalogsFromEarlierVersionsGainSnapshotTotals(t *testing.T) {
-	f := newSnapshotFixture(t)
+// snapshotCatalog opens the catalog beside the service.
+func (f *snapshotFixture) snapshotCatalog() *sql.DB {
+	f.t.Helper()
 	db, err := sql.Open("sqlite3", f.catalogPath)
 	if err != nil {
-		t.Fatalf("open catalog: %v", err)
+		f.t.Fatal(err)
 	}
-	for _, statement := range []string{
-		`CREATE TABLE snapshots (id TEXT PRIMARY KEY, space_id TEXT NOT NULL, name TEXT NOT NULL, created_by TEXT NOT NULL, created_at TEXT NOT NULL, UNIQUE(space_id, name))`,
-		`CREATE TABLE snapshot_entries (id TEXT PRIMARY KEY, snapshot_id TEXT NOT NULL REFERENCES snapshots(id) ON DELETE CASCADE, parent_id TEXT NOT NULL DEFAULT '', name TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('file', 'directory')), size_bytes INTEGER NOT NULL, backend_key TEXT NOT NULL, UNIQUE(snapshot_id, backend_key))`,
-		`INSERT INTO snapshots VALUES ('snapshot:old', '` + f.private.ID + `', '旧快照', '` + f.admin.ID + `', '2026-10-01T00:00:00Z')`,
-		`INSERT INTO snapshot_entries VALUES ('snapshot-entry:dir', 'snapshot:old', '', 'docs', 'directory', 4096, 'docs')`,
-		`INSERT INTO snapshot_entries VALUES ('snapshot-entry:file', 'snapshot:old', 'snapshot-entry:dir', 'a.txt', 'file', 5, 'docs/a.txt')`,
-	} {
-		if _, err := db.Exec(statement); err != nil {
-			t.Fatalf("prepare earlier catalog: %v", err)
-		}
-	}
-	_ = db.Close()
+	f.t.Cleanup(func() { _ = db.Close() })
+	return db
+}
 
-	f.open()
-	snapshots := f.snapshots(f.private)
-	if len(snapshots) != 1 || snapshots[0].Origin != files.SnapshotOriginManual || snapshots[0].FileCount != 1 || snapshots[0].SizeBytes != 5 {
-		t.Fatalf("migrated snapshots = %+v", snapshots)
+// events lists the activity log of a space's snapshots, oldest first.
+func (f *snapshotFixture) events(space accounts.Space) []string {
+	f.t.Helper()
+	rows, err := f.snapshotCatalog().Query(`
+SELECT actor_user_id, action, detail FROM audit_events WHERE action LIKE 'snapshot.%' AND space_id = ? ORDER BY rowid`, space.ID)
+	if err != nil {
+		f.t.Fatal(err)
 	}
-	entries, err := f.files.ListSnapshotEntries(context.Background(), f.admin, "snapshot:old", "snapshot-entry:dir")
-	if err != nil || len(entries) != 1 || !entries[0].ModifiedAt.IsZero() {
-		t.Fatalf("migrated entries = %+v, %v", entries, err)
+	defer rows.Close()
+	names := map[string]string{f.admin.ID: "owner", f.member.ID: "alice", "system": "system"}
+	var events []string
+	for rows.Next() {
+		var actor, action, detail string
+		if err := rows.Scan(&actor, &action, &detail); err != nil {
+			f.t.Fatal(err)
+		}
+		events = append(events, strings.TrimSpace(names[actor]+" "+strings.TrimPrefix(action, "snapshot.")+" "+detail))
+	}
+	if err := rows.Err(); err != nil {
+		f.t.Fatal(err)
+	}
+	return events
+}
+
+// snapshotPlan is a plan, turned on, that keeps the newest snapshots.
+func snapshotPlan(frequency files.ScheduleFrequency, clock string, weekday, keep int) files.SnapshotScheduleSettings {
+	return files.SnapshotScheduleSettings{
+		Enabled: true, Frequency: frequency, Time: clock, Weekday: weekday, Keep: keep, Retention: files.RetentionCount,
 	}
 }
 
-// A space nobody has set a schedule for is still protected: a daily snapshot
-// at 03:00, keeping 14, counted from when the scheduler first sees it.
-func TestSpacesWithoutAScheduleGetTheDailyDefault(t *testing.T) {
-	f := newSnapshotFixture(t)
-	f.clock.Set(at(0, 10, 0))
-	f.open()
-	// The development snapshot backend copies folders that must exist.
-	f.upload(f.admin, f.private, "", "notes.txt", "hello")
-	f.upload(f.admin, f.shared, "", "family.txt", "hello")
-	f.upload(f.member, f.memberPrivate, "", "mine.txt", "hello")
+// scheduledAt names the snapshot a plan took at that time.
+func scheduledAt(taken time.Time) string { return "定时快照 " + taken.Format("2006-01-02 15:04") }
 
-	schedule := f.schedule(f.admin, f.private)
-	if !schedule.Enabled || schedule.Frequency != files.FrequencyDaily || schedule.Time != "03:00" || schedule.Keep != 14 {
-		t.Fatalf("default schedule = %+v", schedule)
+func TestAPlanTakesItsSnapshotAtTheNextTimeItNames(t *testing.T) {
+	periods := map[files.ScheduleFrequency]time.Duration{
+		files.FrequencyHourly: time.Hour, files.FrequencyDaily: 24 * time.Hour, files.FrequencyWeekly: 7 * 24 * time.Hour,
 	}
-	if !schedule.NextRunAt.Equal(at(1, 3, 0)) {
-		t.Fatalf("default next run = %v, want tomorrow 03:00", schedule.NextRunAt.In(shanghai))
+	for _, tc := range []struct {
+		name      string
+		frequency files.ScheduleFrequency
+		clock     string
+		weekday   int
+		next      time.Time // when saved on Monday at 10:30
+	}{
+		{"later this hour", files.FrequencyHourly, "00:45", 0, at(0, 10, 45)},
+		{"next hour", files.FrequencyHourly, "00:15", 0, at(0, 11, 15)},
+		{"not this very minute", files.FrequencyHourly, "00:30", 0, at(0, 11, 30)},
+		{"later today", files.FrequencyDaily, "22:05", 0, at(0, 22, 5)},
+		{"tomorrow", files.FrequencyDaily, "03:00", 0, at(1, 3, 0)},
+		{"weekly, later today", files.FrequencyWeekly, "12:00", 1, at(0, 12, 0)},
+		{"weekly, on Friday", files.FrequencyWeekly, "08:00", 5, at(4, 8, 0)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _ := newMemorySnapshotFixture(t)
+			f.setSchedule(f.admin, f.private, snapshotPlan(tc.frequency, tc.clock, tc.weekday, 7))
+			if next := f.schedule(f.admin, f.private).NextRunAt; !next.Equal(tc.next) {
+				t.Fatalf("next run = %v, want %v", next.In(shanghai), tc.next)
+			}
+			f.runAt(tc.next.Add(-time.Minute))
+			f.expectSnapshots(f.private)
+			f.runAt(tc.next, tc.next.Add(time.Minute))
+			f.expectSnapshots(f.private, scheduledAt(tc.next))
+			f.expectRun(f.private, files.ScheduleRun{
+				At: tc.next, Status: files.ScheduleRunSucceeded, SnapshotID: f.snapshots(f.private)[0].ID,
+			}, tc.next.Add(periods[tc.frequency]))
+		})
 	}
-	// 03:00 today has passed already; nothing is taken for it.
-	f.runDue()
-	if got := f.snapshots(f.private); len(got) != 0 {
-		t.Fatalf("snapshots on the first run = %v", got)
-	}
-	f.clock.Set(at(1, 3, 1))
-	f.runDue()
-	for _, space := range []accounts.Space{f.private, f.shared} {
-		if got := origins(f.snapshots(space))[files.SnapshotOriginScheduled]; len(got) != 1 {
-			t.Fatalf("scheduled snapshots of %s = %v, want one", space.Name, got)
+}
+
+func TestAPlanKeepsItsNewestSnapshotsAndNoneTakenOrKeptByHandGoes(t *testing.T) {
+	f, backend := newMemorySnapshotFixture(t)
+	f.takeSnapshot(f.private, "整理前")
+	f.setSchedule(f.admin, f.private, snapshotPlan(files.FrequencyHourly, "00:15", 0, 2))
+	f.runAt(at(0, 11, 16), at(0, 11, 40), at(0, 12, 15), at(0, 13, 15))
+	f.expectSnapshots(f.private, scheduledAt(at(0, 13, 15)), scheduledAt(at(0, 12, 15)), "整理前")
+
+	want := f.snapshots(f.private)[1]
+	want.Origin = files.SnapshotOriginManual
+	for range 2 {
+		if kept, err := f.files.KeepSnapshot(t.Context(), f.admin, want.ID); err != nil || kept != want || f.snapshots(f.private)[1] != want {
+			t.Fatalf("KeepSnapshot() = %+v, %v; want %+v", kept, err, want)
 		}
 	}
-	if got, err := f.files.ListSnapshots(context.Background(), f.member, f.memberPrivate.ID); err != nil || len(got) != 1 {
-		t.Fatalf("the member's scheduled snapshots = %v, %v; want one", got, err)
+	f.runAt(at(0, 14, 15), at(0, 15, 15))
+	f.expectSnapshots(f.private, scheduledAt(at(0, 15, 15)), scheduledAt(at(0, 14, 15)), scheduledAt(at(0, 12, 15)), "整理前")
+	if left := backend.ids(); len(left) != 4 {
+		t.Fatalf("snapshots on the volume = %v, want the four listed", left)
+	}
+	if events, want := f.events(f.private), []string{
+		"owner created 整理前",
+		"owner schedule_updated hourly 00:15 weekday=0 keep=2",
+		"system created " + scheduledAt(at(0, 11, 16)),
+		"system created " + scheduledAt(at(0, 12, 15)),
+		"system created " + scheduledAt(at(0, 13, 15)),
+		"system expired " + scheduledAt(at(0, 11, 16)),
+		"owner kept " + scheduledAt(at(0, 12, 15)),
+		"system created " + scheduledAt(at(0, 14, 15)),
+		"system created " + scheduledAt(at(0, 15, 15)),
+		"system expired " + scheduledAt(at(0, 13, 15)),
+	}; !slices.Equal(events, want) {
+		t.Fatalf("activity = %q, want %q", events, want)
+	}
+}
+
+// Tiers keep the newest snapshot of each of the latest hours, days, ISO
+// weeks and months, by the clock of the device.
+func TestTieredRetentionKeepsTheNewestOfEachPeriod(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		plan  files.SnapshotScheduleSettings
+		tiers files.RetentionTiers
+		every time.Duration
+		until time.Time
+		want  []time.Time
+	}{
+		{"hourly", snapshotPlan(files.FrequencyHourly, "00:00", 0, 24), files.RetentionTiers{Hourly: 3, Daily: 2},
+			time.Hour, at(1, 5, 0), []time.Time{at(1, 5, 0), at(1, 4, 0), at(1, 3, 0), at(0, 23, 0)}},
+		// Until Saturday 2026-11-21.
+		{"daily", snapshotPlan(files.FrequencyDaily, "03:00", 0, 14), files.RetentionTiers{Daily: 2, Weekly: 2, Monthly: 2},
+			24 * time.Hour, at(40, 3, 0), []time.Time{at(40, 3, 0), at(39, 3, 0), at(34, 3, 0), at(19, 3, 0)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _ := newMemorySnapshotFixture(t)
+			tc.plan.Retention, tc.plan.Tiers = files.RetentionTiered, tc.tiers
+			f.setSchedule(f.admin, f.private, tc.plan)
+			for now := f.schedule(f.admin, f.private).NextRunAt; !now.After(tc.until); now = now.Add(tc.every) {
+				f.runAt(now)
+			}
+			var want []string
+			for _, taken := range tc.want {
+				want = append(want, scheduledAt(taken))
+			}
+			f.expectSnapshots(f.private, want...)
+		})
+	}
+}
+
+func TestAFailedRunSaysWhyAndIsRetriedAfterAQuarterOfAnHour(t *testing.T) {
+	for code, breaks := range map[string]func(*snapshotFixture, *memorySnapshots){
+		"volume_unavailable": func(f *snapshotFixture, _ *memorySnapshots) { f.volume.offline.Store(true) },
+		"space_unavailable": func(f *snapshotFixture, _ *memorySnapshots) {
+			f.onLookup = func(string) error { return accounts.ErrSpaceNotFound }
+		},
+		"snapshot_failed": func(_ *snapshotFixture, backend *memorySnapshots) {
+			backend.listing = func() error { return errSnapshotCut }
+		},
+	} {
+		t.Run(code, func(t *testing.T) {
+			f, backend := newMemorySnapshotFixture(t)
+			f.setSchedule(f.admin, f.shared, snapshotPlan(files.FrequencyDaily, "03:00", 0, 7))
+			breaks(f, backend)
+			f.runAt(at(1, 3, 0))
+			failed := files.ScheduleRun{At: at(1, 3, 0), Status: files.ScheduleRunFailed, Error: code}
+			f.expectRun(f.shared, failed, at(1, 3, 15))
+
+			f.volume.offline.Store(false)
+			f.onLookup, backend.listing = nil, nil
+			f.runAt(at(1, 3, 14))
+			f.expectRun(f.shared, failed, at(1, 3, 15))
+			f.expectSnapshots(f.shared)
+			f.runAt(at(1, 3, 15))
+			f.expectSnapshots(f.shared, scheduledAt(at(1, 3, 15)))
+			f.expectRun(f.shared, files.ScheduleRun{
+				At: at(1, 3, 15), Status: files.ScheduleRunSucceeded, SnapshotID: f.snapshots(f.shared)[0].ID,
+			}, at(2, 3, 0))
+		})
+	}
+}
+
+// A space nobody has set a plan for is still protected, from when the
+// scheduler first sees it. A device that was off catches up once.
+func TestSpacesWithoutAPlanGetTheDailyDefault(t *testing.T) {
+	f, _ := newMemorySnapshotFixture(t)
+	spaces := []accounts.Space{f.private, f.memberPrivate, f.shared}
+	for _, space := range spaces {
+		schedule := f.schedule(f.owner(space), space)
+		if schedule.SnapshotScheduleSettings != snapshotPlan(files.FrequencyDaily, "03:00", 0, 14) || !schedule.NextRunAt.Equal(at(1, 3, 0)) {
+			t.Fatalf("plan of %s = %+v, want a snapshot at 03:00 from tomorrow on", space.Name, schedule)
+		}
+	}
+	f.runAt(at(0, 10, 31))
+	f.expectSnapshots(f.private)
+	f.runAt(at(1, 3, 1))
+	for _, space := range spaces {
+		f.expectSnapshots(space, scheduledAt(at(1, 3, 1)))
 	}
 
-	// Turning it off sticks: the default does not come back.
-	f.setSchedule(f.admin, f.shared, files.SnapshotScheduleSettings{Frequency: files.FrequencyDaily, Time: "03:00", Keep: 14})
-	f.clock.Set(at(2, 3, 1))
-	f.runDue()
-	if got := origins(f.snapshots(f.shared))[files.SnapshotOriginScheduled]; len(got) != 1 {
-		t.Fatalf("scheduled snapshots of a disabled schedule = %v", got)
+	// Turned off, it stays off: the default does not come back. Snapshots by
+	// hand need no plan.
+	off := snapshotPlan(files.FrequencyDaily, "03:00", 0, 14)
+	off.Enabled = false
+	f.setSchedule(f.admin, f.shared, off)
+	f.runAt(at(5, 9, 0), at(5, 9, 1))
+	f.expectSnapshots(f.private, scheduledAt(at(5, 9, 0)), scheduledAt(at(1, 3, 1)))
+	f.takeSnapshot(f.shared, "手动")
+	f.expectSnapshots(f.shared, "手动", scheduledAt(at(1, 3, 1)))
+	if schedule := f.schedule(f.admin, f.shared); schedule.Enabled || !schedule.NextRunAt.IsZero() {
+		t.Fatalf("plan that was turned off = %+v", schedule)
 	}
-	if f.schedule(f.admin, f.shared).Enabled {
-		t.Fatal("a disabled schedule came back on")
+}
+
+func TestAPlanIsSavedOnlyWithinItsLimits(t *testing.T) {
+	f, _ := newMemorySnapshotFixture(t)
+	tiered := func(frequency files.ScheduleFrequency, tiers files.RetentionTiers) files.SnapshotScheduleSettings {
+		settings := snapshotPlan(frequency, "03:00", 0, 14)
+		settings.Retention, settings.Tiers = files.RetentionTiered, tiers
+		return settings
 	}
+	// The activity log on the desktop reads these texts.
+	accepted := []struct {
+		settings files.SnapshotScheduleSettings
+		event    string
+	}{
+		{snapshotPlan(files.FrequencyHourly, "00:00", 0, 1), "hourly 00:00 weekday=0 keep=1"},
+		{snapshotPlan(files.FrequencyWeekly, "23:59", 6, 100), "weekly 23:59 weekday=6 keep=100"},
+		{files.SnapshotScheduleSettings{Frequency: files.FrequencyDaily, Time: "03:00", Keep: 14, Retention: files.RetentionCount}, "disabled"},
+		{tiered(files.FrequencyHourly, files.RetentionTiers{Hourly: 24, Daily: 14, Weekly: 8, Monthly: 54}),
+			"hourly 03:00 weekday=0 tiered hourly=24 daily=14 weekly=8 monthly=54"},
+		{tiered(files.FrequencyWeekly, files.RetentionTiers{Weekly: 1}), "weekly 03:00 weekday=0 tiered hourly=0 daily=0 weekly=1 monthly=0"},
+		{tiered(files.FrequencyDaily, files.RetentionTiers{Daily: 7, Monthly: 2}), "daily 03:00 weekday=0 tiered hourly=0 daily=7 weekly=0 monthly=2"},
+	}
+	var events []string
+	for minute, tc := range accepted {
+		f.clock.Set(at(0, 11, minute))
+		saved, err := f.files.UpdateSnapshotSchedule(t.Context(), f.admin, f.private.ID, tc.settings)
+		if err != nil || saved.SnapshotScheduleSettings != tc.settings || !saved.UpdatedAt.Equal(at(0, 11, minute)) ||
+			!reflect.DeepEqual(saved, f.schedule(f.admin, f.private)) {
+			t.Fatalf("UpdateSnapshotSchedule(%+v) = %+v, %v", tc.settings, saved, err)
+		}
+		events = append(events, "owner schedule_updated "+tc.event)
+	}
+	before := f.schedule(f.admin, f.private)
+	untiered := tiered(files.FrequencyDaily, files.RetentionTiers{Daily: 7})
+	untiered.Retention = files.RetentionCount
+	unknown := snapshotPlan(files.FrequencyDaily, "03:00", 0, 14)
+	unknown.Retention = "forever"
+	for name, settings := range map[string]files.SnapshotScheduleSettings{
+		"unknown frequency":     snapshotPlan("monthly", "03:00", 0, 14),
+		"no such time":          snapshotPlan(files.FrequencyDaily, "24:00", 0, 14),
+		"time without its zero": snapshotPlan(files.FrequencyDaily, "3:00", 0, 14),
+		"weekday before Sunday": snapshotPlan(files.FrequencyWeekly, "03:00", -1, 14),
+		"weekday past Saturday": snapshotPlan(files.FrequencyWeekly, "03:00", 7, 14),
+		"keeps none":            snapshotPlan(files.FrequencyDaily, "03:00", 0, 0),
+		"keeps more than 100":   snapshotPlan(files.FrequencyDaily, "03:00", 0, 101),
+		"unknown retention":     unknown,
+		"tiers without tiering": untiered,
+		"tiers keep none":       tiered(files.FrequencyDaily, files.RetentionTiers{}),
+		"tiers keep over 100":   tiered(files.FrequencyDaily, files.RetentionTiers{Daily: 60, Monthly: 41}),
+		"negative tier":         tiered(files.FrequencyDaily, files.RetentionTiers{Daily: 7, Weekly: -1}),
+		"hours of a daily plan": tiered(files.FrequencyDaily, files.RetentionTiers{Hourly: 24, Daily: 7}),
+		"days of a weekly plan": tiered(files.FrequencyWeekly, files.RetentionTiers{Daily: 7, Weekly: 4}),
+	} {
+		if _, err := f.files.UpdateSnapshotSchedule(t.Context(), f.admin, f.private.ID, settings); !errors.Is(err, files.ErrInvalidSchedule) {
+			t.Errorf("%s: error = %v, want ErrInvalidSchedule", name, err)
+		}
+	}
+	if after := f.schedule(f.admin, f.private); !reflect.DeepEqual(after, before) {
+		t.Errorf("plan after the refusals = %+v, want %+v", after, before)
+	}
+	if got := f.events(f.private); !slices.Equal(got, events) {
+		t.Errorf("activity = %q, want %q", got, events)
+	}
+
+	// Clients that know nothing of retention keep the newest snapshots.
+	settings := snapshotPlan(files.FrequencyDaily, "03:00", 0, 14)
+	settings.Retention = ""
+	f.setSchedule(f.admin, f.private, settings)
+	if saved := f.schedule(f.admin, f.private); saved.Retention != files.RetentionCount {
+		t.Errorf("plan saved without a retention = %+v", saved)
+	}
+}
+
+// The scheduler clears what a crash left as soon as the data volume is there
+// and every hour after that, and looks for due plans every minute.
+func TestTheSchedulerLooksEveryMinuteAndSweepsEveryHour(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, backend := newMemorySnapshotFixture(t)
+		f.setSchedule(f.admin, f.private, snapshotPlan(files.FrequencyHourly, "00:31", 0, 2))
+		unfinished := f.leaveUnfinished(backend)
+		f.volume.offline.Store(true)
+		ctx, stop := context.WithCancel(t.Context())
+		stopped := make(chan struct{})
+		go func() {
+			defer close(stopped)
+			f.files.RunSnapshotSchedules(ctx, f.accounts, snapshotLog)
+		}()
+		pass := func(minutes int) {
+			for range minutes {
+				f.clock.Advance(time.Minute)
+				time.Sleep(time.Minute)
+				synctest.Wait()
+			}
+		}
+		synctest.Wait()
+		if !backend.exists(unfinished) {
+			t.Fatal("a sweep without the data volume removed a snapshot")
+		}
+		f.volume.offline.Store(false)
+		pass(1)
+		if backend.exists(unfinished) {
+			t.Fatal("no sweep once the data volume was there")
+		}
+		f.expectSnapshots(f.private, scheduledAt(at(0, 10, 31)))
+		unfinished = f.leaveUnfinished(backend)
+		pass(59)
+		if !backend.exists(unfinished) {
+			t.Fatal("swept again within the hour")
+		}
+		pass(1)
+		if backend.exists(unfinished) {
+			t.Fatal("no sweep after an hour")
+		}
+		f.expectSnapshots(f.private, scheduledAt(at(0, 11, 31)), scheduledAt(at(0, 10, 31)))
+		stop()
+		<-stopped
+	})
 }

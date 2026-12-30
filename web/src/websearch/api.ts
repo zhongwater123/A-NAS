@@ -33,20 +33,35 @@ export async function searchWeb(
   signal: AbortSignal,
   onUpdate: (update: WebSearchUpdate) => void,
 ): Promise<void> {
+  // The client middleware checks JSON responses, not stream frames: each frame
+  // is checked against the contract before it is published. The validator is
+  // loaded with the first search, not with the desktop (web/.size-limit.js),
+  // and downloads while the request is on its way.
+  const validator = import("../websearch.validators.generated");
+  validator.catch(() => undefined);
   const { data, error, response } = await client
     .POST("/api/v1/web-search/query", { body: query, signal, parseAs: "stream" })
     .catch((caught: unknown) => {
       throw normalizeAPIError(caught);
     });
   if (!response.ok || !data) throw failure(response.status, error);
+  const { validateWebSearchUpdate } = await validator.catch((caught: unknown) => {
+    void data.cancel().catch(() => undefined);
+    throw normalizeAPIError(caught);
+  });
+  const isUpdate = (value: unknown): value is WebSearchUpdate => validateWebSearchUpdate(value);
   const reader = data.getReader();
   const decoder = new TextDecoder();
   let text = "";
   let last: WebSearchUpdate | undefined;
   const take = (line: string) => {
     if (!line.trim()) return;
-    last = JSON.parse(line) as WebSearchUpdate;
-    onUpdate(last);
+    signal.throwIfAborted();
+    const update: unknown = JSON.parse(line);
+    // No frame may follow the last one.
+    if (last?.pending === 0 || !isUpdate(update)) throw new APIError(0, "malformed_response");
+    last = update;
+    onUpdate(update);
   };
   try {
     for (;;) {
@@ -58,12 +73,16 @@ export async function searchWeb(
       lines.forEach(take);
     }
     take(text + decoder.decode());
+    signal.throwIfAborted();
+    // The connection ended before the engines all answered.
+    if (last?.pending !== 0) throw new APIError(0, "search_interrupted", "搜索中断，请重试");
   } catch (caught) {
+    void reader.cancel().catch(() => undefined);
     if (signal.aborted) throw caught;
     throw normalizeAPIError(caught);
+  } finally {
+    reader.releaseLock();
   }
-  // The connection ended before the engines all answered.
-  if (!last || last.pending > 0) throw new APIError(0, "search_interrupted", "搜索中断，请重试");
 }
 
 export const readWebSearchLicense = (): Promise<WebSearchLicense> => call(client.GET("/api/v1/web-search/license"));

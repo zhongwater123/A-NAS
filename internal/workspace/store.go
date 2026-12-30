@@ -45,6 +45,9 @@ const (
 var (
 	ErrNotFound  = errors.New("not found")
 	ErrForbidden = errors.New("not allowed")
+	// ErrDeletedAgain refuses to purge a page that was restored and deleted
+	// again after the deletion the caller saw.
+	ErrDeletedAgain = errors.New("the page was deleted again since")
 	// ErrInvalid wraps what a request got wrong; its message says what.
 	ErrInvalid = errors.New("invalid request")
 	// ErrTooLarge reports a page over MaxPageBytes.
@@ -105,10 +108,13 @@ type Options struct {
 // Store is the workspace's database in its subvolume and what members are
 // looking at, which is kept in memory only.
 type Store struct {
-	db        *sql.DB
-	directory string
-	now       func() time.Time
-	admits    func(string, int64) (bool, error)
+	// A history key must miss after reopening the database, including after
+	// restoring a backup that can have different content at the same version.
+	historyEpoch string
+	db           *sql.DB
+	directory    string
+	now          func() time.Time
+	admits       func(string, int64) (bool, error)
 	// writes serializes changes to pages: a change reads the latest version
 	// and adds the next one, and the service is this database's only writer.
 	writes sync.Mutex
@@ -138,7 +144,7 @@ func Open(directory string, options Options) (*Store, error) {
 	if options.Admits == nil {
 		options.Admits = capacity.Admits
 	}
-	store := &Store{db: db, directory: directory, now: options.Now, admits: options.Admits}
+	store := &Store{db: db, directory: directory, now: options.Now, admits: options.Admits, historyEpoch: newID("history")}
 	if err := sqlitedb.Migrate(context.Background(), db, databaseSchema); err != nil {
 		_ = db.Close()
 		return nil, err

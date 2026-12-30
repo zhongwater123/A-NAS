@@ -9,12 +9,17 @@ import { acknowledgeNotification, listNotifications } from "../desktop/api";
 let notices: Notification[] = [];
 // Whether notices holds what the service listed, as against nothing read yet.
 let loaded = false;
+// Counts the accounts the page has shown: a list asked for by the last one is
+// not the next one's.
+let account = 0;
 const listeners = new Set<() => void>();
 const changed = () => listeners.forEach((listener) => listener());
 
 export async function loadTaskNotices(): Promise<void> {
+  const asked = account;
   try {
     const list = await listNotifications();
+    if (asked !== account) return;
     notices = list.filter((item) => item.kind === "assistant_task" && item.task);
     loaded = true;
     changed();
@@ -49,8 +54,9 @@ function subscribe(listener: () => void) {
 
 export const useTaskNotices = () => useSyncExternalStore(subscribe, () => notices);
 
-/** For tests: nothing listed yet. */
+/** Nothing listed yet: another account's desktop follows. */
 export function resetTaskNotices(): void {
+  account += 1;
   notices = [];
   loaded = false;
   changed();

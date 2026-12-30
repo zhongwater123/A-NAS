@@ -1,3 +1,4 @@
+import { QueryClient, queryOptions, skipToken, useQueries, useQuery } from "@tanstack/react-query";
 import { CalendarClock, Camera, FileSearch, HardDriveUpload, LayoutDashboard, PanelLeft } from "lucide-react";
 import {
   createContext,
@@ -11,12 +12,19 @@ import {
   useState,
 } from "react";
 
-import type { FileEntry, Space } from "../api.generated";
+import { APIError, watchSession } from "../api/client";
+import { readInTime } from "../api/readInTime";
+import { afterFailedWrite, refusalReason, rereadLabel, type WriteFailure } from "../api/unanswered";
+import type { FileEntry, Space, Volume } from "../api.generated";
 import { BackupCenterIcon } from "../desktop/AppIconArtwork";
 import { listSpaces } from "../files/api";
+import { onRestored } from "../files/changes";
+import type { FileLocationIntent } from "../files/model";
 import { spaceLabel } from "../lib/spaces";
-import type { TransferLocation } from "../transfers/api";
-import { Dialog, Spinner, type Toast, useToasts } from "../ui/workspace";
+import { listVolumes } from "../settings/api";
+import { useLocalQueryClient } from "../ui/useLocalQueryClient";
+import { appWindowShown, useWindowShown } from "../ui/useWindowShown";
+import { Dialog, Notice, Spinner, type Toast, useToasts } from "../ui/workspace";
 import workspaceStyles from "../ui/workspace.module.css";
 import {
   createSnapshot,
@@ -33,7 +41,13 @@ import { FindPage } from "./FindPage";
 import { defaultSnapshotName, spaceAudience } from "./format";
 import { OverviewPage } from "./OverviewPage";
 import { SpaceIcon } from "./parts";
-import { type Crumb, RestoreDialog, type RestoreRequest } from "./RestoreDialog";
+import {
+  type Crumb,
+  type RestoreAttempt,
+  RestoreDialog,
+  type RestoreRequest,
+  restoreReviewText,
+} from "./RestoreDialog";
 import { SchedulesPage } from "./SchedulesPage";
 import { SnapshotsPage } from "./SnapshotsPage";
 
@@ -45,31 +59,82 @@ export interface SpaceData {
   // Why the snapshots could not be listed; offline is the data volume.
   error?: string;
   offline?: boolean;
+  snapshotsTimedOut?: boolean;
+  scheduleError?: string;
+  // What to say while saving waits for a reading of the schedule: a save got
+  // no answer, and the schedule could not be read after it.
+  saveHeld?: string;
+}
+
+// Cached snapshots and schedules remain useful to their own views, but a
+// failed read is not evidence that the space is currently protected.
+export function protectionReadState(data?: SpaceData): "reading" | "unconfirmed" | "offline" | "ready" {
+  if (data?.offline) return "offline";
+  if (data?.error || data?.scheduleError) return "unconfirmed";
+  return data?.snapshots && data.schedule ? "ready" : "reading";
+}
+
+// Each resource is stored by Query. The separate pair query is the only
+// poll driver and is the only source for the Overview's completed read.
+const spaceKey = (user: string, space: string) => ["backup", user, space] as const;
+const snapshotsKey = (user: string, space: string) => [...spaceKey(user, space), "snapshots"] as const;
+const scheduleKey = (user: string, space: string) => [...spaceKey(user, space), "schedule"] as const;
+const pairKey = (user: string, space: string) => [...spaceKey(user, space), "pair"] as const;
+const pollKey = (user: string, space: string) => [...spaceKey(user, space), "poll"] as const;
+type DetailState = SpaceData & { round: number };
+// Round 0 has only the schedule so far. scheduleSavedAt is the round of a later
+// save, which an older pair keeps.
+type PairState = DetailState & { scheduleSavedAt?: number };
+
+function snapshotRead(snapshots: Snapshot[]): SpaceData {
+  return { snapshots, error: undefined, offline: false, snapshotsTimedOut: false };
+}
+
+// A failed snapshot read keeps the rows already shown.
+function snapshotFailure(error: unknown): SpaceData {
+  return { error: spaceReadError(error), offline: isVolumeOffline(error), snapshotsTimedOut: readTimedOut(error) };
+}
+
+function scheduleRead(schedule: SnapshotSchedule): SpaceData {
+  return { schedule, scheduleError: undefined, saveHeld: undefined };
 }
 
 interface Backup {
   userId: string;
+  queryClient: QueryClient;
   isAdmin: boolean;
   spaces: Space[];
+  // The overview and protection summary use complete pairs, not details that
+  // happen to settle first. The two detail pages read the latest of their own.
   data: Record<string, SpaceData>;
+  detailData: Record<string, SpaceData>;
   spaceId: string;
   setSpaceId: (id: string) => void;
   // focus is a snapshot the snapshots page should open; it calls
   // consumeFocus once it has, so later refreshes keep the person's choice.
   focus?: string;
   consumeFocus: () => void;
-  // restored counts finished restores, so views of what is in a space reload.
-  restored: number;
+  // A finished restore invalidates live comparisons in its destination space.
+  restoredBySpace: ReadonlyMap<string, number>;
   navigate: (page: Page, options?: { spaceId?: string; focus?: string }) => void;
-  refresh: (spaceId?: string) => Promise<void>;
+  refresh: (spaceId: string) => Promise<void>;
+  // explainFailure says how a write that failed left a space, once it has
+  // read the space again.
+  explainFailure: (error: unknown, spaceId: string, changed: "snapshots" | "schedule") => Promise<WriteFailure>;
   setSchedule: (schedule: SnapshotSchedule) => void;
+  holdSaving: (spaceId: string, text: string) => void;
   canManage: (space: Space) => boolean;
   createSnapshot: (space: Space) => void;
   restore: (request: RestoreRequest) => void;
   toast: (text: string, tone?: Toast["tone"], action?: Toast["action"]) => void;
   // showInFiles opens the file manager at a folder of a space.
-  showInFiles?: (space: Space, folders: Crumb[]) => void;
+  showInFiles?: (space: Space, folders: Crumb[], receiptTarget?: true) => void;
   openTrash?: () => void;
+  // volume is the data volume, whose layout decides what a failed disk
+  // takes; undefined until read or when the read failed.
+  volume?: Volume | null;
+  // openStorage opens the storage settings, for an administrator.
+  openStorage?: () => void;
 }
 
 const BackupContext = createContext<Backup | null>(null);
@@ -80,13 +145,47 @@ export function useBackup(): Backup {
   return value;
 }
 
+export function SpaceReadRetry({ space }: { space: Space }) {
+  const { refresh } = useBackup();
+  const [retrying, setRetrying] = useState(false);
+  const retry = async () => {
+    setRetrying(true);
+    try {
+      await refresh(space.id);
+    } finally {
+      setRetrying(false);
+    }
+  };
+  return (
+    <button
+      type="button"
+      className={workspaceStyles.bkSecondary}
+      aria-label={`重试读取${spaceLabel(space)}的保护状态`}
+      disabled={retrying}
+      onClick={() => void retry()}
+    >
+      {retrying ? "正在重试…" : "重试"}
+    </button>
+  );
+}
+
 const refreshEvery = 60_000;
+const spaceReadLimit = 30_000;
 const narrowWidth = 720;
+
+function readTimedOut(error: unknown) {
+  return error instanceof DOMException && error.name === "TimeoutError";
+}
+
+function spaceReadError(error: unknown) {
+  return readTimedOut(error) ? "读取超时。" : messageOf(error);
+}
 
 interface RestoreJob {
   key: number;
   request: RestoreRequest;
   background: boolean;
+  review?: RestoreAttempt;
 }
 
 // Finding a lost file is why most people open the backup center, so it
@@ -106,26 +205,42 @@ export function BackupCenter({
   isAdmin,
   onShowInFiles,
   onOpenTrash,
+  onOpenStorage,
 }: {
   userId: string;
   isAdmin: boolean;
-  onShowInFiles?: (location: TransferLocation) => void;
+  onShowInFiles?: (location: FileLocationIntent) => void;
   onOpenTrash?: () => void;
+  onOpenStorage?: () => void;
 }) {
   const [page, setPage] = useState<Page>("overview");
   const [spaces, setSpaces] = useState<Space[]>();
+  const [spaceAttempt, setSpaceAttempt] = useState(0);
   const [failure, setFailure] = useState("");
   const [spaceId, setSpaceId] = useState("");
   const [focus, setFocus] = useState<string>();
-  const [data, setData] = useState<Record<string, SpaceData>>({});
   const [creating, setCreating] = useState<Space>();
+  // The name of a snapshot asked for without an answer, by space.
+  const [unanswered, setUnanswered] = useState<Record<string, string | undefined>>({});
+  // Tab reaches the page under the dialog, whose buttons leave an open one alone.
+  const openCreate = useCallback((space: Space) => setCreating((current) => current ?? space), []);
   const [restores, setRestores] = useState<RestoreJob[]>([]);
-  const [restored, setRestored] = useState(0);
+  const [restoredBySpace, setRestoredBySpace] = useState<ReadonlyMap<string, number>>(() => new Map());
   const [width, setWidth] = useState(1000);
   const [drawer, setDrawer] = useState(false);
   const root = useRef<HTMLDivElement>(null);
+  const shown = useWindowShown(root);
+  const client = useLocalQueryClient();
+  const readRound = useRef(0);
   const restoreKey = useRef(0);
-  const { toast, element: toasts } = useToasts();
+  const { toast: showToast, element: toasts } = useToasts();
+  // The answer to a write can come after the window closed.
+  const toast = useCallback<typeof showToast>(
+    (...args) => {
+      if (root.current) showToast(...args);
+    },
+    [showToast],
+  );
   const narrow = width < narrowWidth;
 
   useEffect(() => {
@@ -136,13 +251,20 @@ export function BackupCenter({
     return () => observer.disconnect();
   }, []);
 
+  // A restore into a space makes what was compared with it stale, whether made
+  // here, in 回收站 or in 历史版本.
+  useEffect(
+    () => onRestored((id) => setRestoredBySpace((before) => new Map(before).set(id, (before.get(id) ?? 0) + 1))),
+    [],
+  );
+
   // Viewing another member's space is for browsing files, not for managing
   // its snapshots, so the backup center shows only the user's own spaces.
   useEffect(() => {
-    let live = true;
-    listSpaces()
+    const controller = new AbortController();
+    listSpaces(controller.signal)
       .then((items) => {
-        if (!live) return;
+        if (controller.signal.aborted) return;
         const own = items
           .filter((space) => !space.viewing)
           .sort((a, b) => (a.kind === b.kind ? 0 : a.kind === "private" ? -1 : 1));
@@ -150,41 +272,186 @@ export function BackupCenter({
         setSpaceId((current) => current || own[0]?.id || "");
       })
       .catch((caught) => {
-        if (live) setFailure(messageOf(caught));
+        if (!controller.signal.aborted) setFailure(messageOf(caught));
       });
-    return () => {
-      live = false;
-    };
-  }, []);
+    return () => controller.abort();
+  }, [spaceAttempt]);
 
-  const loadSpace = useCallback(async (id: string) => {
-    const [snapshots, schedule] = await Promise.allSettled([listSnapshots(id), getSchedule(id)]);
-    setData((current) => ({
-      ...current,
-      [id]: {
-        snapshots: snapshots.status === "fulfilled" ? snapshots.value : current[id]?.snapshots,
-        schedule: schedule.status === "fulfilled" ? schedule.value : current[id]?.schedule,
-        error: snapshots.status === "rejected" ? messageOf(snapshots.reason) : undefined,
-        offline: snapshots.status === "rejected" && isVolumeOffline(snapshots.reason),
-      },
-    }));
-  }, []);
-
-  const refresh = useCallback(
-    async (id?: string) => {
-      const targets = id ? [id] : (spaces ?? []).map((space) => space.id);
-      await Promise.all(targets.map(loadSpace));
+  const visible = useCallback(() => !!root.current && appWindowShown(root.current), []);
+  const loadPair = useCallback(
+    async (id: string, round: number, signal: AbortSignal): Promise<SpaceData> => {
+      const signedIn = watchSession();
+      const owns = () => !signal.aborted && signedIn() && visible();
+      if (!owns()) return {};
+      const snapshotReadKey = snapshotsKey(userId, id);
+      const scheduleReadKey = scheduleKey(userId, id);
+      const publish = (key: typeof snapshotReadKey | typeof scheduleReadKey, patch: SpaceData) => {
+        if (owns()) {
+          client.setQueryData<DetailState>(key, (known) =>
+            known && known.round > round ? known : { ...known, ...patch, round },
+          );
+        }
+        return patch;
+      };
+      // Explicit refreshes may overlap a poll or one another. Give each
+      // attempt its own short-lived keys, and let Query own the actual reads.
+      // A useful earlier return can be shown until a later round settles.
+      const snapshotsAttempt = [...snapshotReadKey, round];
+      const scheduleAttempt = [...scheduleReadKey, round];
+      const cancel = () => {
+        void client.cancelQueries({ queryKey: snapshotsAttempt, exact: true });
+        void client.cancelQueries({ queryKey: scheduleAttempt, exact: true });
+      };
+      signal.addEventListener("abort", cancel, { once: true });
+      try {
+        const [snapshots, schedule] = await Promise.all([
+          client
+            .fetchQuery({
+              queryKey: snapshotsAttempt,
+              queryFn: ({ signal: detail }) => readInTime((child) => listSnapshots(id, child), detail, spaceReadLimit),
+            })
+            .then(
+              (items) => publish(snapshotReadKey, snapshotRead(items)),
+              (error: unknown) => publish(snapshotReadKey, snapshotFailure(error)),
+            ),
+          client
+            .fetchQuery({
+              queryKey: scheduleAttempt,
+              queryFn: ({ signal: detail }) => readInTime((child) => getSchedule(id, child), detail, spaceReadLimit),
+            })
+            .then(
+              (plan) => publish(scheduleReadKey, scheduleRead(plan)),
+              (error: unknown) => publish(scheduleReadKey, { scheduleError: spaceReadError(error) }),
+            ),
+        ]);
+        if (!owns()) return {};
+        client.setQueryData<PairState>(pairKey(userId, id), (known) => {
+          if (known && known.round > round) return known;
+          return {
+            ...known,
+            ...snapshots,
+            ...((known?.scheduleSavedAt ?? 0) > round ? {} : schedule),
+            round,
+          };
+        });
+        return { ...snapshots, ...schedule };
+      } finally {
+        signal.removeEventListener("abort", cancel);
+      }
     },
-    [loadSpace, spaces],
+    [client, userId, visible],
   );
 
-  // Scheduled snapshots appear without the window being reopened.
+  useQueries(
+    {
+      queries: (spaces ?? []).map(({ id }) => ({
+        queryKey: pollKey(userId, id),
+        queryFn: ({ signal }: { signal: AbortSignal }) => loadPair(id, ++readRound.current, signal),
+        enabled: shown,
+        staleTime: refreshEvery,
+        refetchInterval: refreshEvery,
+        // It only drives the reads; the queries below render what they store.
+        notifyOnChangeProps: [],
+      })),
+    },
+    client,
+  );
+  const pairs = useQueries(
+    {
+      queries: (spaces ?? []).map(({ id }) =>
+        queryOptions<PairState>({ queryKey: pairKey(userId, id), queryFn: skipToken }),
+      ),
+    },
+    client,
+  );
+  const snapshots = useQueries(
+    {
+      queries: (spaces ?? []).map(({ id }) =>
+        queryOptions<DetailState>({ queryKey: snapshotsKey(userId, id), queryFn: skipToken }),
+      ),
+    },
+    client,
+  );
+  const schedules = useQueries(
+    {
+      queries: (spaces ?? []).map(({ id }) =>
+        queryOptions<DetailState>({ queryKey: scheduleKey(userId, id), queryFn: skipToken }),
+      ),
+    },
+    client,
+  );
+
   useEffect(() => {
-    if (!spaces) return;
-    void refresh();
-    const timer = window.setInterval(() => void refresh(), refreshEvery);
-    return () => window.clearInterval(timer);
-  }, [refresh, spaces]);
+    if (!shown) return;
+    return () => {
+      const queryKey = ["backup", userId];
+      // The open snapshot folder reads once and stays mounted, so nothing would
+      // start its read again.
+      void client.cancelQueries({ queryKey, predicate: ({ queryKey: key }) => key[3] !== "snapshot-folder" });
+      // Reopen with a fresh pair even if the earlier cached result is recent.
+      void client.invalidateQueries({
+        queryKey,
+        predicate: ({ queryKey: key }) => key[3] === "poll",
+        refetchType: "none",
+      });
+    };
+  }, [client, shown, userId]);
+
+  const data = Object.fromEntries(
+    (spaces ?? []).flatMap((space, index) => {
+      const pair = pairs[index].data;
+      return pair?.round ? [[space.id, pair]] : [];
+    }),
+  );
+  const detailData = Object.fromEntries(
+    (spaces ?? []).map((space, index) => [space.id, { ...snapshots[index].data, ...schedules[index].data }]),
+  );
+
+  const readSpace = useCallback(
+    (id: string) => {
+      const round = ++readRound.current;
+      return client.fetchQuery({
+        queryKey: [...spaceKey(userId, id), "refresh", round],
+        queryFn: ({ signal }) => loadPair(id, round, signal),
+      });
+    },
+    [client, loadPair, userId],
+  );
+  const refresh = useCallback(
+    async (id: string) => {
+      await readSpace(id).catch(() => undefined);
+    },
+    [readSpace],
+  );
+  const explainFailure = useCallback<Backup["explainFailure"]>(
+    (error, id, changed) =>
+      afterFailedWrite(
+        error,
+        async () => {
+          if (!(await readSpace(id))[changed]) throw new Error(`the ${changed} could not be read`);
+        },
+        { domain: "backup", shown: changed === "schedule" ? "设置" : undefined },
+      ),
+    [readSpace],
+  );
+
+  // A volume that could not be read again is not known to be whole any
+  // more: the last answer is not shown as the current one.
+  const volumeQuery = useQuery(
+    {
+      queryKey: ["backup", userId, "volume"],
+      queryFn: async ({ signal }) => {
+        const volumes = await readInTime(listVolumes, signal, spaceReadLimit);
+        return volumes.find((item) => item.id === "volume:data") ?? volumes[0] ?? null;
+      },
+      enabled: shown,
+      staleTime: refreshEvery,
+      refetchInterval: refreshEvery,
+      retry: false,
+    },
+    client,
+  );
+  const volume = volumeQuery.isError ? undefined : volumeQuery.data;
 
   const navigate = useCallback((next: Page, options?: { spaceId?: string; focus?: string }) => {
     if (options?.spaceId) setSpaceId(options.spaceId);
@@ -199,9 +466,28 @@ export function BackupCenter({
       data[space.id]?.schedule?.canManage ?? (space.kind === "shared" ? isAdmin : space.ownerUserId === userId),
     [data, isAdmin, userId],
   );
-  const setSchedule = useCallback((schedule: SnapshotSchedule) => {
-    setData((current) => ({ ...current, [schedule.spaceId]: { ...current[schedule.spaceId], schedule } }));
-  }, []);
+  // A confirmed save carries a schedule newer than any pair read that
+  // started before it; such reads keep it (loadPair).
+  const setSchedule = useCallback(
+    (schedule: SnapshotSchedule) => {
+      const patch = scheduleRead(schedule);
+      const round = ++readRound.current;
+      client.setQueryData<DetailState>(scheduleKey(userId, schedule.spaceId), { ...patch, round });
+      client.setQueryData<PairState>(pairKey(userId, schedule.spaceId), (known) => ({
+        round: 0,
+        ...known,
+        ...patch,
+        scheduleSavedAt: round,
+      }));
+    },
+    [client, userId],
+  );
+  const holdSaving = useCallback(
+    (id: string, text: string) => {
+      client.setQueryData<DetailState>(scheduleKey(userId, id), (known) => known && { ...known, saveHeld: text });
+    },
+    [client, userId],
+  );
   const restore = useCallback((request: RestoreRequest) => {
     setRestores((current) => [...current, { key: ++restoreKey.current, request, background: false }]);
   }, []);
@@ -209,52 +495,71 @@ export function BackupCenter({
   const showInFiles = useMemo(
     () =>
       onShowInFiles &&
-      ((space: Space, folders: Crumb[]) => onShowInFiles({ spaceId: space.id, spaceKind: space.kind, folders })),
+      ((space: Space, folders: Crumb[], receiptTarget?: true) =>
+        onShowInFiles({
+          spaceId: space.id,
+          spaceKind: space.kind,
+          folders,
+          ...(receiptTarget ? { receiptTarget } : {}),
+        })),
     [onShowInFiles],
   );
 
   const context = useMemo<Backup>(
     () => ({
       userId,
+      queryClient: client,
       isAdmin,
       spaces: spaces ?? [],
       data,
+      detailData,
       spaceId,
       setSpaceId,
       focus,
       consumeFocus,
-      restored,
+      restoredBySpace,
       navigate,
       refresh,
+      explainFailure,
       setSchedule,
+      holdSaving,
       canManage,
-      createSnapshot: setCreating,
+      createSnapshot: openCreate,
       restore,
       toast,
       showInFiles,
       openTrash: onOpenTrash,
+      volume,
+      openStorage: onOpenStorage,
     }),
     [
       userId,
+      client,
       isAdmin,
       spaces,
       data,
+      detailData,
       spaceId,
       focus,
       consumeFocus,
-      restored,
+      restoredBySpace,
       navigate,
       refresh,
+      explainFailure,
       setSchedule,
+      holdSaving,
       canManage,
+      openCreate,
       restore,
       toast,
       showInFiles,
       onOpenTrash,
+      volume,
+      onOpenStorage,
     ],
   );
 
-  const background = restores.filter((job) => job.background);
+  const background = restores.filter((job) => job.background && !job.review);
   const sidebarOpen = !narrow || drawer;
 
   return (
@@ -329,10 +634,45 @@ export function BackupCenter({
               <strong>备份中心</strong>
             </div>
           )}
+          {restores.map((job) => {
+            const attempt = job.review;
+            if (!attempt) return null;
+            return (
+              <Notice key={job.key} tone="danger">
+                <div>
+                  <p>{restoreReviewText(attempt)}</p>
+                  {showInFiles && (
+                    <button
+                      type="button"
+                      className={workspaceStyles.bkLink}
+                      onClick={() => showInFiles(job.request.space, attempt.folders, true)}
+                    >
+                      核对目标文件夹
+                    </button>
+                  )}
+                  <button type="button" className={workspaceStyles.bkLink} onClick={() => finishRestore(job.key)}>
+                    关闭这条提醒
+                  </button>
+                </div>
+              </Notice>
+            );
+          })}
           {!spaces ? (
             <div className={styles.bkLoading}>
               {failure ? (
-                <p>{failure}</p>
+                <>
+                  <p role="alert">{failure}</p>
+                  <button
+                    type="button"
+                    className={workspaceStyles.bkSecondary}
+                    onClick={() => {
+                      setFailure("");
+                      setSpaceAttempt((attempt) => attempt + 1);
+                    }}
+                  >
+                    重试
+                  </button>
+                </>
               ) : (
                 <>
                   <Spinner />
@@ -344,7 +684,7 @@ export function BackupCenter({
             <div className={styles.bkPageScroll}>
               {page === "overview" && <OverviewPage />}
               {page === "snapshots" && <SnapshotsPage />}
-              {page === "find" && <FindPage />}
+              {page === "find" && <FindPage shown={shown} />}
               {page === "schedules" && <SchedulesPage />}
               {page === "external" && <ExternalPage />}
             </div>
@@ -353,45 +693,55 @@ export function BackupCenter({
         {creating && (
           <CreateSnapshotDialog
             space={creating}
+            unanswered={unanswered[creating.id]}
+            onUnanswered={(name) => setUnanswered((names) => ({ ...names, [creating.id]: name }))}
             onClose={() => setCreating(undefined)}
-            onCreated={(snapshot) => {
+            onCreated={(name, id) => {
               setCreating(undefined);
-              void loadSpace(snapshot.spaceId);
-              toast(`已创建快照“${snapshot.name}”`, "success", {
+              setUnanswered((names) => ({ ...names, [creating.id]: undefined }));
+              void refresh(creating.id);
+              toast(id ? `已创建快照“${name}”` : `快照“${name}”已在列表中，没有重复创建`, "success", {
                 label: "查看",
-                run: () => navigate("snapshots", { spaceId: snapshot.spaceId, focus: snapshot.id }),
+                run: () => navigate("snapshots", { spaceId: creating.id, focus: id }),
               });
             }}
           />
         )}
-        {restores.map((job) => (
-          <RestoreDialog
-            key={job.key}
-            request={job.request}
-            onClose={() => finishRestore(job.key)}
-            onBackground={() =>
-              setRestores((current) =>
-                current.map((item) => (item.key === job.key ? { ...item, background: true } : item)),
-              )
-            }
-            onRestored={(entry: FileEntry, location: string, folders: Crumb[]) => {
-              finishRestore(job.key);
-              setRestored((count) => count + 1);
-              toast(
-                `已恢复“${entry.name}”到 ${location}`,
-                "success",
-                showInFiles
-                  ? { label: "在文件管理中显示", run: () => showInFiles(job.request.space, folders) }
-                  : undefined,
-              );
-            }}
-            onFailed={(message) => {
-              finishRestore(job.key);
-              toast(message, "error");
-            }}
-            onOpenTrash={onOpenTrash}
-          />
-        ))}
+        {restores
+          .filter((job) => !job.review)
+          .map((job) => (
+            <RestoreDialog
+              key={job.key}
+              request={job.request}
+              onClose={() => finishRestore(job.key)}
+              onBackground={() =>
+                setRestores((current) =>
+                  current.map((item) => (item.key === job.key ? { ...item, background: true } : item)),
+                )
+              }
+              onRestored={(entry: FileEntry, location: string, folders: Crumb[]) => {
+                finishRestore(job.key);
+                toast(
+                  `已恢复“${entry.name}”到 ${location}`,
+                  "success",
+                  showInFiles
+                    ? { label: "在文件管理中显示", run: () => showInFiles(job.request.space, folders) }
+                    : undefined,
+                );
+              }}
+              onReview={(attempt) =>
+                setRestores((current) =>
+                  current.map((item) => (item.key === job.key ? { ...item, review: attempt } : item)),
+                )
+              }
+              onCheckTarget={showInFiles && ((folders) => showInFiles(job.request.space, folders, true))}
+              onFailed={(message) => {
+                finishRestore(job.key);
+                toast(message, "error");
+              }}
+              onOpenTrash={onOpenTrash}
+            />
+          ))}
         {toasts}
       </div>
     </BackupContext.Provider>
@@ -401,17 +751,26 @@ export function BackupCenter({
 // SidebarStatus sums up protection at the bottom of the navigation.
 function SidebarStatus({ spaces, data }: { spaces: Space[]; data: Record<string, SpaceData> }) {
   if (!spaces.length) return null;
-  const offline = spaces.some((space) => data[space.id]?.offline);
+  const reads = spaces.map((space) => protectionReadState(data[space.id]));
+  const offline = reads.includes("offline");
+  const unconfirmed = reads.includes("unconfirmed");
+  const reading = reads.includes("reading");
   const failed = spaces.some((space) => data[space.id]?.schedule?.lastRun?.status === "failed");
   const scheduled = spaces.filter((space) => data[space.id]?.schedule?.enabled).length;
-  const tone = offline || failed ? "warning" : scheduled === spaces.length ? "ok" : "idle";
+  // Scheduled is not yet protected: a space without a snapshot has nothing to find.
+  const protectedNow = scheduled === spaces.length && spaces.every((space) => data[space.id]?.snapshots?.length);
+  const tone = offline || unconfirmed || failed ? "warning" : !reading && protectedNow ? "ok" : "idle";
   const text = offline
     ? "数据卷离线"
-    : failed
-      ? "最近一次定时快照失败"
-      : scheduled
-        ? `${scheduled}/${spaces.length} 个空间已开启定时快照`
-        : "尚未开启定时快照";
+    : unconfirmed
+      ? "保护状态未确认"
+      : reading
+        ? "正在检查保护状态…"
+        : failed
+          ? "最近一次定时快照失败"
+          : scheduled
+            ? `${scheduled}/${spaces.length} 个空间已开启定时快照`
+            : "尚未开启定时快照";
   return (
     <div className={`${styles.bkSidebarStatus} ${styles[tone] ?? ""}`}>
       <i />
@@ -422,44 +781,73 @@ function SidebarStatus({ spaces, data }: { spaces: Space[]; data: Record<string,
 
 function CreateSnapshotDialog({
   space,
+  unanswered,
+  onUnanswered,
   onClose,
   onCreated,
 }: {
   space: Space;
+  unanswered?: string;
+  onUnanswered: (name?: string) => void;
   onClose: () => void;
-  onCreated: (snapshot: Snapshot) => void;
+  // Without an id, the snapshot of that name was already there.
+  onCreated: (name: string, id?: string) => void;
 }) {
-  const [offered, setOffered] = useState(defaultSnapshotName);
-  const [name, setName] = useState(offered);
+  const { detailData, explainFailure } = useBackup();
+  // A name left as offered names the snapshot after the minute it is first
+  // sent. It then stays: under a new name, a second try would make a second
+  // snapshot when the first had only lost its answer.
+  const [offered] = useState(defaultSnapshotName);
+  const [sent, setSent] = useState(Boolean(unanswered));
+  const [name, setName] = useState(unanswered ?? offered);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [failure, setFailure] = useState<WriteFailure & { error: unknown }>();
+
+  const explain = async (error: unknown) => {
+    setBusy(true);
+    const { text, stale } = await explainFailure(error, space.id, "snapshots");
+    setFailure({ text: text.replace("目标位置已有同名项目", "这个空间已有同名快照"), stale, error });
+    setBusy(false);
+  };
+
+  // Once the list was read again the member can see what became of the first
+  // try: a dialog opened later is for another snapshot.
+  const close = () => {
+    if (failure && !failure.stale) onUnanswered();
+    onClose();
+  };
+
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!name.trim()) return;
-    // A name left as offered names the snapshot after the minute it is taken,
-    // not the minute the dialog opened.
-    const asOffered = name === offered;
-    const chosen = asOffered ? defaultSnapshotName() : name.trim();
-    if (asOffered) setOffered(chosen);
+    if (busy || !name.trim()) return;
+    const chosen = !sent && name === offered ? defaultSnapshotName() : name.trim();
+    // A snapshot listed before the first try is not the one asked for.
+    const listed = detailData[space.id]?.snapshots?.some((snapshot) => snapshot.name === chosen);
+    setSent(true);
     setName(chosen);
+    setFailure(undefined);
     setBusy(true);
-    setError("");
     try {
-      onCreated(await createSnapshot(space.id, chosen));
-    } catch (caught) {
-      setError(messageOf(caught).replace("目标位置已有同名项目", "这个空间已有同名快照"));
-      setBusy(false);
+      onCreated(chosen, (await createSnapshot(space.id, chosen)).id);
+    } catch (error) {
+      if (chosen === unanswered && error instanceof APIError && error.code === "name_conflict") {
+        onCreated(chosen);
+        return;
+      }
+      if (!listed && !refusalReason(error, "backup")) onUnanswered(chosen);
+      await explain(error);
     }
   };
+
   return (
     <Dialog
       title="创建快照"
       icon={<Camera />}
       busy={busy}
-      onClose={onClose}
+      onClose={close}
       footer={
         <>
-          <button type="button" className={workspaceStyles.bkSecondary} disabled={busy} onClick={onClose}>
+          <button type="button" className={workspaceStyles.bkSecondary} disabled={busy} onClick={close}>
             取消
           </button>
           <button
@@ -468,7 +856,7 @@ function CreateSnapshotDialog({
             className={workspaceStyles.bkPrimary}
             disabled={busy || !name.trim()}
           >
-            {busy ? (
+            {busy && !failure ? (
               <>
                 <Spinner small />
                 正在创建…
@@ -499,16 +887,24 @@ function CreateSnapshotDialog({
             aria-label="快照名称"
           />
         </label>
-        {error && (
+        {failure && (
           <div className={workspaceStyles.bkInlineError} role="alert">
-            <span>{error}</span>
+            <span>{failure.text}</span>
+            {failure.stale && (
+              <button
+                type="button"
+                className={workspaceStyles.bkLink}
+                disabled={busy}
+                onClick={() => void explain(failure.error)}
+              >
+                {rereadLabel}
+              </button>
+            )}
           </div>
         )}
         <ul className={styles.bkFacts}>
-          <li>冻结这个空间此刻的全部文件，之后只读，可随时浏览和恢复。</li>
-          <li>适合在整理、批量改名或删除文件之前拍一份，出了差错可以整份找回。</li>
-          <li>创建时几乎不占空间；之后修改或删除的文件，旧内容会保留到快照被删除。</li>
-          <li>手动快照不会被定时快照的保留规则删除。</li>
+          <li>快照只读，可随时浏览和恢复；手动快照不会被自动删除。</li>
+          <li>之后修改或删除的文件，旧内容会一直占用空间，直到删除这份快照。</li>
         </ul>
       </form>
     </Dialog>

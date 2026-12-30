@@ -26,6 +26,7 @@ ignore = [
 
 [lint.per-file-ignores]
 # Import Hermes's modules once its source is on sys.path.
+"assistant-spike/route-check.py" = ["E402"]
 "assistant-spike/toolsets-check.py" = ["E402"]
 
 [lint.isort]

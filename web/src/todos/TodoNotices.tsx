@@ -48,9 +48,6 @@ export function TodoNotices({
   );
 
   const showing = reminders.filter((reminder) => !hidden.has(reminder.key));
-  // Nothing to show takes the notice away, so a pointer that was over it,
-  // and gets no pointerleave, does not hold the next one up.
-  if (!showing.length) return null;
   const hide = () => setHidden((current) => new Set([...current, ...showing.map((reminder) => reminder.key)]));
   const { lines, privateCount } = reminderLines(showing, shared);
   const shown = lines.slice(0, SHOWN);
@@ -65,7 +62,7 @@ export function TodoNotices({
       more={more > 0 ? `另有 ${more} 件` : undefined}
       action={
         shown.length > 0
-          ? // A refusal puts the reminders back when they are read again; the notice says nothing more.
+          ? // A refusal puts the reminders back so they can be acknowledged again.
             { label: "知道了", onClick: () => acknowledge.mutate(shown.map((line) => line.key)) }
           : undefined
       }

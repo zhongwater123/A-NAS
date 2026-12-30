@@ -13,6 +13,7 @@ export function FileStatusBar({
   filtered,
   spaceID,
   view,
+  preparingDownloads,
   onOpenTransfers,
 }: {
   // The items shown, after the search, of the total the folder holds.
@@ -21,6 +22,7 @@ export function FileStatusBar({
   filtered: boolean;
   spaceID: string;
   view: FileView;
+  preparingDownloads: number;
   onOpenTransfers: () => void;
 }) {
   const transfers = useTransfers();
@@ -37,15 +39,20 @@ export function FileStatusBar({
   const uploadPercent = uploadBytes
     ? Math.round((uploadsHere.reduce((sum, upload) => sum + upload.transferred, 0) / uploadBytes) * 100)
     : 0;
-  const uploadAttention = uploadsHere.some((upload) => upload.phase === "conflict" || upload.phase === "waiting");
+  const uploadAttention = uploadsHere.filter(
+    (upload) => upload.phase === "conflict" || upload.phase === "waiting",
+  ).length;
   const counts = [
-    resourceCount && `${resourceCount} 个应用资源`,
+    resourceCount && `${resourceCount} 个快捷方式`,
     directoryCount && `${directoryCount} 个文件夹`,
     fileCount && `${fileCount} 个文件`,
   ].filter(Boolean);
   return (
     <footer className={styles.fileStatusBar}>
-      <span>{counts.length ? counts.join("，") : "0 个项目"}</span>
+      <span>
+        {counts.length ? counts.join("，") : "0 个项目"}
+        <span aria-live="polite">{preparingDownloads > 0 && ` · 正在准备 ${preparingDownloads} 项下载…`}</span>
+      </span>
       <span>{filtered && `已筛选 ${shown.length}/${total} 项`}</span>
       <span>{totalSize > 0 && `文件共 ${formatBytes(totalSize)}`}</span>
       {uploadsHere.length > 0 && (
@@ -54,14 +61,14 @@ export function FileStatusBar({
           title="在传输中心查看上传"
           aria-label={
             uploadAttention
-              ? `${uploadsHere.length} 个上传需要处理，在传输中心查看`
+              ? `${uploadAttention} 个上传需要处理，在传输中心查看`
               : `正在上传 ${uploadsHere.length} 个文件，已完成 ${uploadPercent}%，在传输中心查看`
           }
           onClick={onOpenTransfers}
         >
           <span className={styles.fileTransferRing} style={{ "--percent": uploadPercent } as CSSProperties} />
           <span>
-            {uploadAttention ? `${uploadsHere.length} 个需处理` : `上传 ${uploadsHere.length} · ${uploadPercent}%`}
+            {uploadAttention ? `${uploadAttention} 个需处理` : `上传 ${uploadsHere.length} · ${uploadPercent}%`}
           </span>
         </button>
       )}

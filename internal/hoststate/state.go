@@ -288,6 +288,12 @@ type DataVolume struct {
 	SpreadStopped bool
 }
 
+// HasDifferentFilesystemUUID reports a mismatch only when both the mounted
+// filesystem and the registered filesystem have known UUIDs.
+func (v *DataVolume) HasDifferentFilesystemUUID(registeredUUID string) bool {
+	return v != nil && v.FilesystemUUID != "" && registeredUUID != "" && !strings.EqualFold(v.FilesystemUUID, registeredUUID)
+}
+
 type State struct {
 	ObservedAt time.Time
 	System     System

@@ -9,6 +9,7 @@ const problemCodes: string[] = [
   "unreachable",
   "signature",
   "disk_space",
+  "candidate",
   "download",
   "install",
   "check",
@@ -31,6 +32,8 @@ export function problemText(problem: SystemUpdateProblem): string {
         ? `系统盘空间不够，还差 ${formatBytes(missing)}`
         : "系统盘空间不够";
     }
+    case "candidate":
+      return "无法读取候选版本";
     case "download":
       return "下载没有完成";
     case "install":

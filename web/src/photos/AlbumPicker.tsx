@@ -1,7 +1,7 @@
-import { FolderPlus, Images, X } from "lucide-react";
+import { FolderPlus, Images } from "lucide-react";
 import { FormEvent, useEffect, useEffectEvent, useState } from "react";
 
-import feedbackStyles from "../ui/feedback.module.css";
+import { PickerDialog } from "../ui/PickerDialog";
 import { listAlbums, type PhotoAlbum, type PhotoAsset, type PhotoLibrary, thumbnailURL } from "./api";
 import { assetsLabel, type Caller, canEditAlbum, libraryName, ownLibrary, sharedLibrary } from "./model";
 import styles from "./photos.module.css";
@@ -44,82 +44,57 @@ export function AlbumPicker({ caller, assets, onPick, onCreate, onClose }: Props
   const copies = (library: PhotoLibrary) => assets.some((asset) => asset.libraryId !== library.id);
 
   return (
-    <div
-      className={feedbackStyles.phDialogBackdrop}
-      onPointerDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
-      }}
-    >
-      <div
-        className={`${feedbackStyles.phDialog} ${styles.phPicker}`}
-        role="dialog"
-        aria-modal="true"
-        aria-label="加入相册"
-        onKeyDown={(event) => {
-          if (event.key === "Escape") {
-            event.stopPropagation();
-            onClose();
-          }
-        }}
-      >
-        <header>
-          <h3>加入相册</h3>
-          <small>{assetsLabel(assets)}</small>
-          <button type="button" className={feedbackStyles.phDialogClose} aria-label="关闭" onClick={onClose}>
-            <X />
-          </button>
-        </header>
-        {albums === undefined ? (
-          <div className={styles.phLoading}>
-            <span className={styles.phSpinner} />
-          </div>
-        ) : (
-          <div className={styles.phPickerList}>
-            {libraries.map((library) => {
-              const editable = (albums.get(library.id) ?? []).filter((album) => canEditAlbum(caller, album));
-              return (
-                <section key={library.id}>
-                  <h4>
-                    <span>{libraryName(caller, library)}</span>
-                    {copies(library) && <small>照片会先复制到{libraryName(caller, library)}</small>}
-                  </h4>
-                  {editable.map((album) => (
-                    <button type="button" key={album.id} className={styles.phPickerItem} onClick={() => onPick(album)}>
-                      <span className={styles.phAlbumThumb}>
-                        {album.coverId ? <img src={thumbnailURL(album.coverId)} alt="" /> : <Images />}
-                      </span>
-                      <span>{album.name}</span>
-                      <small>{album.photos} 张</small>
-                    </button>
-                  ))}
-                  {!editable.length && <p className={styles.phMuted}>还没有你可以编辑的相册</p>}
-                </section>
-              );
-            })}
-          </div>
-        )}
-        {libraries[0] &&
-          (creating ? (
-            <form className={styles.phPickerNew} onSubmit={submit}>
-              <input
-                autoFocus
-                aria-label="新相册名称"
-                placeholder={`在${libraryName(caller, libraries[0])}新建相册`}
-                maxLength={100}
-                value={name}
-                onChange={(event) => setName(event.target.value)}
-              />
-              <button type="submit" className="primary" disabled={!name.trim()}>
-                创建并加入
-              </button>
-            </form>
-          ) : (
-            <button type="button" className={styles.phPickerCreate} onClick={() => setCreating(true)}>
-              <FolderPlus />
-              新建相册
+    <PickerDialog title="加入相册" className={styles.phPicker} onClose={onClose} summary={assetsLabel(assets)}>
+      {albums === undefined ? (
+        <div className={styles.phLoading}>
+          <span className={styles.phSpinner} />
+        </div>
+      ) : (
+        <div className={styles.phPickerList}>
+          {libraries.map((library) => {
+            const editable = (albums.get(library.id) ?? []).filter((album) => canEditAlbum(caller, album));
+            return (
+              <section key={library.id}>
+                <h4>
+                  <span>{libraryName(caller, library)}</span>
+                  {copies(library) && <small>照片会先复制到{libraryName(caller, library)}</small>}
+                </h4>
+                {editable.map((album) => (
+                  <button type="button" key={album.id} className={styles.phPickerItem} onClick={() => onPick(album)}>
+                    <span className={styles.phAlbumThumb}>
+                      {album.coverId ? <img src={thumbnailURL(album.coverId)} alt="" /> : <Images />}
+                    </span>
+                    <span>{album.name}</span>
+                    <small>{album.photos} 张</small>
+                  </button>
+                ))}
+                {!editable.length && <p className={styles.phMuted}>还没有你可以编辑的相册</p>}
+              </section>
+            );
+          })}
+        </div>
+      )}
+      {libraries[0] &&
+        (creating ? (
+          <form className={styles.phPickerNew} onSubmit={submit}>
+            <input
+              autoFocus
+              aria-label="新相册名称"
+              placeholder={`在${libraryName(caller, libraries[0])}新建相册`}
+              maxLength={100}
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+            />
+            <button type="submit" className="primary" disabled={!name.trim()}>
+              创建并加入
             </button>
-          ))}
-      </div>
-    </div>
+          </form>
+        ) : (
+          <button type="button" className={styles.phPickerCreate} onClick={() => setCreating(true)}>
+            <FolderPlus />
+            新建相册
+          </button>
+        ))}
+    </PickerDialog>
   );
 }

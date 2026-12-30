@@ -2,7 +2,8 @@ import { ArrowDown, LoaderCircle, RotateCw, Search, X } from "lucide-react";
 import { Tabs } from "radix-ui";
 import { type CSSProperties, type FormEvent, Fragment, type ReactNode, useEffect, useRef, useState } from "react";
 
-import { APIError } from "../api/client";
+import { accessDenied } from "../api/access";
+import { APIError, watchSession } from "../api/client";
 import { errorText } from "../api/errorMessages";
 import { WebSearchIcon } from "../desktop/AppIconArtwork";
 import { useToasts } from "../ui/feedback";
@@ -55,6 +56,8 @@ interface Page {
   paused: WebSearchPausedEngine[];
   busy: string[];
   pending: number;
+  // The engines that answered, even with nothing.
+  answered: number;
 }
 
 const emptyPage: Page = {
@@ -65,6 +68,7 @@ const emptyPage: Page = {
   paused: [],
   busy: [],
   pending: 0,
+  answered: 0,
 };
 
 // withUpdate adds an update to its page: new results after the others, and
@@ -84,8 +88,18 @@ export function withUpdate(page: Page, update: WebSearchUpdate): Page {
     paused: [...page.paused, ...update.paused],
     busy: [...page.busy, ...update.busy],
     pending: update.pending,
+    answered: update.answered,
   };
 }
+
+function silentEnginesMessage(page: Page | undefined): string | undefined {
+  if (!page || page.answered > 0) return;
+  const left = page.paused.length + page.busy.length;
+  if (page.unresponsive.length + left === 0) return;
+  return left > 0 ? "搜索引擎暂时不可用，请稍后再试" : "搜索引擎都没有响应，请稍后再试";
+}
+
+type SearchFailure = { error: Error } | { message: string };
 
 // What the window shows for one search of one tab.
 interface Shown {
@@ -93,11 +107,13 @@ interface Shown {
   category: WebSearchCategory;
   timeRange: TimeRange | "";
   pages: Page[];
-  // loading is the page asked for until its first update comes; error is why
-  // the search of page failed, which keeps what came before the failure.
+  // loading is the page still awaiting results or a complete end of stream.
   loading?: number;
-  error?: APIError | Error;
+  failure?: SearchFailure;
   failed?: number;
+  // While showing the previous version of the retried page, show only this
+  // attempt's engine notices. It has not yet supplied that page's replacement.
+  retryStatus?: Page;
 }
 
 // WebSearchPanel is the 网页搜索 window (docs/specs/web-search.md): a search
@@ -109,31 +125,93 @@ export function WebSearchPanel() {
   const [chosen, setCategory] = useState<WebSearchCategory>("web");
   const [timeRange, setTimeRange] = useState<TimeRange | "">("");
   const [searched, setShown] = useState<Shown>();
+  const [sameSession] = useState(watchSession);
   // A tab an administrator turns off while the window is open gives way to
   // the first one, and its results go; until the switches are read, any tab is.
   const categories = status?.categories ?? [];
-  const allowed = (tab: WebSearchCategory) => !status || categories.includes(tab);
+  const allowed = (tab: WebSearchCategory) => !status || (status.enabled && categories.includes(tab));
   const category = allowed(chosen) ? chosen : (categories[0] ?? "web");
   const shown = searched && allowed(searched.category) ? searched : undefined;
-  const pending = useRef<AbortController | undefined>(undefined);
+  if (searched && !shown) setShown(undefined);
+  const pending = useRef<{ controller: AbortController; category: WebSearchCategory }>(undefined);
   const input = useRef<HTMLInputElement>(null);
   const body = useRef<HTMLDivElement>(null);
   const { toast, element: toasts } = useToasts();
 
-  useEffect(() => () => pending.current?.abort(), []);
+  useEffect(() => () => pending.current?.controller.abort(), []);
+  useEffect(() => {
+    const attempt = pending.current;
+    if (attempt && status && (!status.enabled || !status.categories.includes(attempt.category))) {
+      attempt.controller.abort();
+      pending.current = undefined;
+    }
+  }, [status]);
 
-  const run = (query: string, nextCategory: WebSearchCategory, nextRange: TimeRange | "", page: number) => {
-    pending.current?.abort();
+  const sessionActive = () => {
+    if (sameSession()) return true;
+    pending.current?.controller.abort();
+    pending.current = undefined;
+    setShown(undefined);
+    setText("");
+    return false;
+  };
+
+  const run = (
+    query: string,
+    nextCategory: WebSearchCategory,
+    nextRange: TimeRange | "",
+    page: number,
+    retry = false,
+  ) => {
+    if (!sessionActive() || !allowed(nextCategory)) return;
+    pending.current?.controller.abort();
     const controller = new AbortController();
-    pending.current = controller;
-    const same = shown && shown.query === query && shown.category === nextCategory && shown.timeRange === nextRange;
-    // A page asked for again replaces what came of it before.
-    const pages = page > 1 && same ? shown.pages.slice(0, page - 1) : [];
-    // Another search starts at the top.
-    if (page === 1 && body.current) body.current.scrollTop = 0;
-    setShown({ query, category: nextCategory, timeRange: nextRange, pages, loading: page });
+    const attempt = { controller, category: nextCategory };
+    pending.current = attempt;
+    const scope = { query, category: nextCategory, timeRange: nextRange };
+    const same = shown?.query === query && shown.category === nextCategory && shown.timeRange === nextRange;
+    const earlier = page > 1 && same ? shown.pages.slice(0, page - 1) : [];
+    // Results renders the first copy of each answer and the first infobox.
+    // Repeating one from an earlier page does not visibly replace this page.
+    const earlierAnswers = new Set(earlier.flatMap((item) => item.answers.map((answer) => answer.text)));
+    const canShowInfobox = !tiled.has(nextCategory) && !earlier.some((item) => item.infobox);
+    const isPresentable = (item: Page) =>
+      (nextCategory === "images" ? item.results.some((result) => result.thumbnail) : item.results.length > 0) ||
+      item.answers.some((answer) => !earlierAnswers.has(answer.text)) ||
+      (canShowInfobox && item.infobox !== undefined);
+    const previous = retry && same ? shown.pages[page - 1] : undefined;
+    const retained = previous && isPresentable(previous) ? previous : undefined;
+    const waiting = retained ? [...earlier, retained] : earlier;
+    // Another search starts at the top, not a retry that is still showing
+    // the same received page.
+    if (page === 1 && !retained && body.current) body.current.scrollTop = 0;
+    setShown({ ...scope, pages: waiting, loading: page, retryStatus: retained ? emptyPage : undefined });
+
     let current: Page | undefined;
-    searchWeb(
+    const active = () => pending.current === attempt && !controller.signal.aborted && sessionActive();
+    const publish = (complete: boolean) => {
+      if (!current) return;
+      if (!isPresentable(current)) {
+        if (!complete && (retained || current.pending === 0)) {
+          setShown({ ...scope, pages: waiting, loading: page, retryStatus: retained ? current : undefined });
+          return;
+        }
+        if (complete && retained) {
+          const message = silentEnginesMessage(current);
+          if (message) {
+            setShown({ ...scope, pages: waiting, retryStatus: current, failure: { message }, failed: page });
+            return;
+          }
+        }
+      }
+      setShown({
+        ...scope,
+        pages: [...earlier, current],
+        loading: !complete && current.pending === 0 ? page : undefined,
+      });
+    };
+
+    void searchWeb(
       {
         q: query,
         category: nextCategory,
@@ -142,22 +220,32 @@ export function WebSearchPanel() {
       },
       controller.signal,
       (update) => {
-        if (controller.signal.aborted) return;
+        if (!active()) return;
         current = withUpdate(current ?? emptyPage, update);
-        setShown({ query, category: nextCategory, timeRange: nextRange, pages: [...pages, current] });
+        publish(false);
       },
-    ).catch((error: unknown) => {
-      if (controller.signal.aborted) return;
-      // What came before the failure stays.
-      setShown({
-        query,
-        category: nextCategory,
-        timeRange: nextRange,
-        pages: current ? [...pages, { ...current, pending: 0 }] : pages,
-        error: error instanceof Error ? error : new Error(String(error)),
-        failed: page,
+    )
+      .then(() => {
+        if (active()) publish(true);
+      })
+      .catch((cause: unknown) => {
+        if (!active()) return;
+        const error = cause instanceof Error ? cause : new Error(String(cause));
+        const denied = accessDenied(error);
+        const received = current && { ...current, pending: 0 };
+        const keepPrevious = retained && (!received || !isPresentable(received));
+        if (error instanceof APIError && error.status === 401) setText("");
+        setShown({
+          ...scope,
+          pages: denied ? [] : keepPrevious || !received ? waiting : [...earlier, received],
+          retryStatus: !denied && keepPrevious ? (received ?? emptyPage) : undefined,
+          failure: { error },
+          failed: page,
+        });
+      })
+      .finally(() => {
+        if (pending.current === attempt) pending.current = undefined;
       });
-    });
   };
 
   const submit = (event?: FormEvent) => {
@@ -274,15 +362,14 @@ export function WebSearchPanel() {
             value={category}
             ref={body}
             className={styles.wsBody}
-            aria-busy={shown.loading !== undefined || undefined}
+            aria-busy={shown.loading !== undefined || Boolean(shown.pages.at(-1)?.pending) || undefined}
           >
             <Results
               shown={shown}
-              engines={status?.engines[shown.category] ?? []}
               onMore={() => run(shown.query, shown.category, shown.timeRange, shown.pages.length + 1)}
               // Again the page that failed, or the last when no engine answered.
               onRetry={() =>
-                run(shown.query, shown.category, shown.timeRange, shown.failed ?? Math.max(shown.pages.length, 1))
+                run(shown.query, shown.category, shown.timeRange, shown.failed ?? Math.max(shown.pages.length, 1), true)
               }
               onSearch={searchFor}
               onCopied={(ok) =>
@@ -305,36 +392,40 @@ export function WebSearchPanel() {
 
 function Results({
   shown,
-  engines,
   onMore,
   onRetry,
   onSearch,
   onCopied,
 }: {
   shown: Shown;
-  // The tab's engines, to tell no results from no engine answering.
-  engines: string[];
   onMore: () => void;
   onRetry: () => void;
   onSearch: (query: string) => void;
   onCopied: (ok: boolean) => void;
 }) {
-  const { category, pages, loading, error } = shown;
+  const { category, pages, loading, failure, retryStatus } = shown;
   const results = pages.flatMap((page) => page.results);
   const first = pages[0];
   const last = pages.at(-1);
-  const unresponsive = last?.unresponsive ?? [];
-  const paused = last?.paused ?? [];
-  const busy = last?.busy ?? [];
-  const pending = last?.pending ?? 0;
+  const infobox = tiled.has(category) ? undefined : pages.find((page) => page.infobox)?.infobox;
+  // Each page can contribute an answer, including a page cut short.
+  const answers = new Map<string, WebSearchAnswer>();
+  for (const page of pages) {
+    for (const answer of page.answers) if (!answers.has(answer.text)) answers.set(answer.text, answer);
+  }
+  const suggestions = first?.suggestions ?? [];
+  const hasContent = results.length > 0 || answers.size > 0 || infobox !== undefined;
+  const notices = retryStatus ?? last;
+  const unresponsive = notices?.unresponsive ?? [];
+  const paused = notices?.paused ?? [];
+  const busy = notices?.busy ?? [];
+  const pending = notices?.pending ?? 0;
   const silent = unresponsive.length + paused.length + busy.length;
-  const left = paused.length + busy.length;
-  const allSilent = last !== undefined && last.results.length === 0 && engines.length > 0 && silent >= engines.length;
   const engineStatus = <EngineStatus unresponsive={unresponsive} paused={paused} busy={busy} />;
 
-  if (error && pages.length === 0) return <Failure error={error} onRetry={onRetry} />;
+  if (failure && !hasContent) return <Failure {...failure} onRetry={onRetry} />;
   // The first results take a moment: shapes stand where they will come.
-  if (loading === 1 || (results.length === 0 && pending > 0)) {
+  if (!hasContent && (loading === 1 || pending > 0)) {
     return (
       <div className={tiled.has(category) ? styles.wsPage : `${styles.wsPage} ${styles.wsColumns}`}>
         <StatusLine count={0} pending={pending} searching>
@@ -344,12 +435,10 @@ function Results({
       </div>
     );
   }
-  if (first && results.length === 0) {
-    return allSilent ? (
-      <Failure
-        message={left > 0 ? "搜索引擎暂时不可用，请稍后再试" : "搜索引擎都没有响应，请稍后再试"}
-        onRetry={onRetry}
-      >
+  if (first && !hasContent) {
+    const message = silentEnginesMessage(last);
+    return message ? (
+      <Failure message={message} onRetry={onRetry}>
         {engineStatus}
       </Failure>
     ) : (
@@ -367,27 +456,24 @@ function Results({
       </div>
     );
   }
-  const infobox = first?.infobox;
-  const answers = first?.answers ?? [];
-  const suggestions = first?.suggestions ?? [];
   return (
     <div
       className={
         tiled.has(category) ? styles.wsPage : `${styles.wsPage} ${styles.wsColumns} ${infobox ? styles.withAside : ""}`
       }
     >
-      <StatusLine count={results.length} pending={loading === undefined ? pending : 0} searching={pending > 0}>
+      <StatusLine count={results.length} pending={pending} searching={pending > 0}>
         {engineStatus}
       </StatusLine>
-      {infobox && !tiled.has(category) && (
+      {infobox && (
         <div className={styles.wsAside}>
           <Infobox infobox={infobox} />
         </div>
       )}
       <div className={styles.wsMain}>
-        {answers.length > 0 && (
+        {answers.size > 0 && (
           <div className={styles.wsAnswers}>
-            {answers.map((answer) => (
+            {Array.from(answers.values(), (answer) => (
               <p key={answer.text}>
                 {answer.url ? <ExternalLink href={answer.url}>{answer.text}</ExternalLink> : answer.text}
               </p>
@@ -407,13 +493,26 @@ function Results({
         {loading !== undefined && (
           <p className={styles.wsMoreLoading}>
             <LoaderCircle aria-hidden />
-            正在加载第 {loading} 页
+            {retryStatus ? `正在重试第 ${loading} 页，暂时显示上次收到的内容` : `正在加载第 ${loading} 页`}
           </p>
         )}
-        {error && pages.length > 0 && <Failure error={error} onRetry={onRetry} inline />}
+        {failure && pages.length > 0 && (
+          <Failure {...failure} onRetry={onRetry} inline>
+            {retryStatus && <span>仍显示本页上次收到的内容</span>}
+          </Failure>
+        )}
+        {/* An answer or infobox alone, with engines that could still find links. */}
+        {results.length === 0 && silent > 0 && loading === undefined && pending === 0 && !failure && (
+          <div className={styles.wsEmptyActions}>
+            <button type="button" className={styles.wsRetry} onClick={onRetry}>
+              <RotateCw />
+              重试
+            </button>
+          </div>
+        )}
         {loading === undefined &&
           pending === 0 &&
-          !error &&
+          !failure &&
           last &&
           last.results.length > 0 &&
           pages.length < maxPage && (
@@ -457,7 +556,10 @@ function StatusLine({
     <div className={styles.wsStatus}>
       <span className={styles.wsCount}>
         {searching && <LoaderCircle aria-hidden />}
-        {[count > 0 ? `${count} 条结果` : "正在搜索", pending > 0 ? `还有 ${pending} 个引擎在搜索` : ""]
+        {[
+          count > 0 ? `${count} 条结果` : searching ? "正在搜索" : "",
+          pending > 0 ? `还有 ${pending} 个引擎在搜索` : "",
+        ]
           .filter(Boolean)
           .join(" · ")}
       </span>
@@ -481,7 +583,7 @@ function Failure({
 }) {
   const code = error instanceof APIError ? error.code : "";
   // Turned off is no failure the user can retry.
-  const final = code === "web_search_disabled" || code === "torrent_search_disabled";
+  const final = accessDenied(error) || code === "web_search_disabled" || code === "torrent_search_disabled";
   return (
     <div className={inline ? `${styles.wsFailure} ${styles.inline}` : styles.wsFailure} role="alert">
       <p>{message ?? errorText(error, "webSearch")}</p>

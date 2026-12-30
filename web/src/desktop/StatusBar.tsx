@@ -35,7 +35,11 @@ export function StatusBar({
   const memory = metrics?.memory;
 
   return (
-    <header className={`${styles.statusBar} ${metricsDisconnected ? styles.stale : ""}`} aria-label="设备状态">
+    <header
+      className={`${styles.statusBar} ${metricsDisconnected ? styles.stale : ""}`}
+      aria-label="设备状态"
+      data-glass=""
+    >
       {/* The button lies under the gauges instead of around them: a button's
           content is not exposed to screen readers, and the meters' readings must be. */}
       <div className={styles.statusGauges}>

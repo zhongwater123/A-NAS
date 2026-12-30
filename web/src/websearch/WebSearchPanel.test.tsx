@@ -1,11 +1,14 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setSession } from "../api/client";
+import { deferred } from "../test/deferred";
 import { session } from "../test/fixtures";
 import { pageFor, type WebSearchOptions, webSearchHandlers, webSearchStatus } from "../test/handlers/websearch";
-import { server } from "../test/server";
+import { apiError, http, server } from "../test/server";
+import type { WebSearchQuery, WebSearchUpdate } from "./api";
 import { resetWebSearch } from "./status";
 import { durationText, WebSearchPanel } from "./WebSearchPanel";
 
@@ -21,6 +24,37 @@ async function search(text: string) {
   await user.click(screen.getByRole("button", { name: "搜索" }));
   return user;
 }
+
+const emptyUpdate: WebSearchUpdate = {
+  results: [],
+  found: [],
+  answers: [],
+  suggestions: [],
+  unresponsive: [],
+  paused: [],
+  busy: [],
+  pending: 0,
+  answered: 0,
+};
+
+function exampleUpdate(query: WebSearchQuery, label: string, pending = 0): WebSearchUpdate {
+  return {
+    ...emptyUpdate,
+    results: pageFor(query).results.map((item, index) => ({
+      ...item,
+      title: `${label} ${index + 1}`,
+      url: `https://synthetic.invalid/${encodeURIComponent(label)}/${index + 1}`,
+    })),
+    pending,
+  };
+}
+
+function ndjson(body: ReadableStream<Uint8Array> | string) {
+  return new HttpResponse(body, { headers: { "Content-Type": "application/x-ndjson" } });
+}
+
+const frame = (update: WebSearchUpdate) => `${JSON.stringify(update)}
+`;
 
 describe("网页搜索", () => {
   beforeEach(() => setSession(session()));
@@ -124,6 +158,7 @@ describe("网页搜索", () => {
               paused: [],
               busy: [],
               pending: 0,
+              answered: query.category === "web" ? 0 : 1,
             },
     });
     render(<WebSearchPanel />);
@@ -191,6 +226,485 @@ describe("网页搜索", () => {
     expect(screen.getAllByRole("link", { name: "流浪地球 第 1 条" })).toHaveLength(1);
   });
 
+  it.each([1, 2])("keeps received content on page %i during retry and replaces only that page", async (page) => {
+    serve();
+    const recover503 = deferred();
+    const freshContent = deferred();
+    const terminal = deferred();
+    const requests: WebSearchQuery[] = [];
+    let attempts = 0;
+    server.use(
+      http.post("/api/v1/web-search/query", async ({ request, response }) => {
+        const query = await request.json();
+        requests.push(query);
+        if (query.page !== page) return response.untyped(ndjson(frame(exampleUpdate(query, "前一页"))));
+        if (++attempts === 1) {
+          return response.untyped(
+            ndjson(
+              frame({
+                ...exampleUpdate(query, "已收到", 2),
+                answers: [{ text: "旧的直接答案" }],
+                infobox: { title: "旧的资料" },
+              }),
+            ),
+          );
+        }
+        if (attempts === 2) {
+          await recover503.promise;
+          return response(503).json(apiError("web_search_unavailable"));
+        }
+        const encoder = new TextEncoder();
+        return response.untyped(
+          ndjson(
+            new ReadableStream({
+              async start(stream) {
+                stream.enqueue(encoder.encode(frame({ ...emptyUpdate, pending: 2, unresponsive: ["搜狗"] })));
+                await freshContent.promise;
+                stream.enqueue(
+                  encoder.encode(frame({ ...emptyUpdate, pending: 1, answers: [{ text: "新的直接答案" }] })),
+                );
+                await terminal.promise;
+                stream.enqueue(encoder.encode(frame(exampleUpdate(query, "新结果"))));
+                stream.close();
+              },
+            }),
+          ),
+        );
+      }),
+    );
+    render(<WebSearchPanel />);
+    try {
+      await search("示例资料");
+      let earlier: HTMLElement | undefined;
+      if (page === 2) {
+        earlier = await screen.findByRole("link", { name: "前一页 1" });
+        fireEvent.click(screen.getByRole("button", { name: "更多结果" }));
+      }
+      await screen.findByRole("alert");
+      const old = screen.getByRole("link", { name: "已收到 1" });
+      fireEvent.click(screen.getByRole("button", { name: "重试" }));
+      expect(screen.getByRole("link", { name: "已收到 1" })).toBe(old);
+      expect(screen.getByText("旧的直接答案")).toBeVisible();
+      expect(screen.getByRole("complementary", { name: "旧的资料" })).toBeVisible();
+      expect(screen.getByRole("tabpanel")).toHaveAttribute("aria-busy", "true");
+      expect(screen.queryByRole("button", { name: "更多结果" })).toBeNull();
+
+      recover503.resolve();
+      expect(await screen.findByRole("alert")).toHaveTextContent("网页搜索暂时不可用");
+      expect(screen.getByRole("link", { name: "已收到 1" })).toBe(old);
+      expect(screen.getByRole("tabpanel")).not.toHaveAttribute("aria-busy");
+
+      fireEvent.click(screen.getByRole("button", { name: "重试" }));
+      await screen.findByText(/还有 2 个引擎在搜索/);
+      expect(screen.getByRole("link", { name: "已收到 1" })).toBe(old);
+      expect(screen.queryByText(/没有找到与/)).toBeNull();
+      freshContent.resolve();
+      expect(await screen.findByText("新的直接答案")).toBeVisible();
+      expect(screen.queryByRole("link", { name: "已收到 1" })).toBeNull();
+      expect(screen.queryByText("旧的直接答案")).toBeNull();
+      expect(screen.queryByRole("complementary", { name: "旧的资料" })).toBeNull();
+      terminal.resolve();
+      const first = await screen.findByRole("link", { name: "新结果 1" });
+      expect(
+        within(first.closest("ol")!)
+          .getAllByRole("link")
+          .map((item) => item.textContent),
+      ).toEqual(["新结果 1", "新结果 2"]);
+      if (earlier) expect(screen.getByRole("link", { name: "前一页 1" })).toBe(earlier);
+      expect(requests).toEqual(
+        (page === 1 ? [1, 1, 1] : [1, 2, 2, 2]).map((page) => ({ q: "示例资料", category: "web", page })),
+      );
+    } finally {
+      recover503.resolve();
+      freshContent.resolve();
+      terminal.resolve();
+    }
+  });
+
+  it("does not evict the retried later page for an answer or box already covered by an earlier page", async () => {
+    serve();
+    const finish = deferred();
+    let second = 0;
+    server.use(
+      http.post("/api/v1/web-search/query", async ({ request, response }) => {
+        const query = await request.json();
+        if (query.page === 1) {
+          return response.untyped(
+            ndjson(
+              frame({
+                ...exampleUpdate(query, "第一页"),
+                answers: [{ text: "第一页已有的答案" }],
+                infobox: { title: "第一页的信息框" },
+              }),
+            ),
+          );
+        }
+        if (++second === 1) return response.untyped(ndjson(frame(exampleUpdate(query, "第二页已收到", 2))));
+        const encoder = new TextEncoder();
+        return response.untyped(
+          ndjson(
+            new ReadableStream({
+              async start(stream) {
+                stream.enqueue(
+                  encoder.encode(
+                    frame({
+                      ...emptyUpdate,
+                      answers: [{ text: "第一页已有的答案" }],
+                      infobox: { title: "被第一页覆盖的信息框" },
+                      pending: 2,
+                    }),
+                  ),
+                );
+                await finish.promise;
+                stream.enqueue(encoder.encode(frame(emptyUpdate)));
+                stream.close();
+              },
+            }),
+          ),
+        );
+      }),
+    );
+    render(<WebSearchPanel />);
+    try {
+      await search("示例资料");
+      fireEvent.click(await screen.findByRole("button", { name: "更多结果" }));
+      const first = await screen.findByRole("link", { name: "第一页 1" });
+      const retained = await screen.findByRole("link", { name: "第二页已收到 1" });
+      fireEvent.click(await screen.findByRole("button", { name: "重试" }));
+      await screen.findByText(/还有 2 个引擎在搜索/);
+      expect(screen.getByRole("link", { name: "第二页已收到 1" })).toBe(retained);
+      expect(screen.getAllByText("第一页已有的答案")).toHaveLength(1);
+      expect(screen.queryByRole("complementary", { name: "被第一页覆盖的信息框" })).toBeNull();
+      finish.resolve();
+      await waitFor(() => expect(screen.queryByRole("link", { name: "第二页已收到 1" })).toBeNull());
+      expect(screen.getByRole("link", { name: "第一页 1" })).toBe(first);
+      expect(screen.getByRole("complementary", { name: "第一页的信息框" })).toBeVisible();
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(second).toBe(2);
+    } finally {
+      finish.resolve();
+    }
+  });
+
+  it("keeps the visible picture page until the retry has a renderable picture", async () => {
+    serve();
+    const nextPicture = deferred();
+    let images = 0;
+    server.use(
+      http.post("/api/v1/web-search/query", async ({ request, response }) => {
+        const query = await request.json();
+        if (query.category !== "images") return response.untyped(ndjson(frame(exampleUpdate(query, "普通结果"))));
+        if (++images === 1) return response.untyped(ndjson(frame(exampleUpdate(query, "已收到的图片", 2))));
+        const encoder = new TextEncoder();
+        const hidden = exampleUpdate(query, "暂不可显示的图片", 2);
+        return response.untyped(
+          ndjson(
+            new ReadableStream({
+              async start(stream) {
+                stream.enqueue(
+                  encoder.encode(
+                    frame({ ...hidden, results: hidden.results.map((item) => ({ ...item, thumbnail: undefined })) }),
+                  ),
+                );
+                await nextPicture.promise;
+                stream.enqueue(encoder.encode(frame(exampleUpdate(query, "新的图片"))));
+                stream.close();
+              },
+            }),
+          ),
+        );
+      }),
+    );
+    render(<WebSearchPanel />);
+    try {
+      await search("示例图片");
+      fireEvent.click(await screen.findByRole("tab", { name: "图片" }));
+      await screen.findByRole("alert");
+      const retained = screen.getByTitle("已收到的图片 1");
+      expect(retained).toBeVisible();
+      fireEvent.click(screen.getByRole("button", { name: "重试" }));
+      await screen.findByText(/还有 2 个引擎在搜索/);
+      expect(screen.getByTitle("已收到的图片 1")).toBe(retained);
+      expect(screen.queryByTitle("暂不可显示的图片 1")).toBeNull();
+      nextPicture.resolve();
+      expect(await screen.findByTitle("新的图片 1")).toBeVisible();
+      expect(screen.queryByTitle("已收到的图片 1")).toBeNull();
+      expect(screen.queryByTitle("暂不可显示的图片 1")).toBeNull();
+      expect(images).toBe(2);
+    } finally {
+      nextPicture.resolve();
+    }
+  });
+
+  it("keeps the retry page through bad or all-silent frames but clears it on a verified empty end", async () => {
+    serve();
+    let reads = 0;
+    server.use(
+      http.post("/api/v1/web-search/query", async ({ request, response }) => {
+        const query = await request.json();
+        switch (++reads) {
+          case 1:
+            return response.untyped(ndjson(frame(exampleUpdate(query, "已收到", 2))));
+          case 2:
+            return response.untyped(ndjson(`${frame(emptyUpdate)}{"pending":`));
+          case 3:
+            return response.untyped(
+              ndjson(`${JSON.stringify({ ...emptyUpdate, pending: "0" })}
+`),
+            );
+          case 4:
+            return response.untyped(ndjson(frame({ ...emptyUpdate, unresponsive: ["百度", "搜狗", "360 搜索"] })));
+          default:
+            return response.untyped(ndjson(frame({ ...emptyUpdate, answered: 3 })));
+        }
+      }),
+    );
+    render(<WebSearchPanel />);
+    await search("示例资料");
+    await screen.findByRole("alert");
+    for (const message of ["服务返回的内容不完整", "服务返回的内容不完整", "搜索引擎都没有响应"]) {
+      fireEvent.click(screen.getByRole("button", { name: "重试" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent(message);
+      expect(screen.getByRole("link", { name: "已收到 1" })).toBeVisible();
+      expect(screen.queryByText(/没有找到与/)).toBeNull();
+      expect(screen.queryByRole("button", { name: "更多结果" })).toBeNull();
+    }
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    expect(await screen.findByText("没有找到与“示例资料”相关的结果")).toBeVisible();
+    expect(screen.queryByRole("link", { name: "已收到 1" })).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(reads).toBe(5);
+  });
+
+  // A later page leaves engines out, and one paused website can be several
+  // engines, so fewer notices than the tab has engines can be all of them.
+  it("keeps a later page when none of the engines it asked answered the retry", async () => {
+    serve();
+    let retries = 0;
+    server.use(
+      http.post("/api/v1/web-search/query", async ({ request, response }) => {
+        const query = await request.json();
+        if (query.page !== 2) return response.untyped(ndjson(frame({ ...exampleUpdate(query, "首页"), answered: 3 })));
+        if (++retries === 1)
+          return response.untyped(ndjson(frame({ ...exampleUpdate(query, "次页", 1), answered: 1 })));
+        return response.untyped(
+          ndjson(
+            frame({
+              ...emptyUpdate,
+              paused: [{ engine: "百度", reason: "captcha", until: "2026-11-02T08:30:00Z" }],
+              answered: retries === 2 ? 0 : 1,
+            }),
+          ),
+        );
+      }),
+    );
+    render(<WebSearchPanel />);
+    const user = await search("示例资料");
+    await user.click(await screen.findByRole("button", { name: "更多结果" }));
+    await screen.findByRole("alert");
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    expect(await screen.findByText("搜索引擎暂时不可用，请稍后再试")).toBeVisible();
+    expect(screen.getByRole("link", { name: "次页 1" })).toBeVisible();
+
+    // One engine answered that there is nothing: that empties the page.
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    await waitFor(() => expect(screen.queryByRole("link", { name: "次页 1" })).toBeNull());
+    expect(screen.getByRole("link", { name: "首页 1" })).toBeVisible();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("rejects a frame that breaks the contract and keeps the page it would have replaced", async () => {
+    serve();
+    let reads = 0;
+    server.use(
+      http.post("/api/v1/web-search/query", async ({ request, response }) => {
+        const query = await request.json();
+        if (++reads === 1) return response.untyped(ndjson(frame(exampleUpdate(query, "已收到", 2))));
+        // A box whose text is an object would throw when rendered.
+        const box = { title: "示例", content: { text: "不是文字" } };
+        return response.untyped(
+          ndjson(`${JSON.stringify({ ...emptyUpdate, infobox: box })}
+`),
+        );
+      }),
+    );
+    render(<WebSearchPanel />);
+    await search("示例资料");
+    await screen.findByRole("alert");
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("服务返回的内容不完整");
+    expect(screen.getByRole("link", { name: "已收到 1" })).toBeVisible();
+    expect(screen.queryByText("不是文字")).toBeNull();
+    expect(reads).toBe(2);
+  });
+
+  it.each([
+    [401, "authentication_required"],
+    [403, "web_search_disabled"],
+  ] as const)("retires received results when a retry is definitively refused (%i)", async (status, code) => {
+    serve();
+    let reads = 0;
+    server.use(
+      http.post("/api/v1/web-search/query", async ({ request, response }) => {
+        const query = await request.json();
+        if (++reads === 1) return response.untyped(ndjson(frame(exampleUpdate(query, "已收到", 1))));
+        return response(status).json(apiError(code));
+      }),
+    );
+    render(<WebSearchPanel />);
+    await search("示例资料");
+    await screen.findByRole("alert");
+    expect(screen.getByRole("link", { name: "已收到 1" })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "重试" })).toBeNull());
+    expect(await screen.findByRole("alert")).toHaveTextContent(status === 401 ? "登录已失效" : "管理员已关闭网页搜索");
+    expect(screen.queryByRole("link", { name: "已收到 1" })).toBeNull();
+    expect(reads).toBe(2);
+  });
+
+  it("offers retry when search ends after an empty partial update", async () => {
+    let interrupted = true;
+    const sent = serve({
+      answer: (query) =>
+        interrupted ? { ...pageFor(query), results: [], infobox: undefined, pending: 3 } : pageFor(query),
+    });
+    render(<WebSearchPanel />);
+    const user = await search("流浪地球");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("搜索中断，请重试");
+    expect(screen.queryByText(/没有找到与/)).not.toBeInTheDocument();
+    interrupted = false;
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    expect(await screen.findByRole("link", { name: "流浪地球 第 1 条" })).toBeInTheDocument();
+    expect(sent.queries.map(({ page }) => page)).toEqual([1, 1]);
+  });
+
+  it("keeps a direct answer visible if the search is interrupted and after a successful retry", async () => {
+    let release = () => {};
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let interrupted = true;
+    serve({
+      hold,
+      answer: (query) => {
+        const page = {
+          ...pageFor(query),
+          results: [],
+          answers: [{ text: "计算结果：4" }],
+          infobox: undefined,
+          suggestions: [],
+          unresponsive: [],
+        };
+        return interrupted
+          ? [
+              { ...page, pending: 2 },
+              { ...page, answers: [], pending: 1 },
+            ]
+          : page;
+      },
+    });
+    render(<WebSearchPanel />);
+    const user = await search("2+2");
+    try {
+      expect(await screen.findByText("计算结果：4")).toBeInTheDocument();
+      expect(screen.getByText(/还有 2 个引擎在搜索/)).toBeInTheDocument();
+    } finally {
+      release();
+    }
+    expect(await screen.findByRole("alert")).toHaveTextContent("搜索中断，请重试");
+    expect(screen.getByText("计算结果：4")).toBeInTheDocument();
+
+    interrupted = false;
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    expect(await screen.findByText("计算结果：4")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByText(/正在搜索|没有找到与/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "更多结果" })).not.toBeInTheDocument();
+  });
+
+  it("shows an infobox on its own without claiming that the search was empty or still running", async () => {
+    serve({ answer: (query) => ({ ...pageFor(query), results: [], unresponsive: [] }) });
+    render(<WebSearchPanel />);
+    await search("天气");
+    expect(await screen.findByRole("complementary", { name: "天气" })).toHaveTextContent("百科摘要");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByText(/正在搜索|没有找到与/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "更多结果" })).not.toBeInTheDocument();
+  });
+
+  it("offers a retry beside an infobox on its own while engines gave no answer", async () => {
+    let silent = true;
+    const sent = serve({
+      answer: (query) =>
+        silent
+          ? { ...pageFor(query), results: [], unresponsive: ["百度", "搜狗"] }
+          : { ...pageFor(query), unresponsive: [] },
+    });
+    render(<WebSearchPanel />);
+    const user = await search("天气");
+    expect(await screen.findByRole("complementary", { name: "天气" })).toHaveTextContent("百科摘要");
+    expect(screen.getByRole("button", { name: "2 个搜索来源没有回答" })).toBeInTheDocument();
+    silent = false;
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    expect(await screen.findByRole("link", { name: "天气 第 1 条" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "重试" })).not.toBeInTheDocument();
+    expect(sent.queries.map(({ page }) => page)).toEqual([1, 1]);
+  });
+
+  it("keeps answers and a box received on an interrupted second page only until retry", async () => {
+    let interrupted = true;
+    serve({
+      answer: (query) => ({
+        ...pageFor(query),
+        answers: [{ text: "已有答案" }],
+        infobox: undefined,
+        ...(query.page === 2 && interrupted
+          ? {
+              results: [],
+              pending: 1,
+              answers: [{ text: "已有答案" }, { text: "第二页答案" }],
+              infobox: { title: "第二页资料", content: "第二页摘要" },
+            }
+          : {}),
+      }),
+    });
+    render(<WebSearchPanel />);
+    const user = await search("天气");
+    await user.click(await screen.findByRole("button", { name: "更多结果" }));
+    await screen.findByRole("alert");
+    expect(screen.getAllByText("已有答案")).toHaveLength(1);
+    expect(screen.getByText("第二页答案")).toBeVisible();
+    expect(screen.getByText("第二页摘要")).toBeVisible();
+    interrupted = false;
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    await screen.findByRole("link", { name: "天气 第 3 条" });
+    expect(screen.queryByText("第二页答案")).toBeNull();
+    expect(screen.queryByText("第二页摘要")).toBeNull();
+    expect(screen.getAllByText("已有答案")).toHaveLength(1);
+  });
+
+  it("retries a page that was interrupted before its first result without replacing earlier pages", async () => {
+    let interrupted = true;
+    const sent = serve({
+      answer: (query) =>
+        interrupted && query.page === 2
+          ? { ...pageFor(query), results: [], infobox: undefined, pending: 2 }
+          : pageFor(query),
+    });
+    render(<WebSearchPanel />);
+    const user = await search("流浪地球");
+    await user.click(await screen.findByRole("button", { name: "更多结果" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("搜索中断，请重试");
+    expect(screen.getByRole("link", { name: "流浪地球 第 1 条" })).toBeInTheDocument();
+
+    interrupted = false;
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    expect(await screen.findByRole("link", { name: "流浪地球 第 3 条" })).toBeInTheDocument();
+    expect(screen.getAllByRole("link", { name: "流浪地球 第 1 条" })).toHaveLength(1);
+    expect(sent.queries.map(({ page }) => page)).toEqual([1, 2, 2]);
+  });
+
   it("names the engines that gave no answer, by reason, when asked", async () => {
     serve({
       answer: (query) =>
@@ -204,6 +718,8 @@ describe("网页搜索", () => {
           : {
               ...pageFor(query),
               results: [],
+              infobox: undefined,
+              answered: 0,
               unresponsive: ["360 搜索"],
               paused: [{ engine: "百度", reason: "captcha", until: "2026-11-02T08:30:00Z" }],
               busy: ["搜狗"],
@@ -230,7 +746,13 @@ describe("网页搜索", () => {
 
   it("offers a retry when nothing was found while engines gave no answer", async () => {
     const sent = serve({
-      answer: (query) => ({ ...pageFor(query), results: [], suggestions: [], unresponsive: ["百度", "搜狗"] }),
+      answer: (query) => ({
+        ...pageFor(query),
+        results: [],
+        infobox: undefined,
+        suggestions: [],
+        unresponsive: ["百度", "搜狗"],
+      }),
     });
     render(<WebSearchPanel />);
     const user = await search("天气");

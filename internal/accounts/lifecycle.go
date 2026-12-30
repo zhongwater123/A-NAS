@@ -106,6 +106,7 @@ FROM users u WHERE u.id = ?`, userID).Scan(&username, &status, &mustChange, &del
 	// (identityMu): it would switch SMB off again after this.
 	s.identityMu.Lock()
 	defer s.identityMu.Unlock()
+	ctx = started(ctx)
 	switch {
 	case deleting:
 		return ErrDeletionPending

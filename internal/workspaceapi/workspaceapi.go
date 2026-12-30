@@ -26,6 +26,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/accountid"
 	"github.com/zhongwater123/A-NAS/internal/activity"
@@ -101,6 +102,10 @@ type Options struct {
 	Directory Directory
 	// FrameScript is the helper's address; FrameScript when empty.
 	FrameScript string
+	// Serving ends when the store is no longer served: as the service stops
+	// or the store is taken out of service. Agents' MCP subscriptions/listen
+	// streams end with it. Nil never ends.
+	Serving context.Context
 }
 
 type handler struct {
@@ -122,7 +127,7 @@ func New(store *workspace.Store, options Options) http.Handler {
 	}
 	h := &handler{store: store, options: options, mux: apiroute.NewMux()}
 	if store != nil {
-		h.mcp = workspacemcp.New(store, workspacemcp.Options{Logger: options.Logger, TransferPath: TransfersPrefix})
+		h.mcp = workspacemcp.New(store, workspacemcp.Options{Logger: options.Logger, TransferPath: TransfersPrefix, Serving: options.Serving})
 	}
 	members := map[string]route{
 		"GET ":                          h.access,
@@ -252,6 +257,8 @@ func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 		})
 	case errors.Is(err, workspace.ErrNotFound):
 		httpjson.WriteError(w, http.StatusNotFound, "not_found", "resource not found")
+	case errors.Is(err, workspace.ErrDeletedAgain):
+		httpjson.WriteError(w, http.StatusConflict, "deleted_again", err.Error())
 	case errors.Is(err, workspace.ErrForbidden):
 		httpjson.WriteError(w, http.StatusForbidden, "forbidden", "only the member who uploaded the page and administrators may do this")
 	case errors.Is(err, workspace.ErrTooLarge):
@@ -278,7 +285,8 @@ type presentSummary struct {
 
 type presentPage struct {
 	workspace.Page
-	Presence workspace.Presence `json:"presence"`
+	Presence   workspace.Presence `json:"presence"`
+	HistoryKey string             `json:"historyKey,omitempty"`
 }
 
 func presenceOf(all map[string]workspace.Presence, pageID string) workspace.Presence {
@@ -326,16 +334,20 @@ func (h *handler) createPage(w http.ResponseWriter, r *http.Request, caller work
 		h.fail(w, r, err)
 		return
 	}
-	httpjson.Write(w, http.StatusCreated, presentPage{page, presenceOf(nil, page.ID)})
+	httpjson.Write(w, http.StatusCreated, presentPage{Page: page, Presence: presenceOf(nil, page.ID)})
 }
 
 func (h *handler) page(w http.ResponseWriter, r *http.Request, _ workspace.Caller) {
-	page, err := h.store.Page(r.Context(), r.PathValue("pageID"))
+	query := r.URL.Query()
+	page, historyKey, err := h.store.PageWithHistory(r.Context(), r.PathValue("pageID"), query.Get("historyKey"))
 	if err != nil {
 		h.fail(w, r, err)
 		return
 	}
-	httpjson.Write(w, http.StatusOK, presentPage{page, presenceOf(h.store.Presence(), page.ID)})
+	if !query.Has("historyKey") {
+		historyKey = ""
+	}
+	httpjson.Write(w, http.StatusOK, presentPage{Page: page, Presence: h.store.PresenceForPage(page.ID), HistoryKey: historyKey})
 }
 
 func (h *handler) renamePage(w http.ResponseWriter, r *http.Request, caller workspace.Caller) {
@@ -350,7 +362,7 @@ func (h *handler) renamePage(w http.ResponseWriter, r *http.Request, caller work
 		h.fail(w, r, err)
 		return
 	}
-	httpjson.Write(w, http.StatusOK, presentSummary{page, presenceOf(h.store.Presence(), page.ID)})
+	httpjson.Write(w, http.StatusOK, presentSummary{page, h.store.PresenceForPage(page.ID)})
 }
 
 func (h *handler) deletePage(w http.ResponseWriter, r *http.Request, caller workspace.Caller) {
@@ -376,11 +388,16 @@ func (h *handler) restorePage(w http.ResponseWriter, r *http.Request, caller wor
 		h.fail(w, r, err)
 		return
 	}
-	httpjson.Write(w, http.StatusOK, presentSummary{page, presenceOf(h.store.Presence(), page.ID)})
+	httpjson.Write(w, http.StatusOK, presentSummary{page, h.store.PresenceForPage(page.ID)})
 }
 
 func (h *handler) purgePage(w http.ResponseWriter, r *http.Request, caller workspace.Caller) {
-	if err := h.store.PurgePage(r.Context(), caller.Actor, r.PathValue("pageID")); err != nil {
+	deletedAt, err := time.Parse(time.RFC3339, r.URL.Query().Get("deletedAt"))
+	if err != nil {
+		httpjson.WriteError(w, http.StatusBadRequest, "invalid_request", "deletedAt must be the deletedAt the trash lists")
+		return
+	}
+	if err := h.store.PurgePage(r.Context(), caller.Actor, r.PathValue("pageID"), deletedAt); err != nil {
 		h.fail(w, r, err)
 		return
 	}

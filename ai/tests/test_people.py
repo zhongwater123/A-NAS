@@ -1,74 +1,50 @@
 """The clustering rule the people evaluation measures (eval.people)."""
 
+import math
 import unittest
 
 try:
     import numpy as np
 except ImportError:  # the Worker's own tests run with the standard library alone
-    np = None
+    raise unittest.SkipTest("the evaluation needs NumPy") from None
+
+from eval import people
 
 
-def unit(*values):
-    vector = np.zeros(8, np.float32)
-    vector[: len(values)] = values
-    return vector / np.linalg.norm(vector)
+def occurrences(rows):
+    """Occurrences from (photo, identity, the angle of the vector in degrees), in arrival order."""
+    return [people.Occurrence(f"o{i}", photo, identity,
+                              np.array([math.cos(math.radians(angle)), math.sin(math.radians(angle))]))
+            for i, (photo, identity, angle) in enumerate(rows)]
 
 
-@unittest.skipIf(np is None, "the evaluation needs NumPy")
 class ClusterTest(unittest.TestCase):
-    def occurrences(self, rows):
-        from eval import people
-
-        return [people.Occurrence(f"o{i}", photo, identity, unit(*vector)) for i, (photo, identity, vector) in enumerate(rows)]
-
-    def test_founds_a_person_only_at_min_core(self):
-        from eval import people
-
-        two = self.occurrences([("a", "x", (1, 0.1)), ("b", "x", (1, 0.12))])
-        self.assertEqual(people.cluster(two, 0.9, min_core=3), [-1, -1])
-        three = self.occurrences([("a", "x", (1, 0.1)), ("b", "x", (1, 0.12)), ("c", "x", (1, 0.11))])
-        self.assertEqual(people.cluster(three, 0.9, min_core=3), [0, 0, 0])
-
-    def test_two_faces_of_one_photo_never_share_a_person(self):
-        from eval import people
-
-        rows = [("a", "x", (1, 0.1)), ("b", "x", (1, 0.12)), ("c", "x", (1, 0.11)),
-                ("c", "y", (1, 0.105))]  # a look-alike beside x in photo c
-        person = people.cluster(self.occurrences(rows), 0.9, min_core=3)
-        self.assertNotEqual(person[2], person[3])
-        self.assertEqual(person[0], person[1])
-
-    def test_a_founder_takes_its_unassigned_neighbours_along(self):
-        from eval import people
-
-        rows = [("a", "x", (1, 0.1)), ("b", "x", (1, 0.12)), ("c", "x", (1, 0.11)), ("d", "x", (1, 0.13))]
-        self.assertEqual(people.cluster(self.occurrences(rows), 0.9, min_core=3, retry=False), [0, 0, 0, 0])
-
-    def test_unassigned_occurrences_get_a_second_chance(self):
-        import math
-
-        from eval import people
-
-        def at(degrees):
-            return (math.cos(math.radians(degrees)), math.sin(math.radians(degrees)))
-
-        # 18° arrives first and is no neighbour of the founder at 6°, which
-        # founds the person with 12° and 0°; only the second pass reaches it.
-        rows = [("a", "x", at(18)), ("b", "x", at(12)), ("c", "x", at(0)), ("d", "x", at(6))]
-        threshold = math.cos(math.radians(7))
-        self.assertEqual(people.cluster(self.occurrences(rows), threshold, min_core=3, retry=False), [-1, 0, 0, 0])
-        self.assertEqual(people.cluster(self.occurrences(rows), threshold, min_core=3), [0, 0, 0, 0])
+    def test_who_founds_and_joins_a_person(self):
+        # Within 7 degrees two occurrences are neighbours.
+        for name, rows, retry, expected in (
+                ("two are too few to found a person", [("a", "x", 6), ("b", "x", 7)], True, [-1, -1]),
+                ("the third founds it and takes its neighbours along", [("a", "x", 6), ("b", "x", 8), ("c", "x", 7)],
+                 False, [0, 0, 0]),
+                ("two faces of one photo never share a person",
+                 [("a", "x", 6), ("b", "x", 8), ("c", "x", 7), ("c", "y", 7.5)], True, [0, 0, 0, -1]),
+                # 18 arrives first and is no neighbour of the founder at 6; only the second pass reaches it.
+                ("one pass leaves the early one out", [("a", "x", 18), ("b", "x", 12), ("c", "x", 0), ("d", "x", 6)],
+                 False, [-1, 0, 0, 0]),
+                ("a second pass brings it in", [("a", "x", 18), ("b", "x", 12), ("c", "x", 0), ("d", "x", 6)], True,
+                 [0, 0, 0, 0])):
+            with self.subTest(name):
+                self.assertEqual(people.cluster(occurrences(rows), math.cos(math.radians(7)), min_core=3, retry=retry),
+                                 expected)
 
     def test_score_counts_pairs(self):
-        from eval import people
-
-        occurrences = self.occurrences([("a", "x", (1,)), ("b", "x", (1,)), ("c", "y", (1,)), ("d", "y", (0, 1))])
-        found = people.score(occurrences, [0, 0, 0, -1])
+        found = people.score(occurrences([("a", "x", 0), ("b", "x", 0), ("c", "y", 0), ("d", "y", 90)]), [0, 0, 0, -1])
         # Person 0 holds x, x, y: one right pair of three; x has one pair, y one.
-        self.assertAlmostEqual(found["precision"], 1 / 3)
-        self.assertAlmostEqual(found["recall"], 1 / 2)
-        self.assertEqual(found["mixedPeople"], 1)
-        self.assertAlmostEqual(found["coverage"], 3 / 4)
+        self.assertEqual({key: round(value, 4) for key, value in found.items()}, {
+            "occurrences": 4, "identities": 2, "people": 1, "assigned": 3, "clusteredPairs": 3, "rightPairs": 1,
+            "samePairs": 2,
+            "mixedPeople": 1, "splitIdentities": 2, "identityPeople": 2, "bPrecisionSum": 1.6667, "bRecallSum": 3.0,
+            "precision": 0.3333, "recall": 0.5, "coverage": 0.75, "peoplePerIdentity": 1.0,
+            "bcubedPrecision": 0.5556, "bcubedRecall": 0.75})
 
 
 if __name__ == "__main__":

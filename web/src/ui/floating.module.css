@@ -17,6 +17,7 @@
   }
   .floating-item {
     outline: none;
+    background: none;
     cursor: pointer;
   }
   .floating-item[data-highlighted] {

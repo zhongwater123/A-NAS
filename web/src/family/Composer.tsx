@@ -3,7 +3,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 
 import { errorText } from "../api/errorMessages";
 import { listPhotoLibraries, type PhotoAsset, uploadPhoto } from "../photos/api";
-import { Modal } from "../ui/modal";
+import { Modal, ModalClose } from "../ui/modal";
 import {
   addRecord,
   addRecording,
@@ -38,6 +38,9 @@ export interface Draft {
   files?: File[];
   audio?: File;
   text?: string;
+  // saved hears that the record was saved, for the line a journal was begun
+  // on to let go of its copy of the text.
+  saved?: () => void;
 }
 
 // A file chosen to upload, and how far it got: once uploaded, its photo.
@@ -77,7 +80,10 @@ export function Composer({
   const [occurredOn, setOccurredOn] = useState(editing?.occurredOn ?? draft.milestone?.date ?? today());
   const [text, setText] = useState(editing?.text ?? draft.text ?? "");
   const [kept, setKept] = useState(editing?.photos ?? []);
-  const [files, setFiles] = useState<Pending[]>(() => pendingOf(draft.files ?? []));
+  const [files, setFiles] = useState<Pending[]>(() => pendingOf(draft.files ?? [], maxPhotos));
+  // How many of the files last added were left out, being over the limit:
+  // the record is refused with more, after all of them were uploaded.
+  const [leftOut, setLeftOut] = useState(Math.max(0, (draft.files?.length ?? 0) - maxPhotos));
   const [picked, setPicked] = useState<PhotoAsset[]>([]);
   const [choosing, setChoosing] = useState(false);
   // The shared copies made of picked photos, kept for another try.
@@ -96,6 +102,19 @@ export function Composer({
   const [audio, setAudio] = useState<{ blob: Blob; name: string } | undefined>(
     draft.audio && { blob: draft.audio, name: draft.audio.name },
   );
+  const [recording, setRecording] = useState(false);
+  // Everything the member can fill in, to tell it from what the composer
+  // opened with. A file or a recording counts from the start, however it came.
+  const filled = JSON.stringify([
+    occurredOn,
+    text.trim(),
+    [kept.length, picked.length, also.length],
+    [height, weight, head],
+    [vaccineCode, vaccineName, dose, clinic, batch],
+    title,
+  ]);
+  const [opened] = useState(filled);
+  const dirty = filled !== opened || files.length > 0 || recording || Boolean(audio);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<number>();
   const [problem, setProblem] = useState("");
@@ -139,7 +158,14 @@ export function Composer({
       ? draft.milestone.title
       : `记录${kindLabels[kind]}`;
 
-  const addFiles = (list: FileList | File[]) => setFiles((current) => [...current, ...pendingOf(list)]);
+  // The list is read at once: the picker empties its FileList for the next
+  // choice before React runs an update that is not the first in line.
+  const addFiles = (list: FileList | File[]) => {
+    const room = maxPhotos - photoCount;
+    const added = pendingOf(list, room);
+    setFiles((current) => [...current, ...added]);
+    setLeftOut(Math.max(0, list.length - room));
+  };
 
   // sharedLibrary is where a record's photos live.
   const sharedLibrary = async () => {
@@ -318,14 +344,21 @@ export function Composer({
       title={heading}
       container={family.container}
       busy={busy}
+      dirty={dirty}
       wide={kind === "photos" || kind === "journal"}
       onClose={onClose}
       footer={
         <>
-          <span className={styles.fcGrow} />
-          <button type="button" className={styles.fcSecondary} onClick={onClose} disabled={busy}>
+          {leftOut > 0 ? (
+            <p className={`${styles.fcProblem} ${styles.fcGrow}`} role="alert">
+              最多放 {maxPhotos} 张，超出的 {leftOut} 张没有加入
+            </p>
+          ) : (
+            <span className={styles.fcGrow} />
+          )}
+          <ModalClose className={styles.fcSecondary} disabled={busy}>
             取消
-          </button>
+          </ModalClose>
           <button type="button" className={styles.fcPrimary} onClick={() => void save()} disabled={!ready || busy}>
             {busy ? "正在保存…" : warning ? "仍然保存" : "保存"}
           </button>
@@ -420,7 +453,15 @@ export function Composer({
           </Field>
         </div>
       )}
-      {kind === "recording" && !editing && <AudioPicker audio={audio} onAudio={setAudio} disabled={busy} />}
+      {kind === "recording" && !editing && (
+        <AudioPicker
+          audio={audio}
+          onAudio={setAudio}
+          recording={recording}
+          onRecording={setRecording}
+          disabled={busy}
+        />
+      )}
       {(kind !== "photos" || editing) && !autoKey && (
         <Field label={kind === "measurement" ? "测量日期" : kind === "vaccine" ? "接种日期" : "日期"}>
           <input
@@ -522,10 +563,10 @@ export function Composer({
   );
 }
 
-// pendingOf lists chosen files to upload, with a preview for the images a
-// browser shows.
-function pendingOf(list: FileList | File[]): Pending[] {
-  return [...list].map((file) => ({
+// pendingOf lists the first chosen files, as many as there is room for, to
+// upload, with a preview for the images a browser shows.
+function pendingOf(list: FileList | File[], room: number): Pending[] {
+  return [...list].slice(0, room).map((file) => ({
     key: `${file.name}-${file.size}-${file.lastModified}-${Math.random()}`,
     file,
     preview: file.type.startsWith("image/") && !/hei[cf]$/i.test(file.name) ? URL.createObjectURL(file) : undefined,
@@ -755,10 +796,14 @@ function PhotoPicker({
 function AudioPicker({
   audio,
   onAudio,
+  recording,
+  onRecording: setRecording,
   disabled,
 }: {
   audio?: { blob: Blob; name: string };
   onAudio: (audio?: { blob: Blob; name: string }) => void;
+  recording: boolean;
+  onRecording: (recording: boolean) => void;
   disabled: boolean;
 }) {
   const input = useRef<HTMLInputElement>(null);
@@ -766,7 +811,6 @@ function AudioPicker({
   // The recording being made; aborting it releases the microphone, also one
   // the browser grants after the editor closed.
   const attempt = useRef<AbortController | undefined>(undefined);
-  const [recording, setRecording] = useState(false);
   const [seconds, setSeconds] = useState(0);
   const [problem, setProblem] = useState("");
   const canRecord =

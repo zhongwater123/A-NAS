@@ -6,9 +6,11 @@
 package httpapi
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/hoststate"
@@ -20,9 +22,9 @@ type handler struct {
 	dataSource     DataSource
 	productVersion string
 	logger         *slog.Logger
-	// dataVolumeExpected says a data volume was created, so the health
-	// assessment can tell an offline volume from none; nil means none.
-	dataVolumeExpected func() bool
+	// dataVolumeFilesystemUUID reads the registered data volume's identity,
+	// so health can distinguish it from another mount. Nil means none.
+	dataVolumeFilesystemUUID func() string
 }
 
 type DataSource string
@@ -44,15 +46,74 @@ func newStateHandler(reader hoststate.Observer, dataSource DataSource, productVe
 	}
 }
 
+func (h *handler) expectations() hoststate.Expectations {
+	if h.dataVolumeFilesystemUUID == nil {
+		return hoststate.Expectations{}
+	}
+	uuid := h.dataVolumeFilesystemUUID()
+	return hoststate.Expectations{DataVolume: uuid != "", DataVolumeFilesystemUUID: uuid}
+}
+
 // assess rates the observed system (docs/specs/system-health.md).
 func (h *handler) assess(state hoststate.State) systemHealth {
-	expected := hoststate.Expectations{DataVolume: h.dataVolumeExpected != nil && h.dataVolumeExpected()}
-	health, findings := hoststate.Assess(state, expected)
+	health, findings := hoststate.Assess(state, h.expectations())
 	items := make([]healthFindingResponse, len(findings))
 	for i, finding := range findings {
 		items[i] = healthFindingResponse{Code: finding.Code, Severity: finding.Severity, DiskID: finding.DiskID.String(), Value: finding.Value}
 	}
 	return systemHealth{health: health, findings: items}
+}
+
+// needsAdministrator tells whether the observed system needs an
+// administrator to look at it (hoststate.NeedsAdministrator), or why it could
+// not be read. The read answers every screen for a while (recently), so the
+// screen that asked going away does not end it: it has a time of its own.
+func (h *handler) needsAdministrator(ctx context.Context) (bool, error) {
+	if h.reader == nil {
+		return false, nil
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), attentionWait)
+	defer cancel()
+	state, err := h.reader.Read(ctx)
+	if err != nil {
+		return false, err
+	}
+	_, findings := hoststate.Assess(state, h.expectations())
+	return hoststate.NeedsAdministrator(findings), nil
+}
+
+// attentionWait bounds the read of the host's health for an e-ink screen,
+// which waits for its answer awake; attentionFresh is how long one read
+// answers the screens' questions.
+const (
+	attentionWait  = 2 * time.Second
+	attentionFresh = 30 * time.Second
+)
+
+// recently answers ask from one call for fresh, so screens asking together
+// or a picture fetched right after its question share a read of the host. A
+// read that fails keeps the last answer for the while, so one slow read does
+// not take the health line off every screen only to put it back later; until
+// a read has succeeded the answer is no.
+func recently(fresh time.Duration, now func() time.Time, ask func(context.Context) (bool, error), logger *slog.Logger) func(context.Context) bool {
+	var mu sync.Mutex
+	var at time.Time
+	var answer bool
+	return func(ctx context.Context) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		if !at.IsZero() && now().Sub(at) < fresh {
+			return answer
+		}
+		got, err := ask(ctx)
+		at = now()
+		if err != nil {
+			logger.Warn("reading the host's health for the e-ink screens failed; the last answer stands", "error", err, "needs_administrator", answer)
+			return answer
+		}
+		answer = got
+		return answer
+	}
 }
 
 type systemHealth struct {

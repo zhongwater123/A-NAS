@@ -10,7 +10,7 @@
 2. ADR 已覆盖的事只改 ADR：修订或推翻 ADR 中的某项决定，在 ADR 中修订，不另写决定记录。ADR 里已经记下的用户选择留在原处。这类修订要等用户定时，先写一篇 `pending` 的决定记录列出问题与选项，好让它出现在索引里；定下后改 ADR，在 ADR 的状态行记下决定，并把决定记录标为 `superseded` 链接到 ADR。
 3. ADR 是否接受以 ADR 的状态行为准，不写决定记录。等用户定的事在两个索引里看：下面的索引中标 `（pending）` 的决定记录，[ADR 索引](../adr/README.md#索引)中标 `（proposed）` 的 ADR；[当前状态](../status/CURRENT.md#待用户决定)只链接这两个索引，不逐条列出。
 
-用户对界面细节的反馈（文案、配色、图标、布局）直接写成规格中的行为，不写决定记录；定默认值、上限、范围或在几种做法中选一种的，才写。
+用户对界面细节的反馈（文案、配色、图标、布局）直接写成规格中的行为，不写决定记录，已有的决定记录提到旧文案时也不改它；定默认值、上限、范围或在几种做法中选一种的，才写。
 
 ## 索引
 
@@ -45,7 +45,13 @@
 - [2026-11-03：OCR 字段核对的单字概率取 0.99](2026-11-03-ocr-character-confidence.md)
 - [2026-11-06：照片中的文字在界面上不遮挡](2026-11-06-ocr-no-masking-in-the-ui.md)
 - [2026-11-10：AI 助手看不到证件、票据和文字还没读完的照片的画面](2026-11-10-assistant-view-of-documents.md)
+- [2026-11-12：相册回忆离线实验中定下的产品决定](2026-11-12-photo-memories-offline-decisions.md)
 - [2026-11-25：成员在等的后台 AI 工作要不要等相册空闲](2026-11-25-photo-ai-gate-member-work.md)
+- [2026-12-11：宝宝月龄回忆做不做、在哪里算](2026-12-11-photo-memories-baby-months.md)（pending）
+- [2026-12-11：回忆推送与公共出口的默认值](2026-12-11-photo-memories-push-defaults.md)（pending）
+- [2026-12-11：出游识别换不换新版](2026-12-11-photo-memories-trips-v3.md)（pending）
+- [2026-12-11：回忆用到的模型与权重能否进产品](2026-12-11-photo-memories-model-licenses.md)（pending）
+- [2026-12-22：评测用的团队图库放在哪、谁能看、什么时候删](2026-12-22-team-photo-library-data-handling.md)（pending）
 
 ### AI 助手
 
@@ -55,6 +61,7 @@
 - [2026-11-10：Hermes 的固定提交怎么越过 gateway 运行时](2026-11-10-hermes-gateway-runtime.md)
 - [2026-11-13：VNAS 评分场景用哪个模型当评审](2026-11-13-assistant-eval-judge.md)
 - [2026-11-17：AI 助手 V1 的模型、开启范围、密钥与告知](2026-11-17-assistant-v1-cloud-model.md)
+- [2026-11-24：助手目录写满时，Hermes 的状态怎样不被拖垮](2026-11-24-assistant-hermes-state-under-quota.md)（pending）
 
 ### 桌面与设置
 
@@ -71,6 +78,7 @@
 - [2026-11-06：虚拟伙伴（大肥鱼）V1 的形象、实现方式与 VNAS 的控制](2026-11-06-companion-v1.md)
 - [2026-11-06：虚拟伙伴 V1 是否不含待办与专注计时](2026-11-06-companion-v1-no-todo-focus.md)（pending）
 - [2026-11-06：虚拟伙伴旧分支中的第三方素材怎么清除](2026-11-06-companion-old-branches.md)（pending）
+- [2026-11-26：虚拟伙伴停在成员放的地方、点它和 VNAS 说话、自己的开关菜单](2026-11-26-companion-stays-and-talks.md)
 
 ### 家庭中心
 
@@ -92,6 +100,8 @@
 ### 墨水屏
 
 - [2026-11-27：墨水屏第一批怎么接入 A-NAS](2026-11-27-eink-screens-first-batch.md)（pending）
+- [2026-11-30：墨水屏第二批的默认值](2026-11-30-eink-screens-second-batch.md)（pending）
+- [2026-12-11：墨水屏访客模式怎么打开、印哪个 Wi-Fi](2026-12-11-eink-visitor-mode.md)
 
 ### 网页搜索
 
@@ -109,6 +119,7 @@
 - [2026-11-18：本机型不支持的功能在界面上隐藏还是标注](2026-11-18-unsupported-feature-display.md)（pending）
 - [2026-11-18：除硬件限制外，是否按档位区分功能](2026-11-18-deliberate-tiering.md)（pending）
 - [2026-11-18：低端设备上的 AI 功能：慢但完整还是关闭](2026-11-18-ai-on-low-tier.md)（pending）
+- [2026-11-18：RK3588 的开机显示使用五寸屏 A-NAS 控制台](2026-11-18-rk3588-boot-console.md)
 
 ### 发布与更新
 
@@ -126,6 +137,10 @@
 
 - [2026-11-17：仓库保持公开，声明保留所有权利](2026-11-17-all-rights-reserved.md)
 - [2026-11-17：版权人与贡献者授权](2026-11-17-copyright-holder-and-contributor-grants.md)（pending）
+
+### 开发环境
+
+- [2026-11-23：实习生的 SSH 账号](2026-11-23-developer-ssh-accounts.md)
 
 ## 状态
 

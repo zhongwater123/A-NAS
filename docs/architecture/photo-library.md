@@ -94,9 +94,23 @@ HEIC、动态照片和普通视频经 `photos.Options.Media` 使用隔离 FFmpeg
 1. 在 `photos` 子卷的 `staging/` 流式写入并同时计算 SHA-256，不先把整个文件读入内存；写入过程中按块检查大小上限与容量保留，前 8 字节判定 JPEG/PNG。
 2. 刷新文件后只读取图片头校验格式与[本机解码预算](../specs/photo-library.md)，再设为只读并以硬链接发布到 `objects/<2 位>/<2 位>/<SHA-256>`，随后刷新所在目录；同名对象已存在时直接复用，从不覆盖。HEIC/视频继续使用 FFmpeg Worker 的尺寸边界。
 3. 在单个数据库事务中创建对象行与独立照片资产；重复组不单独存表，由同一图库内引用同一对象的未删除资产推导。
-4. 发布对象与引用它的事务、清除最后一个引用与删除对象文件，都在同一把提交锁内成对完成，因此清除不会删掉刚被导入复用的对象。崩溃后由对账删除不在写入中的 staging 文件与没有对象行的对象文件，并报告有引用但文件缺失的原图；任何自动回收都不能触碰仍有引用的对象。
+4. 发布对象与引用它的事务、清除最后一个引用与删除对象文件，都在同一把提交锁内成对完成，因此清除不会删掉刚被导入复用的对象。
+
+打开 Catalog 前，如果数据库缺失或为零字节，先检查 `objects/`。其中已有文件时拒绝初始化，相册服务按原有流程等待重试。启动对账清理废弃的暂存文件和无记录的可重建派生文件。对于原件，只统计文件缺失和没有照片资产引用两种差异，保留原件及已有的对象记录。旧数据库看不到备份后的导入，单凭缺少引用无法区分它们与中断留下的文件。这些文件仍会占用空间，详见[恢复旧 Catalog 后误删原件](../investigations/2026-12-26-photo-catalog-restore.md)。
 
 对象路径不是资源身份。备份和恢复必须同时覆盖对象、目录以及二者的校验清单。实现见 [`internal/photos`](../../internal/photos/photos.go)。
+
+### 断点续传
+
+行为见[规格](../specs/photo-library.md#断点续传)。
+
+- **接口**：`photosapi` 用 tusd 的 `pkg/handler` 接 `/api/v1/photos/uploads`，与传输中心的 `/api/v1/uploads` 共用 [`internal/tusupload`](../../internal/tusupload/tusupload.go) 的协议设置与错误形状（[ADR 0019](../adr/0019-resume-uploads-over-tus-with-broker-held-files.md)）。相册服务在产品服务的套接字代理后面，看不到浏览器用的主机名和协议，所以上传地址（`Location`）只给路径，tus-js-client 按创建地址补全。
+- **分片在哪**：`photos` 子卷的 `uploads/<id>.part`，不放 `staging/`：对账与重启会清掉不在写入中的 staging 文件，而等网络的上传要留着。已收到多少就是这个文件的长度，不另存偏移。
+- **导入**：最后一个分片到达后，先把分片文件刷到磁盘（分片写入时不逐个刷新），再改名进 `staging/`，读一遍算 SHA-256、判格式、查大小上限（与流式写入共用一套检查），视频再经 FFmpeg Worker 读取，然后走单请求上传的同一条路径（实况 MOV 配对、导入资产）。新建的资产在建它的同一个事务里把上传记为 `done`，单独上传的实况 MOV 也在补全静态画面的同一个事务里记 `done` 与补全的照片，所以导入之后的步骤（重复提示）出错或服务恰好停止，都不会把已经改了图库的上传记成失败或 `interrupted`，网页也就不会让成员重传出一份重复（重发的 MOV 会成为一个独立视频）；只有复用已有资产这种不改图库的结果在导入之后单独记录；失败只改仍在 `importing` 的上传，记成 `internal_error` 时写一条带上传 ID 与原始错误的日志。收齐字节却仍在 `receiving` 的上传，在 `UploadStatus`（tus 的 HEAD 与网页的 GET 都经过它）里补调一次幂等的 `FinishUpload`：tusd 对偏移等于大小的上传不会再调它。目标图库或目录在导入前已不在时，删掉分片再记失败。导入在后台运行，全机同时最多 2 个（每个都要把原图再读一遍），`Close` 等它结束；途中停止的上传在下次打开 Catalog 时记为 `interrupted`，因为它的 staging 文件已被对账删除。字节收齐的上传在内存里排队等导入槽位（`importQueue`），排队时在 Catalog 里仍是 `receiving`：它照旧算进成员“64 个未完成上传”的上限，所以队列和它占着的分片文件与接收中的上传一样有界；排队不占 goroutine，槽位空出后按先后开始，排队时取消或过期的跳过。停服时队列丢掉，这些上传仍是收齐的 `receiving`，被询问时重新排队。
+- **Catalog**：第 24 次迁移加 `uploads` 表（状态、结果资产、失败原因，按发起成员查）与 `assets.modified_ms`（原文件修改时间，Unix 毫秒），以及按图库、名称、修改时间查未删除资产的部分索引，带回滚。早期 #785 测试版把上传记为第 23 步；打开这种 Catalog 时按库内保存的回滚 SQL 识别，保留上传记录，在同一事务中补上节拍列并将两步的回滚编号对齐。`ExpireUploads` 随每小时的维护运行，删除过期的上传与不属于接收中或导入中上传的分片文件（导入中的上传在改名进 `staging/` 之前仍拥有它的分片）。有字节写入就刷新上传的活动时间，连接中途断开也算。开始上传时用一条语句同时数接收中的上传与插入新行，并发请求不会一起越过每人 64 个的上限。
+- **网页**：相册窗口的跟进不随一次失败结束：传输中心重试后（`transferStore.reopened`）接着等它传完，再问导入结果、加入相册；问结果与加入相册的这段算作页面上未完成的工作（`transferStore.followUp`），关页面时提示；成员退出登录时中止，不再询问，也不再算作未完成。问结果用的模块级 `QueryClient` 调了 `mount()`：页面隐藏或离线时暂停的重试，要靠已挂载的 client 听到页面回来才会继续。创建上传时的 507 按“这个文件放不下”让这一个文件失败，分片时的 507 才让整个队列等空间。相册回答导入失败时，相册窗口调 `transferStore.refuse`，把队列里已完成的这一项改成失败并带上原因，清掉上传 ID，重试从头创建；重传也不会成功的原因（`lasting`）不给重试。导入成功、只是问结果或加入相册失败时，`refuse` 带一个 `redo`：队列里这一项同样记为失败，但字节算已送达，在传输中心或相册窗口重试都只运行 `redo`，让跟进用第一次拿到的结果（资产 ID）再加一次相册，不再创建上传。一起选中的实况照片对同理，重试只补加入相册。
+- **查上传**：tus 的 HEAD 与 PATCH 先查上传。只有上传不存在或不是本人的才回答 404，tus-js-client 收到 404 会丢掉断点从头再传；读分片文件或 Catalog 的其他错误回答 500，客户端照常重试，故障恢复后沿用原上传 ID 与偏移。
+- **复用**：带 `reuse` 的上传在提交锁内、发布对象之前按对象 ID 找图库里成员看得到的未删除资产，有就返回它；查找与建资产在同一把锁里，两段相同的内容同时传完也只建一个资产。
 
 ## 后台任务与资源隔离
 
@@ -109,7 +123,7 @@ SQLite 任务表保存输入、派生版本（如 `thumbnail/v1`）、状态、�
 任务分为两类，共用同一张表和租约语义：
 
 - **媒体任务**：缩略图、兼容预览和基础元数据，由 `anas-photos` 在上传后立即执行，不等待空闲条件，也不依赖 AI Worker；低优先级由 `anas-photos.service` 的 `CPUWeight=20` 与 `IOWeight=20` 实现，只在争用时让出 CPU 与磁盘。`IOWeight` 只在 BFQ 或 `io.cost` 下生效，实验 NAS 数据盘的 `mq-deadline` 下不起作用（[调查](../investigations/2026-10-13-idle-detection-used-one-core.md)）。尺寸、EXIF 方向与拍摄时间在导入时只读文件头获得：尺寸用 Go 标准库 `image.DecodeConfig`，EXIF 用 [imagemeta](https://github.com/evanoberholster/imagemeta)（MIT，同时覆盖后续的 HEIC 与常见 RAW）；无时区偏移的拍摄时间按 NAS 本地时区解释。JPEG/PNG 缩略图用 [imaging](https://github.com/disintegration/imaging)（MIT，纯 Go）先缩放后按方向转正，再合成白底编码为 JPEG；像素上限在导入时已检查。HEIC、RAW 和视频依赖的 C 解码器（libheif、FFmpeg 等）在无网络、受内存限制的子进程中运行。媒体任务未完成或失败时，JPEG/PNG 直接显示原图。进程内解码的 panic 按 `undecodable` 记为永久失败；每次领取都计入尝试次数，租约连续 3 次到期（例如解码反复拖垮进程）后任务以 `interrupted` 失败，不再无限重领。
-  - **经 FFmpeg Worker 解码的任务**（HEIC 与视频的缩略图、HEIC 的检测输入）是后台工作，Worker 忙时排队等待（[准入与失败](media-center.md#准入与失败)），失败按 AI Worker 的规则分类（[`decodeFailure`](../../internal/photos/jobs.go)）：Worker 没有接下输入（不在、被 systemd 丢弃、没有解码器）时任务退回、不计次数，1 分钟后再试，循环随之暂停而不是拿每个任务去试；接下后中途停止记 `interrupted`、超时记 `io`，各计一次，3 次后失败；读不了记 `undecodable`。停止服务时，正在执行的任务带着尝试次数退回原位。此前这三种环境错误都记 `io`，Worker 几分钟不可用就会让期间导入的照片永久没有缩略图、向量、检测与人脸（[调查](../investigations/2026-10-21-media-worker-shared-budget.md)）。
+  - **经 FFmpeg Worker 解码的任务**（HEIC 与视频的缩略图、HEIC 的检测输入）是后台工作，Worker 忙时排队等待（[准入与失败](media-center.md#准入与失败)），失败按 AI Worker 的规则分类（[`decodeFailure`](../../internal/photos/jobs.go)）：Worker 没有接下输入（不在、被 systemd 丢弃、没有解码器）时任务退回、不计次数，1 分钟后再试，不拿每个任务立即去试；缩略图循环等待导入唤醒或原有轮询时，仍可处理已识别且不用 FFmpeg 的 JPEG、PNG。Worker 接下后中途停止记 `interrupted`、超时记 `io`，各计一次，3 次后失败；读不了记 `undecodable`。停止服务时，正在执行的任务带着尝试次数退回原位。此前这三种环境错误都记 `io`，Worker 几分钟不可用就会让期间导入的照片永久没有缩略图、向量、检测与人脸（[调查](../investigations/2026-10-21-media-worker-shared-budget.md)）。
 - **AI 任务**：Embedding、标签、人脸和描述，只由 AI Worker 执行并遵守下述空闲与资源策略。
   - **AI Job Coordinator** 是 [`aiRunner`](../../internal/photos/airunner.go)，`RunAI` 与 `ProcessAIJob` 是它的入口。它一轮处理一项，并在自己的锁下保存各轮共用的状态：上次观察到的进度、已为哪些模型重新排队过旧结果、Worker 是否可能仍加载着检测器、检测时预先渲染的下一张，以及上次聚类后存下的扫描数。导出的 `ProcessAIJob` 可以同时运行（[#193](https://github.com/zhongwater123/A-NAS/issues/193)）。领取任务、保存结果与记录失败等目录操作仍属于相册 Module。
 
@@ -253,4 +267,5 @@ USB 存储识别与挂载、账号删除和备份目前都不是已有产品能�
 - [本地照片 AI 模型与 Runtime 研究](../research/photo-ai-model-runtime-selection.md)
 - [领域语言](../../CONTEXT.md)
 - 代码：[`internal/photos`](../../internal/photos/photos.go)；Policy 见 [`policy.go`](../../internal/photos/policy.go)，缩略图任务见 [`jobs.go`](../../internal/photos/jobs.go)，崩溃对账见 [`reconcile.go`](../../internal/photos/reconcile.go)；接口见 [`internal/photosapi`](../../internal/photosapi/handler.go) 与 [`api/openapi.yaml`](../../api/openapi.yaml)
+- 断点续传：[`uploads.go`](../../internal/photos/uploads.go)、[`photosapi/uploads.go`](../../internal/photosapi/uploads.go)、[`internal/tusupload`](../../internal/tusupload/tusupload.go)、网页的[上传队列](../../web/src/transfers/store.ts)与[相册上传](../../web/src/photos/uploads.tsx)；测试 [`uploads_test.go`](../../internal/photos/uploads_test.go)、[`photosapi/uploads_test.go`](../../internal/photosapi/uploads_test.go)
 - 测试：[权限矩阵](../../internal/photos/policy_test.go)、[生命周期](../../internal/photos/service_test.go)、[缩略图与 EXIF](../../internal/photos/media_test.go)、[迁移](../../internal/photos/migrate_test.go)、[崩溃对账](../../internal/photos/reconcile_test.go)、[跨成员泄漏与重复提示](../../internal/photos/leak_test.go)、[API](../../internal/photosapi/handler_test.go)、[端到端冒烟](../../scripts/smoke-photo-service.sh)

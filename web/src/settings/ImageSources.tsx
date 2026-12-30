@@ -12,8 +12,9 @@ import {
 import { DragEvent, ReactNode, useEffect, useRef, useState } from "react";
 
 import type { FileEntry, Space } from "../api.generated";
-import { listEntries, listSpaces } from "../files/api";
+import { listSpaces } from "../files/api";
 import { fileVisualURL } from "../files/preview";
+import { usePickerEntries } from "../files/usePickerEntries";
 import { isPreviewableImage } from "../lib/fileTypes";
 import { spaceLabel } from "../lib/spaces";
 import {
@@ -44,16 +45,18 @@ const sources: Array<{ id: Source; label: string; icon: LucideIcon }> = [
 const maxLocalBytes = 64 << 20;
 
 // ImageSources hands the chosen picture over as a URL the page can load;
-// revoke frees a picture read from this computer. onError reports a file
-// that cannot be used, and "" when the user moves to another source.
+// revoke frees a picture read from this computer. A rejected selection
+// replaces an opening draft; switching source only clears the error.
 export function ImageSources({
   opening,
   onPick,
-  onError,
+  onClearError,
+  onReject,
 }: {
   opening: boolean;
   onPick: (url: string, revoke?: () => void) => void;
-  onError: (message: string) => void;
+  onClearError: () => void;
+  onReject: (message: string) => void;
 }) {
   const [source, setSource] = useState<Source>("device");
   return (
@@ -67,7 +70,7 @@ export function ImageSources({
             className={source === id ? styles.active : ""}
             onClick={() => {
               setSource(id);
-              onError("");
+              onClearError();
             }}
           >
             <Icon />
@@ -85,11 +88,11 @@ export function ImageSources({
           <DeviceSource
             onPick={(file) => {
               if (!file.type.startsWith("image/")) {
-                onError("请选择图片文件。");
+                onReject("请选择图片文件。");
                 return;
               }
               if (file.size > maxLocalBytes) {
-                onError("这张图片太大了，请选择 64 MB 以内的图片。");
+                onReject("这张图片太大了，请选择 64 MB 以内的图片。");
                 return;
               }
               const url = URL.createObjectURL(file);
@@ -171,8 +174,7 @@ function FileSource({ onPick }: { onPick: (entry: FileEntry) => void }) {
   const [spaceID, setSpaceID] = useState("");
   // The folders opened below the space root, outermost first.
   const [trail, setTrail] = useState<FileEntry[]>([]);
-  const [entries, setEntries] = useState<FileEntry[]>();
-  const [error, setError] = useState("");
+  const [spacesError, setError] = useState("");
   useEffect(() => {
     void listSpaces()
       .then((items) => {
@@ -185,33 +187,8 @@ function FileSource({ onPick }: { onPick: (entry: FileEntry) => void }) {
       .catch((caught) => setError(messageOf(caught)));
   }, []);
   const folder = trail.at(-1)?.id ?? "";
-  // Each folder shows nothing until its own entries arrive.
-  const browsed = JSON.stringify([spaceID, folder]);
-  const [browsedBefore, setBrowsedBefore] = useState(browsed);
-  if (browsedBefore !== browsed) {
-    setBrowsedBefore(browsed);
-    if (spaceID) {
-      setEntries(undefined);
-      setError("");
-    }
-  }
-  useEffect(() => {
-    if (!spaceID) return;
-    let current = true;
-    void listEntries(spaceID, folder)
-      .then((items) => {
-        if (current) setEntries(items);
-      })
-      .catch((caught) => {
-        if (current) {
-          setEntries([]);
-          setError(messageOf(caught));
-        }
-      });
-    return () => {
-      current = false;
-    };
-  }, [spaceID, folder]);
+  const { data: entries, error: listingError } = usePickerEntries(spaceID, folder);
+  const error = listingError ? messageOf(listingError) : spacesError;
   const folders = (entries ?? []).filter((entry) => entry.kind === "directory" && !entry.name.startsWith("."));
   const images = (entries ?? []).filter((entry) => entry.kind === "file" && isPreviewableImage(entry.name));
   const space = spaces?.find((item) => item.id === spaceID);

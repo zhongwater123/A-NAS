@@ -1,7 +1,9 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { useToasts } from "./feedback";
+import { useDialogs, useToasts } from "./feedback";
 
 function Window({ onReady }: { onReady: (toast: ReturnType<typeof useToasts>["toast"]) => void }) {
   const { toast, element } = useToasts();
@@ -59,5 +61,50 @@ describe("a window's toasts", () => {
     act(() => toast({ text: "2 张未成功", tone: "error", details: ["a.jpg：已不存在"] }));
     act(() => vi.advanceTimersByTime(9_000));
     expect(screen.queryByText("2 张未成功")).toBeNull();
+  });
+});
+
+// A window that asks for a name, and before it removes what it shows.
+function Asking() {
+  const { prompt, confirm, dialog } = useDialogs();
+  const [removed, setRemoved] = useState(false);
+  return (
+    <div>
+      <button type="button" onClick={() => void prompt({ title: "重命名", label: "名称", value: "云南" })}>
+        改名
+      </button>
+      {!removed && (
+        <button
+          type="button"
+          onClick={() => void confirm({ title: "删除？", message: "不能恢复", confirm: "删除" }).then(setRemoved)}
+        >
+          移除
+        </button>
+      )}
+      {dialog}
+    </div>
+  );
+}
+
+describe("a window's dialogs", () => {
+  it("gives the focus back, so that the window's keys go on working", async () => {
+    const { container } = render(<Asking />);
+    // Keys of the window's own, such as the photo viewer's arrows.
+    const onKey = vi.fn();
+    container.addEventListener("keydown", (event) => onKey(event.key));
+    const rename = screen.getByRole("button", { name: "改名" });
+    for (const close of ["取消", "确定"]) {
+      await userEvent.click(rename);
+      expect(screen.getByRole("textbox", { name: "名称" })).toHaveFocus();
+      await userEvent.click(screen.getByRole("button", { name: close }));
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(rename).toHaveFocus();
+      onKey.mockClear();
+      await userEvent.keyboard("{ArrowRight}");
+      expect(onKey).toHaveBeenCalledWith("ArrowRight");
+    }
+    await userEvent.click(screen.getByRole("button", { name: "移除" }));
+    await userEvent.keyboard("{Escape}");
+    expect(screen.getByRole("button", { name: "移除" })).toHaveFocus();
   });
 });

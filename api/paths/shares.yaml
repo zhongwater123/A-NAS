@@ -133,6 +133,21 @@
         type: integer
         minimum: 1
         maximum: 100
+/api/v1/shares/unread:
+  get:
+    operationId: countUnreadMemberShares
+    summary: Count the received and sent shares with news for the signed-in member
+    description: A received share still open and not yet opened, or messages past the member's read cursor in one of
+      its conversations, counts once.
+    responses:
+      '200':
+        description: Count the received and sent shares with news for the signed-in member
+        content:
+          application/json:
+            schema:
+              $ref: '../components/shares.yaml#/schemas/MemberShareUnread'
+      default:
+        $ref: '../components/common.yaml#/responses/ProductError'
 /api/v1/shares/jobs/{jobId}:
   parameters:
   - name: jobId

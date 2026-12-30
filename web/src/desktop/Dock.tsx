@@ -2,19 +2,9 @@ import { X } from "lucide-react";
 import { HoverCard } from "radix-ui";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
-import type { AppGlyph } from "../media/MediaCenterGlyph";
+import { DockButton, type DockEntry, type DockProps } from "./DockButton";
 import styles from "./desktop.module.css";
 import { snapshotWindow } from "./windowSnapshot";
-
-export interface DockEntry {
-  id: string;
-  title: string;
-  minimized: boolean;
-  icon: AppGlyph;
-  tone: string;
-}
-
-type DockState = "focused" | "background" | "minimized";
 
 interface RenderedEntry extends DockEntry {
   leaving: boolean;
@@ -30,14 +20,6 @@ const thumbnailBox = { width: 224, height: 146 };
 // Drawing a window takes a moment, so it starts once the pointer rests on its
 // icon, during the open delay; a drawing this recent is shown again as is.
 const snapshotTiming = { rest: 120, fresh: 2000 };
-
-interface DockProps {
-  entries: DockEntry[];
-  focusedID?: string;
-  onOpen: (id: string) => void;
-  onMinimize: (id: string) => void;
-  onClose: (id: string) => void;
-}
 
 export function Dock({ entries, focusedID, onOpen, onMinimize, onClose }: DockProps) {
   const rendered = useRenderedEntries(entries);
@@ -93,17 +75,16 @@ export function Dock({ entries, focusedID, onOpen, onMinimize, onClose }: DockPr
     lastFocus.current = next && focusedID ? { id: focusedID, rect: next.getBoundingClientRect() } : undefined;
   }, [focusedID, rendered]);
 
+  // Windows open when the dock first shows already have their icons on the
+  // desktop (WindowDock.tsx): those do not slide in a second time.
+  const shelf = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    for (const animation of shelf.current?.getAnimations?.({ subtree: true }) ?? []) animation.finish();
+  }, []);
+
   return (
-    <nav className={`${styles.taskShelf} ${entries.length ? styles.visible : ""}`} aria-label="已打开窗口">
+    <nav ref={shelf} className={`${styles.taskShelf} ${entries.length ? styles.visible : ""}`} aria-label="已打开窗口">
       {rendered.map((entry) => {
-        const state: DockState = entry.minimized ? "minimized" : entry.id === focusedID ? "focused" : "background";
-        // The focused app minimizes on click, like a desktop taskbar; others come to the front.
-        const label = {
-          minimized: `恢复${entry.title}`,
-          focused: `最小化${entry.title}`,
-          background: `切换到${entry.title}`,
-        }[state];
-        const Icon = entry.icon;
         return (
           <HoverCard.Root
             key={entry.id}
@@ -113,18 +94,19 @@ export function Dock({ entries, focusedID, onOpen, onMinimize, onClose }: DockPr
             closeDelay={previewDelay.close}
           >
             <HoverCard.Trigger asChild>
-              <button
-                className={`${styles.dockItem} ${styles[state] ?? ""} ${entry.leaving ? styles.leaving : ""}`}
-                aria-label={label}
-                aria-current={state === "focused" && !entry.leaving ? "true" : undefined}
-                aria-hidden={entry.leaving || undefined}
-                inert={entry.leaving}
-                tabIndex={entry.leaving ? -1 : undefined}
-                onClick={() => {
+              <DockButton
+                entry={entry}
+                focusedID={focusedID}
+                leaving={entry.leaving}
+                onMinimize={onMinimize}
+                onOpen={onOpen}
+                highlightRef={(element) => {
+                  if (element) highlights.current.set(entry.id, element);
+                  else highlights.current.delete(entry.id);
+                }}
+                onDismiss={() => {
                   dismissed.current = entry.id;
                   setPreviewID(undefined);
-                  if (state === "focused") onMinimize(entry.id);
-                  else onOpen(entry.id);
                 }}
                 onPointerEnter={(event) => {
                   if (event.pointerType === "touch") return;
@@ -135,20 +117,7 @@ export function Dock({ entries, focusedID, onOpen, onMinimize, onClose }: DockPr
                   window.clearTimeout(resting.current);
                   if (dismissed.current === entry.id) dismissed.current = undefined;
                 }}
-              >
-                <span
-                  className={styles.dockHighlight}
-                  aria-hidden="true"
-                  ref={(element) => {
-                    if (element) highlights.current.set(entry.id, element);
-                    else highlights.current.delete(entry.id);
-                  }}
-                />
-                <span className={`${styles.dockIcon} ${styles[`icon-${entry.tone}`] ?? ""}`}>
-                  <Icon aria-hidden="true" />
-                </span>
-                <span className={styles.dockDot} aria-hidden="true" />
-              </button>
+              />
             </HoverCard.Trigger>
             <HoverCard.Portal>
               <HoverCard.Content
@@ -160,8 +129,9 @@ export function Dock({ entries, focusedID, onOpen, onMinimize, onClose }: DockPr
                 collisionPadding={12}
               >
                 <WindowPreview
+                  key={entry.opened}
                   entry={entry}
-                  minimized={state === "minimized"}
+                  minimized={entry.minimized}
                   snapshots={snapshots}
                   onShow={() => {
                     setPreviewID(undefined);
@@ -276,7 +246,7 @@ function useRenderedEntries(entries: DockEntry[]): RenderedEntry[] {
   const [rendered, setRendered] = useState<RenderedEntry[]>(() =>
     entries.map((entry) => ({ ...entry, leaving: false })),
   );
-  const signature = entries.map((entry) => `${entry.id}:${entry.minimized}:${entry.title}`).join("|");
+  const signature = entries.map((entry) => `${entry.id}:${entry.opened}:${entry.minimized}:${entry.title}`).join("|");
   const [merged, setMerged] = useState(signature);
   if (merged !== signature) {
     setMerged(signature);

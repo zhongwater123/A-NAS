@@ -54,7 +54,7 @@ FROM pages WHERE deleted_at <> '' ORDER BY deleted_at DESC, id`)
 func (s *Store) RestorePage(ctx context.Context, actor Actor, pageID string) (PageSummary, error) {
 	s.writes.Lock()
 	defer s.writes.Unlock()
-	var page Page
+	var page PageSummary
 	err := sqlitedb.WithTx(ctx, s.db, func(tx *sql.Tx) error {
 		title, err := s.mayManage(ctx, tx, actor, pageID, true)
 		if err != nil {
@@ -66,18 +66,19 @@ func (s *Store) RestorePage(ctx context.Context, actor Actor, pageID string) (Pa
 		if err := s.audit(ctx, tx, actor, "workspace.page_restored", "page", pageID, title); err != nil {
 			return err
 		}
-		page, err = s.page(ctx, tx, pageID)
+		page, _, err = describe(ctx, tx, pageID, 0, nil)
 		return err
 	})
 	if err != nil {
 		return PageSummary{}, err
 	}
-	return page.PageSummary, nil
+	return page, nil
 }
 
-// PurgePage removes a page in the trash and all its versions for good. Only
-// the account that uploaded it and administrators may.
-func (s *Store) PurgePage(ctx context.Context, actor Actor, pageID string) error {
+// PurgePage removes the page the trash shows as deleted at deletedAt, and all
+// its versions, for good. Only the account that uploaded it and
+// administrators may.
+func (s *Store) PurgePage(ctx context.Context, actor Actor, pageID string, deletedAt time.Time) error {
 	s.writes.Lock()
 	defer s.writes.Unlock()
 	return sqlitedb.WithTx(ctx, s.db, func(tx *sql.Tx) error {
@@ -85,8 +86,14 @@ func (s *Store) PurgePage(ctx context.Context, actor Actor, pageID string) error
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, "DELETE FROM pages WHERE id = ?", pageID); err != nil {
+		result, err := tx.ExecContext(ctx, "DELETE FROM pages WHERE id = ? AND deleted_at = ?", pageID, formatTime(deletedAt))
+		if err != nil {
 			return err
+		}
+		if purged, err := result.RowsAffected(); err != nil {
+			return err
+		} else if purged == 0 {
+			return ErrDeletedAgain
 		}
 		return s.audit(ctx, tx, actor, "workspace.page_purged", "page", pageID, title)
 	})

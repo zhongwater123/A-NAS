@@ -1,14 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import {
-  conversionPercent,
-  fits,
-  formatRemaining,
-  layoutLabel,
-  remainingSeconds,
-  usableBytes,
-  usedBytes,
-} from "./layouts";
+import { conversionPercent, fits, layoutLabel, remainingSeconds, usableBytes, usedBytes } from "./layouts";
 
 const GiB = 1024 ** 3;
 
@@ -49,8 +41,5 @@ describe("data-volume layouts", () => {
     // 30 GiB in 10 minutes leaves 60 GiB for 20 more.
     expect(remainingSeconds(first, 600_000, running)).toBe(1200);
     expect(remainingSeconds(first, 600_000, { ...running, state: "waiting" })).toBeUndefined();
-    expect(formatRemaining(600)).toBe("约 10 分钟");
-    expect(formatRemaining(5400)).toBe("约 1 小时 30 分钟");
-    expect(formatRemaining(7200)).toBe("约 2 小时");
   });
 });

@@ -57,6 +57,8 @@ content=$(cd "$2" && pwd)
 repo=$(cd "$(dirname "$0")/.." && pwd)
 # shellcheck source=lib/content.sh
 . "$repo/scripts/lib/content.sh"
+# shellcheck source=lib/deb-metadata.sh
+. "$repo/scripts/lib/deb-metadata.sh"
 
 SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git -C "$repo" log -1 --format=%ct 2>/dev/null || echo 0)}
 export SOURCE_DATE_EPOCH
@@ -65,15 +67,8 @@ export SOURCE_DATE_EPOCH
 # file system, whose modes dpkg-deb records (a Windows drive in WSL shows
 # every file as 0777).
 work=$(mktemp -d "${ANAS_CONTENT_WORK:-/var/tmp}/a-nas-content.XXXXXX")
-trap 'rm -rf -- "$work"' EXIT
-
-# pinned_file FILE SIZE SHA256: FILE has this size and SHA-256.
-pinned_file() {
-  [[ -f "$1" && "$(stat -c %s "$1")" == "$2" ]] &&
-    printf '%s  %s\n' "$3" "$1" | sha256sum --check --quiet - >/dev/null 2>&1
-}
-# pinned FILE MANIFEST: FILE is the one MANIFEST pins by size and SHA-256.
-pinned() { pinned_file "$1" "$(pin_field "$2" sizeBytes)" "$(pin_field "$2" sha256)"; }
+publish_dir=''
+trap 'rm -rf -- "$work"; if [[ -n "$publish_dir" ]]; then rm -rf -- "$publish_dir"; fi' EXIT
 
 # package NAME ARCH DEPENDS DESCRIPTION COPYRIGHT [SCRIPTS]: builds the package
 # from $work/NAME, the tree it installs. DEPENDS may go on with more fields of
@@ -97,10 +92,26 @@ package() {
   find "$root" -type d -exec chmod 0755 {} +
   chmod 0644 "$root/DEBIAN/control" "$root/usr/share/doc/$name/copyright"
   [[ -z "$scripts" ]] || install -m 0755 "$scripts"/* "$root/DEBIAN/"
+  deb_add_installed_size "$root"
   # Models and runtimes are mostly compressed already; zstd at its default
   # level costs little time for what it saves.
-  dpkg-deb --root-owner-group -Zzstd --build "$root" "$deb.partial" >/dev/null
-  mv -f -- "$deb.partial" "$deb"
+  # Make the compressed archive on OUT's filesystem, but don't share a
+  # staging path with another builder using the same content cache.
+  if [[ -z "$publish_dir" ]]; then
+    publish_dir=$(mktemp -d -- "$out/.content-package.XXXXXX")
+  fi
+  local staged=$publish_dir/package.deb
+  dpkg-deb --root-owner-group -Zzstd --build "$root" "$staged" >/dev/null
+  # Another build may have published this content ID since have checked it.
+  # -T never moves into a directory. GNU mv -n can fail on a benign skip;
+  # use --update=none when supported, without ignoring real move errors.
+  local -a move_flags=(-nT)
+  if mv --update=none --version >/dev/null 2>&1; then
+    move_flags=(--update=none -T)
+  fi
+  mv "${move_flags[@]}" -- "$staged" "$deb"
+  [[ -f "$deb" ]] || { echo "could not publish content package: $deb" >&2; return 1; }
+  rm -f -- "$staged"
   rm -rf -- "$root"
   echo "$name"
 }
@@ -130,7 +141,18 @@ fi
 for model in "${model_manifests[@]}"; do
   manifest=$repo/deploy/models/$model.json
   sha=$(pin_field "$manifest" sha256)
-  mapfile -t members < <(jq -r '(.members // [])[]' "$manifest")
+  # Complete both reads before building this model. A process substitution
+  # can fail after printing a prefix, while mapfile or the loop still succeeds.
+  if ! member_names=$(archive_members "$manifest"); then
+    echo "cannot read model members from $manifest" >&2
+    exit 2
+  fi
+  if ! model_rows=$(model_files "$manifest") || [[ -z "$model_rows" ]]; then
+    echo "cannot read model package list from $manifest" >&2
+    exit 2
+  fi
+  members=()
+  if [[ -n "$member_names" ]]; then mapfile -t members <<<"$member_names"; fi
   while IFS=$'\t' read -r -u 3 name file size file_sha; do
     have "$name" all && continue
     target=$work/$name/opt/a-nas/models/$sha
@@ -143,7 +165,7 @@ for model in "${model_manifests[@]}"; do
         done
       else
         source=$content/models/$sha/$file
-        pinned_file "$source" "$size" "$file_sha" || { echo "missing or not as pinned: $source ($manifest)" >&2; exit 2; }
+        file_matches "$source" "$size" "$file_sha" || { echo "missing or not as pinned: $source ($manifest)" >&2; exit 2; }
         directory=$(pin_field "$manifest" directory)
         tar -C "$target" --no-same-owner --strip-components=1 -xf "$source" "${members[@]/#/$directory/}"
       fi
@@ -153,7 +175,7 @@ for model in "${model_manifests[@]}"; do
         head -c 4096 /dev/urandom >"$target/$file"
       else
         source=$content/models/$sha/$file
-        pinned_file "$source" "$size" "$file_sha" ||
+        file_matches "$source" "$size" "$file_sha" ||
           { echo "missing or not as pinned: $source ($manifest; scripts/split-model.sh makes the parts)" >&2; exit 2; }
         cp -- "$source" "$target/$file"
       fi
@@ -166,7 +188,7 @@ for model in "${model_manifests[@]}"; do
  $what
  in /opt/a-nas/models/$sha.$("$stand_in" && printf '\n .\n A stand-in with random content for the system test.')" \
       "$(jq -r '"Source: \(.source // .weights // "see the manifest")\nLicense: \(.license // "see the manifest")"' "$manifest")"
-  done 3< <(model_files "$manifest")
+  done 3<<<"$model_rows"
 done
 
 if "$aesthetic_only"; then exit 0; fi
@@ -194,12 +216,15 @@ runtime() {
  /opt/a-nas/$kind/$id, built from the lock its ID names.$("$stand_in" && printf '\n .\n A stand-in around Debian'"'"'s Python for the system test.')" \
     "Built from the wheels the lock pins by hash; each package keeps its own license in the runtime."
 }
-runtime "a-nas-ai-runtime-$(ai_runtime_id "$repo")" ai-runtimes "$(ai_runtime_id "$repo")" ''
-runtime "a-nas-search-runtime-$(search_runtime_id "$repo")" search-runtimes "$(search_runtime_id "$repo")" \
+id=$(ai_runtime_id "$repo")
+runtime "a-nas-ai-runtime-$id" ai-runtimes "$id" ''
+id=$(search_runtime_id "$repo")
+runtime "a-nas-search-runtime-$id" search-runtimes "$id" \
   "$repo/scripts/system-test-search.py"
 if "$montage_music"; then
-  runtime "a-nas-montage-music-runtime-$(montage_music_runtime_id "$repo")" montage-music-runtimes \
-    "$(montage_music_runtime_id "$repo")" ''
+  id=$(montage_music_runtime_id "$repo")
+  runtime "a-nas-montage-music-runtime-$id" montage-music-runtimes \
+    "$id" ''
 fi
 
 # Qdrant (ADR 0028): its binary alone, out of the official tarball.
@@ -208,7 +233,7 @@ name=$(qdrant_package "$repo")
 if ! have "$name" amd64; then
   sha=$(pin_field "$pin" sha256)
   tarball=$content/qdrant/$sha/$(pin_field "$pin" file)
-  pinned "$tarball" "$pin" || { echo "missing or not as pinned: $tarball: run scripts/fetch-qdrant.sh" >&2; exit 2; }
+  file_matches_pin "$tarball" "$pin" || { echo "missing or not as pinned: $tarball: run scripts/fetch-qdrant.sh" >&2; exit 2; }
   install -d "$work/$name/opt/a-nas/qdrant/$sha" "$work/unpacked"
   tar -C "$work/unpacked" --no-same-owner -xzf "$tarball" "$(pin_field "$pin" binary)"
   install -m 0755 "$work/unpacked/$(pin_field "$pin" binary)" "$work/$name/opt/a-nas/qdrant/$sha/qdrant"
@@ -225,9 +250,14 @@ name=$(llama_package "$repo")
 if ! have "$name" amd64; then
   sha=$(pin_field "$pin" sha256)
   tarball=$content/llama/$sha/$(pin_field "$pin" file)
-  pinned "$tarball" "$pin" || { echo "missing or not as pinned: $tarball: run scripts/fetch-llama.sh" >&2; exit 2; }
+  file_matches_pin "$tarball" "$pin" || { echo "missing or not as pinned: $tarball: run scripts/fetch-llama.sh" >&2; exit 2; }
   directory=$(pin_field "$pin" directory)
-  mapfile -t members < <(jq -r '.members[]' "$pin")
+  # Without a selection, tar extracts the whole archive.
+  if ! member_names=$(archive_members "$pin") || [[ -z "$member_names" ]]; then
+    echo "cannot read llama.cpp member list from $pin" >&2
+    exit 2
+  fi
+  mapfile -t members <<<"$member_names"
   target=$work/$name/opt/a-nas/llama/$sha
   install -d "$target"
   tar -C "$target" --no-same-owner --strip-components=1 -xzf "$tarball" --wildcards "${members[@]/#/$directory/}"
@@ -259,7 +289,7 @@ if ! have "$name" amd64; then
     install -m 0644 /dev/null "$target/spike/src/SOUL.md"
   else
     tarball=$content/assistant-runtimes/$sha/$(pin_field "$pin" file)
-    pinned "$tarball" "$pin" || { echo "missing or not as pinned: $tarball (ai/assistant/runtime.json)" >&2; exit 2; }
+    file_matches_pin "$tarball" "$pin" || { echo "missing or not as pinned: $tarball (ai/assistant/runtime.json)" >&2; exit 2; }
     tar -C "$target" --no-same-owner -xzf "$tarball"
   fi
   package "$name" amd64 "python3 (>= $TARGET_PYTHON~), python3 (<< ${TARGET_PYTHON%.*}.$((${TARGET_PYTHON#*.} + 1))~)

@@ -35,6 +35,14 @@ schemas:
         type: boolean
         description: The volume has all its disks again after running without one and is being scrubbed, so that data written meanwhile gets its second copy.
       spread: { $ref: "#/schemas/VolumeSpread" }
+  VolumeList:
+    type: object
+    additionalProperties: false
+    required: [items]
+    properties:
+      items:
+        type: array
+        items: { $ref: "#/schemas/Volume" }
   MissingDisk:
     type: object
     additionalProperties: false

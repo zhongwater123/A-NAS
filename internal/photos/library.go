@@ -119,7 +119,12 @@ func (s *Service) ListDirectory(ctx context.Context, p Principal, libraryID, dir
 	}
 	limit = pageSize(limit)
 	listing := DirectoryListing{Directories: []Directory{}, Assets: []Asset{}}
-	where := "WHERE a.library_id = ? AND IFNULL(a.directory_id, '') = ? AND " + listedAssets(p, "a")
+	// Match both root forms as before. A named directory can use both columns of assets_directory.
+	directoryFilter := "IFNULL(a.directory_id, '') = ?"
+	if directoryID != "" {
+		directoryFilter = "a.directory_id = ?"
+	}
+	where := "WHERE a.library_id = ? AND " + directoryFilter + " AND " + listedAssets(p, "a")
 	args := []any{lib.id, directoryID}
 	if cursor != "" {
 		name, id, err := decodeCursor(cursor)

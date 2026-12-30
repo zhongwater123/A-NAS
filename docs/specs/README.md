@@ -10,7 +10,7 @@
 - [Web 桌面宿主机状态](web-desktop-host-state.md)（implemented）
 - [基础存储与共享](basic-storage-and-sharing.md)（implemented）
 - [成员文件分享](member-sharing.md)（implemented）
-- [相册与本地智能检索](photo-library.md)（M1 切片 1–6 implemented；M2、M3 draft）
+- [相册与本地智能检索](photo-library.md)（partial）
 - [动态照片](photo-motion.md)（implemented）
 - [相册视频](photo-video.md)（implemented）
 - [Web 相册界面](photo-gallery-ui.md)（implemented）
@@ -20,16 +20,16 @@
 - [容器管理（Docker MVP）](container-management.md)（implemented）
 - [应用中心](app-center.md)（implemented）
 - [本地控制台屏幕保护程序](local-console-screensaver.md)（implemented）
-- [虚拟伙伴（大肥鱼）](virtual-companion.md)（draft；V1 实现中）
+- [虚拟伙伴（大肥鱼）](virtual-companion.md)（draft）
 - [开机动画](boot-ident.md)（implemented）
 - [局域网 Web 访问](lan-web-access.md)（implemented）
 - [互联网访问](internet-access.md)（implemented）
 - [设置](settings.md)（implemented）
-- [宿主机网络与手机直连热点](host-network-and-phone-hotspot.md)（draft）
+- [宿主机网络与手机直连热点](host-network-and-phone-hotspot.md)（implemented）
 - [个性化](personalization.md)（implemented）
 - [任务管理器](task-manager.md)（implemented）
 - [系统健康](system-health.md)（implemented）
-- [系统更新](system-update.md)（软件包设备 implemented；镜像设备 draft）
+- [系统更新](system-update.md)（implemented；软件包设备与镜像设备）
 - [设备温度与风扇](device-temperatures.md)（implemented）
 - [头像与昵称](account-profile.md)（implemented）
 - [重新启用与删除账号](account-enable-and-delete.md)（implemented）
@@ -43,15 +43,18 @@
 - [容量与大小的显示单位](size-units.md)（implemented）
 - [AI 助手](ai-assistant.md)（implemented）
 - [网页搜索](web-search.md)（implemented）
-- [家庭中心：宝宝频道](family-center.md)（M1 implemented；M2 draft）
-- [照片打分](photo-scoring.md)（draft；可移除模块，实验 NAS 待安装）
-- [硬盘用途与数据卷冗余](disk-roles-and-redundancy.md)（M1 implemented；M2、M3 draft）
+- [家庭中心：宝宝频道](family-center.md)（partial）
+- [照片打分](photo-scoring.md)（implemented；可移除模块）
+- [硬盘用途与数据卷冗余](disk-roles-and-redundancy.md)（partial）
 - [家庭待办](family-todos.md)（implemented）
-- [墨水屏（第一批：配对、客厅待办屏）](eink-screens.md)（draft）
-- [剪辑中心](montage-center.md)（首版 implemented；二次编辑见 ADR 0039）
-- [共享工作区](shared-workspace.md)（draft；第一步：共享页面与 agent 修改）
+- [墨水屏（第一批：配对、客厅待办屏）](eink-screens.md)（implemented）
+- [墨水屏（第二批：屏的岗位、宝宝、玄关、NAS 健康、VNAS 调屏）](eink-screens-second-batch.md)（implemented）
+- [墨水屏访客模式](eink-visitor-mode.md)（draft）
+- [剪辑中心](montage-center.md)（implemented；首版，之后的改版在 `videocut-center` 分支）
+- [共享工作区](shared-workspace.md)（partial；共享页面与 agent 修改）
+- [相册回忆](photo-memories.md)（draft；离线实验中，相册服务未实现）
 
-状态只表示规格的实现阶段。哪些功能已部署到 Experimental NAS、哪些实机验收未完成，统一记录在[当前状态](../status/CURRENT.md)，规格中不再重复。
+状态词取自各篇标题下的状态行，`make docs-check` 核对两处一致：`draft` 还没有实现，`partial` 实现了一部分（哪一部分写在状态行），`implemented` 已实现，`superseded` 已被替代。状态只表示规格的实现阶段。哪些功能已部署到 Experimental NAS、哪些实机验收未完成，统一记录在[当前状态](../status/CURRENT.md)，规格中不再重复。
 
 ## 使用方式
 

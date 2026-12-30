@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { PlugZap, Plus, Search, Trash2, Upload, Users } from "lucide-react";
 import { type DragEvent, useMemo, useRef, useState } from "react";
 
-import { APIError } from "../api/client";
+import { APIError, watchSession } from "../api/client";
 import { errorText } from "../api/errorMessages";
 import { carriesFiles } from "../lib/pickedFiles";
 import { relativeTime } from "../lib/time";
@@ -11,12 +11,13 @@ import { person, usePeople } from "../people/people";
 import { useDialogs, useToasts } from "../ui/feedback";
 import { RowMenu } from "../ui/RowMenu";
 import { useWindowShown } from "../ui/useWindowShown";
+import { validateWorkspacePage, validateWorkspacePageList } from "../workspace.validators.generated";
 import {
   createPage,
   deletePage,
   fileURL,
   getPage,
-  listPages,
+  readPageList,
   renamePage,
   restorePage,
   saveVersion,
@@ -44,7 +45,7 @@ export const pagesKey = ["workspace", "pages"] as const;
 // and connects their own agent here; administrators choose who may use it.
 export function WorkspacePanel({ userId, admin }: { userId: string; admin: boolean }) {
   return (
-    <WorkspaceQueries className={styles.wsApp}>
+    <WorkspaceQueries key={userId} className={styles.wsApp}>
       <Workspace userId={userId} admin={admin} />
     </WorkspaceQueries>
   );
@@ -61,6 +62,12 @@ const openPage = (pageId: string) => window.open(tabURL(pageId), tabName(pageId)
 const fileAtFault = (error: unknown) =>
   error instanceof APIError && (error.status === 400 || error.status === 413 || error.status === 422);
 
+function creationUnconfirmed(error: unknown) {
+  if (!(error instanceof APIError)) return true;
+  if (error.status === 507 && error.code === "insufficient_storage") return false;
+  return error.status < 400 || error.status === 408 || error.status >= 500;
+}
+
 function Workspace({ userId, admin }: { userId: string; admin: boolean }) {
   const root = useRef<HTMLDivElement>(null);
   const shown = useWindowShown(root);
@@ -70,7 +77,11 @@ function Workspace({ userId, admin }: { userId: string; admin: boolean }) {
   const queries = useQueryClient();
   const list = useQuery({
     queryKey: pagesKey,
-    queryFn: ({ signal }) => listPages(signal),
+    queryFn: async ({ signal }) => {
+      const result = await readPageList(signal);
+      if (!validateWorkspacePageList(result)) throw new APIError(200, "malformed_response");
+      return result.items;
+    },
     refetchInterval: shown ? 10_000 : false,
     refetchIntervalInBackground: false,
   });
@@ -90,6 +101,7 @@ function Workspace({ userId, admin }: { userId: string; admin: boolean }) {
   const entered = useRef<EventTarget[]>([]);
   const picker = useRef<HTMLInputElement>(null);
   const refresh = () => void queries.invalidateQueries({ queryKey: pagesKey });
+  const retryList = () => void list.refetch({ cancelRefetch: false });
 
   // queue holds the files waiting to become pages; sending is whether a
   // batch is on its way.
@@ -97,8 +109,8 @@ function Workspace({ userId, admin }: { userId: string; admin: boolean }) {
   const sending = useRef(false);
 
   // Each file is a page of its own, uploaded in turn. A batch ends in one
-  // toast for the pages and one for the files that did not become pages, each
-  // with its reason: a toast apiece would push the first ones out of the
+  // toast for the confirmed pages, one for the rejected/unsent files, and
+  // a notice if a receipt was inconclusive: a toast apiece would push the first ones out of the
   // window's three before they could be read. Files chosen or dropped while a
   // batch is on its way join it, so that two batches do not crowd each
   // other's toasts out and the button says 正在上传… until the last page. A
@@ -108,38 +120,72 @@ function Workspace({ userId, admin }: { userId: string; admin: boolean }) {
     if (sending.current) return;
     sending.current = true;
     setUploading(true);
-    const pages: Array<{ id: string; title: string }> = [];
+    const sameSession = watchSession();
+    const current = () => root.current !== null && sameSession();
+    const uploaded = new Map<string, string>();
     const refused: string[] = [];
+    let unconfirmed: string | undefined;
     try {
-      while (queue.current.length) {
+      while (queue.current.length && current()) {
         const file = queue.current.shift() as File;
         const read = await readPage(file);
+        if (!current()) break;
         if ("refused" in read) {
           refused.push(`${file.name}：${read.refused}`);
           continue;
         }
         try {
-          pages.push(await createPage(read.page));
-          refresh();
+          const page = await createPage(read.page);
+          if (
+            !validateWorkspacePage(page) ||
+            !page.id.trim() ||
+            !page.title.trim() ||
+            page.createdBy.id !== userId ||
+            page.latest.version !== 1 ||
+            page.versions.length !== 1 ||
+            page.versions[0].version !== 1 ||
+            uploaded.has(page.id)
+          ) {
+            throw new APIError(201, "malformed_response");
+          }
+          uploaded.set(page.id, page.title);
         } catch (error) {
-          const reason = errorText(error, "workspace");
-          refused.push(`${file.name}：${reason}`);
-          // Signed out, taken out, a full disk, the service or the network
-          // down: the files still waiting would fail the same way, one full
-          // read and send each, so they stop here with the same reason.
+          let reason: string;
+          if (creationUnconfirmed(error)) {
+            unconfirmed = file.name;
+            reason = "上一项的上传结果未确认，未发送";
+          } else {
+            reason = errorText(error, "workspace");
+            refused.push(`${file.name}：${reason}`);
+          }
+          // A rejected file need not stop the batch. An uncertain write or
+          // service-wide failure does; do not send or retry the remaining files.
           if (!fileAtFault(error)) for (const rest of queue.current.splice(0)) refused.push(`${rest.name}：${reason}`);
         }
       }
     } finally {
       sending.current = false;
-      setUploading(false);
+      if (current()) setUploading(false);
+      else queue.current = [];
     }
-    const [first] = pages;
-    if (pages.length === 1)
-      toast({ text: `已上传“${first.title}”`, action: { label: "打开", run: () => openPage(first.id) } });
-    else if (pages.length) toast({ text: `已上传 ${pages.length} 个页面` });
+    if (!current()) return;
+
+    if (uploaded.size || unconfirmed !== undefined) {
+      // Even before the first list response there can have been an older
+      // read in progress. It cannot stand in for a post-batch snapshot.
+      void queries.cancelQueries({ queryKey: pagesKey, exact: true }).then(() => {
+        if (current()) void queries.invalidateQueries({ queryKey: pagesKey, exact: true });
+      });
+    }
+    const [first] = uploaded;
+    if (uploaded.size === 1 && first) {
+      const [id, title] = first;
+      toast({ text: `已上传“${title}”`, action: { label: "打开", run: () => openPage(id) } });
+    } else if (uploaded.size) toast({ text: `已上传 ${uploaded.size} 个页面` });
     if (refused.length === 1) toast({ text: refused[0], tone: "error" });
     else if (refused.length) toast({ text: `${refused.length} 个文件没有上传`, tone: "error", details: refused });
+    if (unconfirmed !== undefined)
+      toast({ text: `“${unconfirmed}”上传结果未确认。请先核对页面列表，再决定是否重新上传。`, tone: "error" });
   };
   const drop = (event: DragEvent) => {
     event.preventDefault();
@@ -228,8 +274,16 @@ function Workspace({ userId, admin }: { userId: string; admin: boolean }) {
         </button>
         <HTMLPicker ref={picker} multiple toast={toast} onFiles={(files) => void upload(files)} />
       </header>
+      {list.isError && list.data && (
+        <div className={styles.wsListNotice}>
+          <span role="status">未能更新列表，正在显示上次读取的页面。</span>
+          <button type="button" className={styles.wsButton} disabled={list.isFetching} onClick={retryList}>
+            重新读取列表
+          </button>
+        </div>
+      )}
       {list.isError && !list.data ? (
-        <Failed error={list.error} onRetry={() => void list.refetch()} />
+        <Failed error={list.error} onRetry={retryList} retrying={list.isFetching} retryLabel="重新读取列表" />
       ) : !list.data ? (
         <div className={styles.wsCentered}>
           <span className="loader" role="status" aria-label="正在读取页面" />

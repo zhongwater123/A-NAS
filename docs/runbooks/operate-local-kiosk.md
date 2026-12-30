@@ -1,6 +1,6 @@
 # 运行实验 NAS 本地控制台
 
-状态：implemented, display and pointer verified; dedicated account verified on the Experimental NAS (2026-10-28); hardware video decoding verified on the Experimental NAS (2026-10-29); confinement and VT recovery pending
+状态：partial（实验 NAS 上已验证：显示与指针、专用账号 2026-10-28、视频硬件解码 2026-10-29；浏览器限制与 VT 恢复还没有验证）
 更新时间：2026-11-11
 
 ## 目的
@@ -153,7 +153,7 @@ Chromium 只取得匿名同源 URL，不直接访问宿主机路径或原文件�
 
 ### 更换屏保视频
 
-1. 在开发机暂存新池。脚本只上传 NAS 暂存区还没有的视频；早先随 release 暂存过的视频会直接复用。`-WhatIf` 只做本地校验并列出哈希，不联网：
+1. 在开发机暂存新池。脚本只上传 NAS 暂存区还没有的视频；早先随 release 暂存过的视频也可复用。上传中断后重跑时，已传完整且哈希吻合的暂存文件不重传，未传完整的文件重新上传。若暂存区已有同哈希对象，但还留着未传完的待入库文件，重跑也会重传该文件。建档仍优先复核待入库文件。探查不改写待入库文件；并行上传同一对象仍可能互相影响。`-WhatIf` 只做本地校验并列出哈希，不联网：
 
    ```powershell
    .\scripts\deploy-media-pool.ps1 -Kind screensavers `
@@ -218,7 +218,7 @@ kiosk 中打不开 `chrome://gpu` 与 `chrome://media-internals`，开远程调�
 ssh a-nas 'bash -s 60' < scripts/measure-local-console-cpu.sh
 ```
 
-以 root 或 kiosk 账号运行时，还会列出各 GPU 引擎的忙碌比例与已加载的驱动。脚本不随 release 安装，像其他 root 步骤一样由暂存账号上传，root 复制到 `/root` 并核对 SHA-256 后运行。硬件解码生效时：
+[测量脚本](../../scripts/measure-local-console-cpu.sh)用内核启动后的经过时间计时（[测试](../../scripts/test_local_console_measurement.py)），系统校时不影响比率。线程、GPU 引擎和驱动只取 `a-nas-kiosk` 的 Cage 会话内进程；`user slice` 仍是该账号整个 slice 的 CPU。采样期间 Cage 重启、换会话，或 CPU 计数、计时异常时不报告结果，请复测。GPU 比例来自两次采样，不能证明期间所有客户端都未变化。以 root 或 kiosk 账号运行时，还会列出各 GPU 引擎的忙碌比例与已加载的驱动。脚本不随 release 安装，像其他 root 步骤一样由暂存账号上传，root 复制到 `/root` 并核对 SHA-256 后运行。硬件解码生效时：
 
 - `VA-API driver` 一行是 `iHD_drv_video.so`；
 - `GPU video` 的忙碌比例大于 0；

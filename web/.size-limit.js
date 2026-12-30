@@ -8,22 +8,13 @@
 // visit needs, and say why in the pull request (docs/architecture/web-desktop.md).
 import { readFileSync } from "node:fs";
 
-const dist = "../internal/webui/dist";
-const manifest = JSON.parse(readFileSync(`${dist}/.vite/manifest.json`, "utf8"));
+import { firstLoad } from "./first-load.js";
 
-const chunks = new Set();
-const visit = (key) => {
-  if (chunks.has(key)) return;
-  if (!manifest[key]) throw new Error(`${key} is not in Vite's manifest`);
-  chunks.add(key);
-  for (const imported of manifest[key].imports ?? []) visit(imported);
-};
-visit("index.html");
-visit("src/api.validators.generated.ts");
-const loaded = [...chunks].map((key) => manifest[key]);
-const files = (names) => [...new Set(names)].map((name) => `${dist}/${name}`);
+const dist = "../internal/webui/dist";
+const { js, css } = firstLoad(JSON.parse(readFileSync(`${dist}/.vite/manifest.json`, "utf8")));
+const files = (names) => names.map((name) => `${dist}/${name}`);
 
 export default [
-  { name: "First load: JavaScript", path: files(loaded.map((chunk) => chunk.file)), limit: "200 kB" },
-  { name: "First load: CSS", path: files(loaded.flatMap((chunk) => chunk.css ?? [])), limit: "16.5 kB" },
+  { name: "First load: JavaScript", path: files(js), limit: "200 kB" },
+  { name: "First load: CSS", path: files(css), limit: "16.5 kB" },
 ];

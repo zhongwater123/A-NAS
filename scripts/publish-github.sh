@@ -37,6 +37,7 @@ product='^(a-nas|a-nas-host|a-nas-console|a-nas-assistant-trial|a-nas-archive-ke
 
 flat() {
   local out=$1 repo dist=$3 gnupg=$4 keep=${5:-} index key entries list count oldest other package version file sha
+  local expected staged
   local arch=${ANAS_TARGET_ARCH:-$(dpkg --print-architecture)}
   case "$arch" in amd64 | arm64) ;; *) echo "unsupported repository architecture: $arch" >&2; return 2 ;; esac
   repo=$(cd "$2" && pwd)
@@ -44,11 +45,9 @@ flat() {
   index=$repo/dists/$dist/main/binary-$arch/Packages
   [[ -f "$index" ]] || { echo "no distribution $dist in $repo" >&2; return 2; }
   [[ ! -e "$out" ]] || { echo "$out exists: name a new directory" >&2; return 2; }
-  mkdir -p "$out"
-  out=$(cd "$out" && pwd)
-  # PACKAGE VERSION FILENAME for each package of the distribution.
-  entries=$(awk '/^Package: / { p = $2 } /^Version: / { v = $2 } /^Filename: / { f = $2 }
-    /^$/ { if (p != "") print p, v, f; p = "" } END { if (p != "") print p, v, f }' "$index")
+  check_packages_index "$repo/dists/$dist" "$arch" || return 2
+  entries=$(LC_ALL=C awk -f "$repo_root/scripts/lib/packages-index.awk" "$index") || return 2
+  [[ -n "$entries" ]] || { echo "no packages in $index" >&2; return 2; }
   # With KEEP, the newest KEEP versions of each A-NAS package, by Debian's
   # order: each version replaces the oldest kept one it is newer than.
   declare -A top=()
@@ -70,12 +69,31 @@ flat() {
       fi
     done <<<"$entries"
   fi
-  while read -r package version file; do
+  mkdir -p "$out"
+  out=$(cd "$out" && pwd)
+  staged=$out/.next-deb
+  while read -r package version _ file expected; do
     if [[ -n "$keep" && "$package" =~ $product ]] && ! grep -qxF -- "$version" <<<"${top[$package]:-}"; then
       continue
     fi
-    sha=$(sha256sum "$repo/$file" | cut -d ' ' -f 1)
-    ln -f -- "$repo/$file" "$out/$sha.deb" 2>/dev/null || cp -- "$repo/$file" "$out/$sha.deb"
+    # Hash the file we actually staged, not a path the pool may replace
+    # before the link or copy. Check the index digest when it supplies one.
+    ln -- "$repo/$file" "$staged" 2>/dev/null || cp -- "$repo/$file" "$staged" || {
+      rm -f -- "$staged"
+      echo "cannot take $file from $repo" >&2
+      return 2
+    }
+    sha=$(sha256sum <"$staged" | cut -d ' ' -f 1)
+    if [[ -n "$expected" && "$expected" != "$sha" ]]; then
+      rm -f -- "$staged"
+      echo "SHA-256 mismatch for $file in $index" >&2
+      return 2
+    fi
+    if [[ -e "$out/$sha.deb" ]]; then
+      rm -f -- "$staged"
+    else
+      mv -- "$staged" "$out/$sha.deb"
+    fi
   done <<<"$entries"
   key=$("$repo_root/scripts/apt-repository.sh" signing-key "$gnupg")
   secret=()

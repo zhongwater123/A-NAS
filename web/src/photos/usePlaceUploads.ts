@@ -4,7 +4,16 @@ import { chooseFiles } from "../lib/pickedFiles";
 import { touchScreen } from "../lib/touch";
 import type { useToasts } from "../ui/feedback";
 import type { PhotoLibrary } from "./api";
-import { type Caller, canEditAlbum, libraryName, libraryOf, liveVideoHint, type Place, placeLibrary } from "./model";
+import {
+  type Caller,
+  canEditAlbum,
+  libraryName,
+  libraryOf,
+  liveVideoHint,
+  locationRemovedHint,
+  type Place,
+  placeLibrary,
+} from "./model";
 import { type UploadSummary, type UploadTarget, useUploads } from "./uploads";
 
 // How long the page waits, once back from the picker, for the files or a
@@ -25,6 +34,8 @@ interface Options {
   mine?: PhotoLibrary;
   viewingLibrary?: PhotoLibrary;
   toast: ReturnType<typeof useToasts>["toast"];
+  // visible says whether a toast shown now can be seen (useToasts).
+  visible: () => boolean;
   setRefreshKey: Dispatch<SetStateAction<number>>;
   setAlbumsKey: Dispatch<SetStateAction<number>>;
 }
@@ -32,7 +43,16 @@ interface Options {
 // usePlaceUploads sends files to the place shown: where they go, the uploads
 // themselves, the photos still on their way into the timeline, and a file
 // chooser for more.
-export function usePlaceUploads({ place, caller, mine, viewingLibrary, toast, setRefreshKey, setAlbumsKey }: Options) {
+export function usePlaceUploads({
+  place,
+  caller,
+  mine,
+  viewingLibrary,
+  toast,
+  visible,
+  setRefreshKey,
+  setAlbumsKey,
+}: Options) {
   // Uploads go to the album or library shown, else to the caller's library.
   const uploadTarget = useMemo((): UploadTarget | undefined => {
     if (!place) return undefined;
@@ -50,7 +70,7 @@ export function usePlaceUploads({ place, caller, mine, viewingLibrary, toast, se
 
   const uploads = useUploads(
     useCallback(
-      ({ targets, photos, videos, completed, liveStills }: UploadSummary) => {
+      ({ targets, photos, videos, completed, liveStills, locationsRemoved }: UploadSummary) => {
         setRefreshKey((value) => value + 1);
         setAlbumsKey((value) => value + 1);
         const kept = photos && videos ? "照片和视频" : videos ? "视频" : "照片";
@@ -60,18 +80,24 @@ export function usePlaceUploads({ place, caller, mine, viewingLibrary, toast, se
         ]
           .filter(Boolean)
           .join("；");
-        // A Mac often hands over a Live Photo's still alone; say so, and how to
-        // send the rest.
-        if (liveStills)
+        const notes = [
+          liveStills ? { text: `其中 ${liveStills} 张实况照片只收到了静态画面`, hint: liveVideoHint } : undefined,
+          locationsRemoved
+            ? { text: `其中 ${locationsRemoved} 张照片的拍摄位置可能已在上传前移除`, hint: locationRemovedHint }
+            : undefined,
+        ].filter((note) => note !== undefined);
+        if (notes.length)
           toast({
-            text: `${done}；其中 ${liveStills} 张实况照片只收到了静态画面`,
-            details: [liveVideoHint],
-            detailsLabel: "怎么补上",
+            text: [done, ...notes.map((note) => note.text)].join("；"),
+            details: notes.map((note) => note.hint),
+            detailsLabel: notes.length > 1 ? "查看说明" : locationsRemoved ? "如何保留位置" : "怎么补上",
           });
         else if (done) toast({ text: done });
+        return visible();
       },
-      [toast, setRefreshKey, setAlbumsKey],
+      [toast, visible, setRefreshKey, setAlbumsKey],
     ),
+    { announces: true },
   );
   // Uploading photos and videos show in the timeline at once.
   const pending = useMemo(

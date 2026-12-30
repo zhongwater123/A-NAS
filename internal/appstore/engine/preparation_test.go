@@ -23,7 +23,7 @@ func TestInstallReservationWaitsForTheConfirmedIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = store.CancelInstall(ctx, "memos", reservation.Token); store.Stop() })
+	t.Cleanup(func() { _ = store.CancelInstall(ctx, "memos", reservation.Token); _ = store.Stop() })
 	if got := runner.verbs(); len(got) != 0 {
 		t.Fatalf("Compose before preparation: %v", got)
 	}
@@ -91,7 +91,9 @@ func TestStoppingTheAgentCancelsAPreparation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store.Stop()
+	if err := store.Stop(); err != nil {
+		t.Fatal(err)
+	}
 	if got := runner.verbs(); len(got) != 0 {
 		t.Fatalf("stopped preparation ran Compose: %v", got)
 	}

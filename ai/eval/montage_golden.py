@@ -13,7 +13,8 @@ compares the timeline with the prototype's cut-<group>-recut-1.json clip by
 clip; and it cuts the cards again from the prototype's window vectors and
 compares their bounds and keyframes with cards-<group>.json. It also checks
 quality from the prototype's sources and keyframes and reports input hashes.
-The saved prototype results must match in all three comparisons.
+The saved prototype results must match in all three comparisons. A quality
+mismatch reports the affected cards separately for shake and reasons.
 """
 
 import hashlib
@@ -173,36 +174,62 @@ def quality_case(root, key, index, hashed):
     windows = load(window_folder(root, index) / "index.json")["videos"]
     cards = load(card_dir / f"cards-{key}.json")
     measures = load(card_dir / f"quality-{key}.json")
-    if not cards or set(cards) - set(measures):
+    if not cards or any(cid != card.get("id") or cid not in measures for cid, card in cards.items()):
         return False, f"{key}: incomplete prototype quality fixtures"
-    for card in cards.values():
-        measured = measures[card["id"]]
-        video = root / "videos" / windows[card["video"]]["file"]
-        record_hash(video, root, hashed)
-        width, height = picture.SHAKE_SIZE
-        frames = gray_frames(video, card["start"], width, height, card["end"]).reshape(-1, height, width)
-        pairs = []
-        for start in range(0, len(frames) - 1, 299):
-            pairs.extend(worker.moves(frames[start:start + 300]))
-        blocked, points = [], []
-        for instant in card["times"]:
-            frame = card_dir / "frames" / key / card["video"] / f"{round(instant * 1000):07d}.jpg"
-            record_hash(frame, root, hashed)
-            jpeg = np.frombuffer(frame.read_bytes(), np.uint8)
-            part = worker.op_quality_part({"kind": "keyframe"}, {"jpeg": jpeg})
-            blocked.append(part["blocked"])
-            sharp = None
-            if part["light"] <= 60:
-                gray = gray_frames(video, instant, 1920, -2).reshape(-1, 1920)
-                sharp = worker.op_quality_part({"kind": "sharp"}, {"frame": gray})["points"]
-            points.append(sharp)
-        # Blur values were measured on the same encoded keyframes by the
-        # prototype's FFmpeg adapter and are retained in the result file.
-        blurs = [float(v) if np.isfinite(v) else None for v in measured["blurs"]]
-        actual = worker.op_quality({"blurs": blurs, "blocked": blocked, "points": points, "moves": pairs}, {})
-        if actual["shake"] != measured["shake"] or actual["reasons"] != qualityrules.reasons(measured):
-            return False, f"{key}: quality differs for {card['id']}"
+    differences = {}
+    for cid, card in cards.items():
+        measured = measures[cid]
+        try:
+            actual = card_quality(root, key, windows, card, measured, hashed)
+            shake = actual["shake"] != measured["shake"]
+            reasons = actual["reasons"] != qualityrules.reasons(measured)
+        except Exception as error:
+            error.add_note(f"{key}: quality check incomplete at {cid}")
+            if differences:
+                error.add_note(quality_differences(key, differences, len(cards)))
+            raise
+        if shake or reasons:
+            differences[cid] = shake, reasons
+    if differences:
+        return False, quality_differences(key, differences, len(cards))
     return True, f"{key}: shake and quality reasons identical for {len(cards)} cards"
+
+
+def quality_differences(key, differences, total):
+    shake = [cid for cid, (diff, _) in differences.items() if diff]
+    reasons = [cid for cid, (_, diff) in differences.items() if diff]
+    return "\n".join((
+        f"{key}: quality differs for {next(iter(differences))} (first; {len(differences)} of {total} cards differ)",
+        f"{key}: shake differences ({len(shake)}): {', '.join(shake) or 'none'}",
+        f"{key}: reasons differences ({len(reasons)}): {', '.join(reasons) or 'none'}",
+    ))
+
+
+def card_quality(root, key, windows, card, measured, hashed):
+    card_dir = root / CARDS
+    video = root / "videos" / windows[card["video"]]["file"]
+    record_hash(video, root, hashed)
+    width, height = picture.SHAKE_SIZE
+    frames = gray_frames(video, card["start"], width, height, card["end"]).reshape(-1, height, width)
+    pairs = []
+    for start in range(0, len(frames) - 1, 299):
+        pairs.extend(worker.moves(frames[start:start + 300]))
+    blocked, points = [], []
+    for instant in card["times"]:
+        frame = card_dir / "frames" / key / card["video"] / f"{round(instant * 1000):07d}.jpg"
+        record_hash(frame, root, hashed)
+        jpeg = np.frombuffer(frame.read_bytes(), np.uint8)
+        part = worker.op_quality_part({"kind": "keyframe"}, {"jpeg": jpeg})
+        blocked.append(part["blocked"])
+        sharp = None
+        if part["light"] <= 60:
+            gray = gray_frames(video, instant, 1920, -2).reshape(-1, 1920)
+            sharp = worker.op_quality_part({"kind": "sharp"}, {"frame": gray})["points"]
+        points.append(sharp)
+    # Blur values were measured on the same encoded keyframes by the
+    # prototype's FFmpeg adapter and are retained in the result file.
+    blurs = [float(v) if np.isfinite(v) else None for v in measured["blurs"]]
+    return worker.op_quality({"blurs": blurs, "blocked": blocked, "points": points, "moves": pairs}, {})
 
 
 def main():
@@ -226,9 +253,13 @@ def main():
             inputs.append(before)
         for path in inputs:
             record_hash(path, root, hashed)
-        for passed, line in (cards_case(root, key, index), fill_case(root, key, index), quality_case(root, key, index, hashed)):
+        for compare in (cards_case, fill_case):
+            passed, line = compare(root, key, index)
             failed |= not passed
             print(line, flush=True)
+        passed, line = quality_case(root, key, index, hashed)
+        failed |= not passed
+        print(line, flush=True)
     sys.exit(1 if failed else 0)
 
 

@@ -1,19 +1,13 @@
+import { QueryClient, useQuery } from "@tanstack/react-query";
 import { LoaderCircle, MessageSquareText } from "lucide-react";
-import {
-  PointerEvent as ReactPointerEvent,
-  RefObject,
-  Suspense,
-  useCallback,
-  useEffect,
-  useId,
-  useRef,
-  useState,
-} from "react";
+import { PointerEvent as ReactPointerEvent, RefObject, Suspense, useEffect, useId, useRef, useState } from "react";
 import { ErrorBoundary } from "react-error-boundary";
 
 import { CodeMissing, lazyCode } from "../ui/lazyCode";
-import { describeFeedbackError, FeedbackItem, listFeedback } from "./api";
+import { countPendingFeedback, describeFeedbackError, FeedbackItem, listFeedback } from "./api";
 import { FEEDBACK_UI } from "./capture";
+import { useFeedbackDraft } from "./draft";
+import { useFeedbackOpener } from "./entry";
 import styles from "./feedbackButton.module.css";
 
 const loadPanel = () => import("./FeedbackPanel");
@@ -26,52 +20,47 @@ const ui = { [FEEDBACK_UI]: "" };
 // The list refreshes often while someone looks at it, and slowly for the badge.
 const OPEN_REFRESH = 15_000;
 const CLOSED_REFRESH = 60_000;
+const LIST_KEY = ["feedback", "list"] as const;
+const PENDING_KEY = ["feedback", "pending"] as const;
 
 // FeedbackChannel is 问题反馈: a button on the right edge of the desktop that
 // opens one shared checklist every account can add to, edit, tick off and
 // discuss in comments. The desktop shows the button from the start; the
 // panel's code and styles load the first time it opens (FeedbackPanel.tsx).
+// Other parts of the page open the same panel with openFeedback (entry.ts).
 export function FeedbackChannel() {
   const [open, setOpen] = useState(false);
   // Once opened, the panel stays mounted and keeps its draft while closed.
   const [started, setStarted] = useState(false);
-  const [items, setItems] = useState<FeedbackItem[]>();
-  const [loadError, setLoadError] = useState("");
+  const { items, loadError, openCount, refresh, confirm } = useFeedbackList(open);
   const panelID = useId();
   const button = useRef<HTMLButtonElement>(null);
   const wasOpen = useRef(false);
+  // What opened the panel from elsewhere, focused again when it closes.
+  const returnTo = useRef<HTMLElement>(undefined);
+  const composer = useFeedbackDraft();
 
-  const refresh = useCallback(
-    () =>
-      listFeedback().then(
-        (list) => {
-          setItems(list);
-          setLoadError("");
-          return list;
-        },
-        (error: unknown) => {
-          setLoadError(describeFeedbackError(error));
-          return undefined;
-        },
-      ),
-    [],
-  );
   useEffect(() => {
-    void refresh();
-    const timer = window.setInterval(() => void refresh(), open ? OPEN_REFRESH : CLOSED_REFRESH);
-    return () => window.clearInterval(timer);
-  }, [open, refresh]);
-  useEffect(() => {
-    if (wasOpen.current && !open) button.current?.focus({ preventScroll: true });
+    if (wasOpen.current && !open) {
+      const from = returnTo.current;
+      returnTo.current = undefined;
+      if (from && !from.closest("[hidden]")) from.focus({ preventScroll: true });
+      if (!from || document.activeElement !== from) button.current?.focus({ preventScroll: true });
+    }
     wasOpen.current = open;
   }, [open]);
 
-  const openCount = (items ?? []).filter((item) => !item.resolved).length;
   const show = () => {
     setOpen(true);
     setStarted(true);
   };
   const close = () => setOpen(false);
+  useFeedbackOpener((from, text) => {
+    if (text !== undefined) composer.prefill(text);
+    if (open) return;
+    returnTo.current = from;
+    show();
+  });
 
   return (
     <>
@@ -98,8 +87,9 @@ export function FeedbackChannel() {
               id={panelID}
               open={open}
               items={items}
+              composer={composer}
               loadError={loadError}
-              onItems={setItems}
+              onItems={confirm}
               onRefresh={refresh}
               onClose={close}
             />
@@ -108,6 +98,79 @@ export function FeedbackChannel() {
       )}
     </>
   );
+}
+
+// The list is read while the panel is open and only its count while it is
+// closed. Both live with this desktop, not across sessions.
+function useFeedbackList(open: boolean) {
+  const [client] = useState(
+    () => new QueryClient({ defaultOptions: { queries: { gcTime: 0, retry: false, refetchOnReconnect: false } } }),
+  );
+  // The queries overlap when the panel closes. Compare when each read
+  // began, not when it finished, without cancelling an edit's conflict check.
+  const order = useRef(0);
+  const { data: count } = useQuery(
+    {
+      queryKey: PENDING_KEY,
+      queryFn: async ({ signal }) => ({ order: ++order.current, pending: await countPendingFeedback(signal) }),
+      enabled: !open,
+      networkMode: "always",
+      refetchInterval: CLOSED_REFRESH,
+      refetchIntervalInBackground: true,
+      refetchOnWindowFocus: false,
+    },
+    client,
+  );
+  // A list read on its way when the panel closes still finishes, and opening
+  // the panel again shares it.
+  const {
+    data: list,
+    error,
+    refetch,
+  } = useQuery(
+    {
+      queryKey: LIST_KEY,
+      queryFn: async ({ signal }) => ({ order: ++order.current, items: await listFeedback(signal) }),
+      enabled: open,
+      networkMode: "always",
+      refetchInterval: OPEN_REFRESH,
+      refetchIntervalInBackground: true,
+      refetchOnWindowFocus: false,
+    },
+    client,
+  );
+  useEffect(() => {
+    if (open) void client.cancelQueries({ queryKey: PENDING_KEY });
+  }, [open, client]);
+
+  const confirmedWrites = useRef(0);
+  // confirm applies a write the server has answered. The reads on their way
+  // may predate it, so they are dropped, and the count is read again. Before
+  // the list was ever read, so is the list: what was written is not all of it.
+  const confirm = (update: (items: FeedbackItem[]) => FeedbackItem[]) => {
+    confirmedWrites.current += 1;
+    void client.cancelQueries();
+    const listed = client.setQueryData<typeof list>(
+      LIST_KEY,
+      (before) => before && { ...before, items: update(before.items) },
+    );
+    void client.invalidateQueries(listed ? { queryKey: PENDING_KEY } : undefined);
+  };
+  // refresh reads the list now, in place of a read already on its way, and
+  // answers undefined when it could not. A write confirmed meanwhile drops
+  // this read too, and TanStack then answers with the list it had before.
+  const refresh = async () => {
+    const before = confirmedWrites.current;
+    const read = await refetch();
+    return read.isSuccess && confirmedWrites.current === before ? read.data?.items : undefined;
+  };
+  // Whichever was read last: as the panel closes, the list it showed; then the
+  // count. A list from before the last count may miss what others have added.
+  const openCount =
+    list && (!count || list.order > count.order)
+      ? list.items.filter((item) => !item.resolved).length
+      : (count?.pending ?? 0);
+  return { items: list?.items, loadError: error ? describeFeedbackError(error) : "", openCount, refresh, confirm };
 }
 
 // PanelMissing stands in for the panel when its code did not download. React

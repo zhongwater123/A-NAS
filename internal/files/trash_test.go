@@ -1,11 +1,11 @@
 package files_test
 
 import (
-	"bytes"
-	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,319 +13,201 @@ import (
 	"github.com/zhongwater123/A-NAS/internal/files"
 )
 
+const retention = 30 * 24 * time.Hour
+
 // The recycle bin says where an item came from, what it holds and when it
 // goes, and restoring still works once the original folder is gone.
 func TestTrashItemsSayWhereTheyCameFromAndWhenTheyGo(t *testing.T) {
-	ctx := context.Background()
-	accountStore, err := accounts.OpenSQLite(filepath.Join(t.TempDir(), "accounts.db"))
-	if err != nil {
-		t.Fatal(err)
+	f := newFilesFixture(t)
+	documents := f.mkdir("", "文档")
+	projects := f.mkdir(documents.ID, "项目")
+	plan := f.upload(projects.ID, "计划.txt", "twelve bytes")
+	f.upload(projects.ID, "预算.txt", "four")
+	f.upload(f.mkdir(projects.ID, "往年").ID, "预算.txt", "eighteen")
+	expect := func(what string, got files.TrashItem, want files.TrashItem) files.TrashItem {
+		t.Helper()
+		want.ID, want.SpaceID, want.DeletedBy = got.ID, f.space.ID, f.alice.ID
+		want.DeletedAt = f.clock.Now()
+		want.PurgeAt = want.DeletedAt.Add(retention)
+		f.equal(what, got, want)
+		return got
 	}
-	t.Cleanup(func() { _ = accountStore.Close() })
-	accountService := accounts.NewService(accountStore, acceptingCredentials{}, accounts.Options{})
-	owner, err := accountService.SetupAdministrator(ctx, "owner", "correct horse battery staple")
-	if err != nil {
-		t.Fatal(err)
-	}
-	spaces, err := accountService.ListSpaces(ctx, owner)
-	if err != nil {
-		t.Fatal(err)
-	}
-	space := findPrivateSpace(t, spaces)
-	catalog, err := files.OpenSQLite(filepath.Join(t.TempDir(), "files.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = catalog.Close() })
-	deletedAt := time.Date(2026, 10, 13, 9, 30, 0, 0, time.UTC)
-	service := files.NewLocalService(catalog, filepath.Join(t.TempDir(), "volume"), accountService, files.Options{
-		DisableCapacityReserve: true, AllowUnverifiedVolume: true, Now: func() time.Time { return deletedAt },
+	file := expect("the deleted file", f.remove(plan.ID), files.TrashItem{
+		EntryID: plan.ID, Name: "计划.txt", Kind: files.EntryKindFile, SizeBytes: 12, OriginalPath: "文档/项目",
 	})
-
-	documents, err := service.CreateDirectory(ctx, owner, space.ID, "", "文档")
-	if err != nil {
-		t.Fatal(err)
-	}
-	projects, err := service.CreateDirectory(ctx, owner, space.ID, documents.ID, "项目")
-	if err != nil {
-		t.Fatal(err)
-	}
-	plan, err := service.Upload(ctx, owner, space.ID, projects.ID, "计划.txt", bytes.NewBufferString("twelve bytes"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := service.Upload(ctx, owner, space.ID, projects.ID, "预算.txt", bytes.NewBufferString("four")); err != nil {
-		t.Fatal(err)
-	}
-
-	file, err := service.Delete(ctx, owner, space.ID, plan.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if file.Kind != files.EntryKindFile || file.SizeBytes != 12 || file.OriginalPath != "文档/项目" || file.OriginalGone {
-		t.Fatalf("deleted file = %+v, want a 12-byte file from 文档/项目", file)
-	}
-	if want := deletedAt.Add(30 * 24 * time.Hour); !file.PurgeAt.Equal(want) {
-		t.Fatalf("PurgeAt = %v, want %v", file.PurgeAt, want)
-	}
-
 	// Renaming the original folder moves where the file goes back.
-	if _, err := service.Move(ctx, owner, documents.ID, "", "", "资料"); err != nil {
-		t.Fatal(err)
-	}
-	items, err := service.ListTrash(ctx, owner)
-	if err != nil || len(items) != 1 || items[0].OriginalPath != "资料/项目" {
-		t.Fatalf("ListTrash() = %+v, %v; want the file from 资料/项目", items, err)
-	}
-
-	// Deleting the folder makes it an item of its own, and the file's
-	// original folder is gone.
-	folder, err := service.Delete(ctx, owner, space.ID, projects.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if folder.Kind != files.EntryKindDirectory || folder.SizeBytes != 4 || folder.OriginalPath != "资料" {
-		t.Fatalf("deleted folder = %+v, want a folder holding 4 bytes from 资料", folder)
-	}
-	items, err = service.ListTrash(ctx, owner)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var orphan files.TrashItem
-	for _, item := range items {
-		if item.ID == file.ID {
-			orphan = item
-		}
-	}
-	if !orphan.OriginalGone || orphan.OriginalPath != "资料/项目" {
-		t.Fatalf("file after its folder was deleted = %+v, want its folder gone from 资料/项目", orphan)
-	}
-
-	// Restoring puts it at the space root instead of failing.
-	restored, err := service.Restore(ctx, owner, file.ID, "", "", files.ConflictAsk)
-	if err != nil {
-		t.Fatalf("Restore() with the original folder gone: %v", err)
-	}
-	if restored.ParentID != "" || restored.Name != "计划.txt" {
-		t.Fatalf("restored = %+v, want 计划.txt at the space root", restored)
-	}
-
-	// A name taken at the original place is a conflict, never an overwrite.
-	if _, err := service.Upload(ctx, owner, space.ID, documents.ID, "项目", bytes.NewBufferString("a file named like the folder")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := service.Restore(ctx, owner, folder.ID, "", "", files.ConflictAsk); !errors.Is(err, files.ErrConflict) {
-		t.Fatalf("Restore() onto a taken name error = %v, want ErrConflict", err)
-	}
-	if _, err := service.Restore(ctx, owner, folder.ID, "", "项目 (恢复)", files.ConflictAsk); err != nil {
-		t.Fatalf("Restore() under another name: %v", err)
-	}
+	f.must(f.tryMove(documents.ID, "", "", "资料"))
+	file.OriginalPath = "资料/项目"
+	f.equal("the recycle bin after the folder moved", f.trash(), []files.TrashItem{file})
+	// The deleted folder is an item of its own, and the file's folder gone.
+	f.clock.Advance(time.Hour)
+	folder := expect("the deleted folder", f.remove(projects.ID), files.TrashItem{
+		EntryID: projects.ID, Name: "项目", Kind: files.EntryKindDirectory, SizeBytes: 12, OriginalPath: "资料",
+	})
+	file.OriginalGone = true
+	f.equal("the recycle bin, the latest first", f.trash(), []files.TrashItem{folder, file})
+	restored := f.restore(file, files.ConflictAsk)
+	f.equal("the restored file", []string{restored.ID, restored.ParentID, restored.Name}, []string{plan.ID, "", "计划.txt"})
+	f.restore(folder, files.ConflictAsk)
+	f.holds(map[string]string{
+		"计划.txt": "twelve bytes", "资料": "/", "资料/项目": "/", "资料/项目/预算.txt": "four",
+		"资料/项目/往年": "/", "资料/项目/往年/预算.txt": "eighteen",
+	})
 }
 
-// A name taken where an item goes back is the user's choice: keep both under
-// a "(恢复)" name, or put the item in place of a file, which goes to the
-// recycle bin. Nothing is overwritten.
+// A name taken where an item goes back is the user's choice. Keeping both
+// numbers the item's name; TestReplacementDisplacesOnlyTheFileTheUserChose
+// has the replacements.
 func TestRestoreOntoATakenNameKeepsBothOrReplaces(t *testing.T) {
-	ctx := context.Background()
-	accountStore, err := accounts.OpenSQLite(filepath.Join(t.TempDir(), "accounts.db"))
-	if err != nil {
-		t.Fatal(err)
+	f := newFilesFixture(t)
+	var items []files.TrashItem
+	for _, content := range []string{"first", "second"} {
+		items = append(items, f.remove(f.upload("", "计划.txt", content).ID))
 	}
-	t.Cleanup(func() { _ = accountStore.Close() })
-	accountService := accounts.NewService(accountStore, acceptingCredentials{}, accounts.Options{})
-	owner, err := accountService.SetupAdministrator(ctx, "owner", "correct horse battery staple")
-	if err != nil {
-		t.Fatal(err)
+	folder := f.remove(f.mkdir("", "v1.2").ID)
+	f.upload("", "计划.txt", "new")
+	f.mkdir("", "v1.2")
+	f.refused("restoring without a choice", files.ErrConflict, func() error { return f.tryRestore(items[0].ID, "", "", files.ConflictAsk) })
+	for _, item := range append(items, folder) {
+		if restored := f.restore(item, files.ConflictRename); restored.Replaced || restored.ID != item.EntryID {
+			t.Errorf("Restore() = %+v, want %s beside what is there", restored, item.EntryID)
+		}
 	}
-	spaces, err := accountService.ListSpaces(ctx, owner)
-	if err != nil {
-		t.Fatal(err)
-	}
-	space := findPrivateSpace(t, spaces)
-	catalog, err := files.OpenSQLite(filepath.Join(t.TempDir(), "files.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = catalog.Close() })
-	service := files.NewLocalService(catalog, filepath.Join(t.TempDir(), "volume"), accountService, files.Options{
-		DisableCapacityReserve: true, AllowUnverifiedVolume: true,
+	f.holds(map[string]string{
+		"计划.txt": "new", "计划 (恢复).txt": "first", "计划 (恢复 2).txt": "second", "v1.2": "/", "v1.2 (恢复)": "/",
 	})
-	trashed := func(name, contents string) files.TrashItem {
-		t.Helper()
-		entry, err := service.Upload(ctx, owner, space.ID, "", name, bytes.NewBufferString(contents))
-		if err != nil {
-			t.Fatal(err)
-		}
-		item, err := service.Delete(ctx, owner, space.ID, entry.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return item
-	}
-	upload := func(name, contents string) {
-		t.Helper()
-		if _, err := service.Upload(ctx, owner, space.ID, "", name, bytes.NewBufferString(contents)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	entries := func() map[string]files.Entry {
-		t.Helper()
-		listed, err := service.List(ctx, owner, space.ID, "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		found := map[string]files.Entry{}
-		for _, entry := range listed {
-			found[entry.Name] = entry
-		}
-		return found
-	}
-
-	plan := trashed("计划.txt", "the old plan")
-	upload("计划.txt", "new")
-	if _, err := service.Restore(ctx, owner, plan.ID, "", "", files.ConflictAsk); !errors.Is(err, files.ErrConflict) {
-		t.Fatalf("Restore(ask) onto a taken name error = %v, want ErrConflict", err)
-	}
-	kept, err := service.Restore(ctx, owner, plan.ID, "", "", files.ConflictRename)
-	if err != nil {
-		t.Fatalf("Restore(rename): %v", err)
-	}
-	if kept.Name != "计划 (恢复).txt" || kept.Replaced {
-		t.Fatalf("Restore(rename) = %+v, want 计划 (恢复).txt beside the new one", kept)
-	}
-	second, err := service.Delete(ctx, owner, space.ID, entries()["计划.txt"].ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	upload("计划.txt", "newer")
-	if kept, err = service.Restore(ctx, owner, second.ID, "", "", files.ConflictRename); err != nil || kept.Name != "计划 (恢复 2).txt" {
-		t.Fatalf("Restore(rename) with 计划 (恢复).txt taken = %+v, %v; want 计划 (恢复 2).txt", kept, err)
-	}
-
-	report := trashed("报告.txt", "the old report")
-	upload("报告.txt", "new")
-	replaced, err := service.Restore(ctx, owner, report.ID, "", "", files.ConflictReplace)
-	if err != nil {
-		t.Fatalf("Restore(replace): %v", err)
-	}
-	if replaced.Name != "报告.txt" || !replaced.Replaced || replaced.SizeBytes != int64(len("the old report")) {
-		t.Fatalf("Restore(replace) = %+v, want the old 报告.txt in place", replaced)
-	}
-	items, err := service.ListTrash(ctx, owner)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var displaced bool
-	for _, item := range items {
-		displaced = displaced || (item.Name == "报告.txt" && item.SizeBytes == int64(len("new")))
-	}
-	if !displaced {
-		t.Fatalf("trash = %+v, want the replaced 报告.txt in it", items)
-	}
-
-	// The file in the way may differ in letter case only.
-	notes := trashed("Notes.txt", "the old notes")
-	upload("notes.txt", "new")
-	if restored, err := service.Restore(ctx, owner, notes.ID, "", "", files.ConflictReplace); err != nil || restored.Name != "Notes.txt" || !restored.Replaced {
-		t.Fatalf("Restore(replace) over a case twin = %+v, %v; want Notes.txt in its place", restored, err)
-	}
-	if _, taken := entries()["notes.txt"]; taken {
-		t.Fatal("the case twin stayed beside the restored file")
-	}
-
-	// A folder is never replaced: a file in its way comes back beside it,
-	// and a trashed folder cannot replace anything.
-	projectFile := trashed("项目", "a file named like a folder")
-	folder, err := service.CreateDirectory(ctx, owner, space.ID, "", "项目")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if restored, err := service.Restore(ctx, owner, projectFile.ID, "", "", files.ConflictReplace); err != nil || restored.Name != "项目 (恢复)" || restored.Replaced {
-		t.Fatalf("Restore(replace) onto a folder = %+v, %v; want 项目 (恢复) beside it", restored, err)
-	}
-	folderItem, err := service.Delete(ctx, owner, space.ID, folder.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := service.Restore(ctx, owner, folderItem.ID, "", "", files.ConflictReplace); !errors.Is(err, files.ErrUnsupportedType) {
-		t.Fatalf("Restore(replace) of a folder error = %v, want ErrUnsupportedType", err)
-	}
-	want := map[string]int64{
-		"计划.txt": int64(len("newer")), "计划 (恢复).txt": int64(len("the old plan")), "计划 (恢复 2).txt": int64(len("new")),
-		"报告.txt": int64(len("the old report")), "Notes.txt": int64(len("the old notes")), "项目 (恢复)": int64(len("a file named like a folder")),
-	}
-	got := entries()
-	for name, size := range want {
-		if entry, ok := got[name]; !ok || entry.SizeBytes != size {
-			t.Fatalf("space holds %v, want %s with %d bytes", got, name, size)
-		}
-	}
 }
 
 // In a space many members write to, each member's recycle bin holds only what
 // they deleted: no one else, not even an administrator, sees, restores or
 // purges it (docs/specs/basic-storage-and-sharing.md#文件回收站与快照).
 func TestOnlyTheDeleterSeesRestoresAndPurgesARecycleBinItem(t *testing.T) {
-	f := newUploadFixture(t)
-	ctx, service, owner, alice := f.ctx, f.service, f.owner, f.alice
-	bob, err := f.users.CreateMember(ctx, owner, "bob", "bob password for testing")
-	if err != nil {
-		t.Fatal(err)
-	}
-	shared := findSharedSpace(t, mustSpaces(t, f.users, alice))
-	trashed := func(user accounts.User, name string) files.TrashItem {
-		t.Helper()
-		entry, err := service.Upload(ctx, user, shared.ID, "", name, bytes.NewBufferString(name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		item, err := service.Delete(ctx, user, shared.ID, entry.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return item
-	}
-	bin := func(user accounts.User) []string {
-		t.Helper()
-		items, err := service.ListTrash(ctx, user)
-		if err != nil {
-			t.Fatalf("ListTrash(%s) error = %v", user.Username, err)
-		}
-		var ids []string
-		for _, item := range items {
-			ids = append(ids, item.ID)
-		}
-		return ids
-	}
-
-	alices := trashed(alice, "alice.txt")
-	bobs := trashed(bob, "bob.txt")
-	for _, c := range []struct {
+	f := newFilesFixture(t)
+	bob := f.member("bob")
+	mine := f.remove(f.uploadTo(sharedSpace, "", "alice.txt", "alice's").ID)
+	folder, err := f.service.CreateDirectory(f.ctx, bob, sharedSpace, "", "bob")
+	f.must(err)
+	f.must(errOf(f.service.Upload(f.ctx, bob, sharedSpace, folder.ID, "bob.txt", strings.NewReader("bob's"))))
+	bobs, err := f.service.Delete(f.ctx, bob, sharedSpace, folder.ID)
+	f.must(err)
+	for _, bin := range []struct {
 		user accounts.User
-		want []string
-	}{{alice, []string{alices.ID}}, {bob, []string{bobs.ID}}, {owner, nil}} {
-		if got := bin(c.user); !slices.Equal(got, c.want) {
-			t.Errorf("%s's recycle bin = %v, want %v", c.user.Username, got, c.want)
+		want []files.TrashItem
+	}{{f.alice, []files.TrashItem{mine}}, {bob, []files.TrashItem{bobs}}, {f.owner, nil}} {
+		items, err := f.service.ListTrash(f.ctx, bin.user)
+		f.must(err)
+		f.equal(bin.user.Username+"'s recycle bin", items, bin.want)
+	}
+	for _, user := range []accounts.User{bob, f.owner} {
+		f.refused(user.Username+" restoring Alice's item", files.ErrForbidden, func() error {
+			return errOf(f.service.Restore(f.ctx, user, mine.ID, "", "", files.ConflictAsk))
+		})
+		f.refused(user.Username+" purging Alice's item", files.ErrForbidden, func() error { return f.service.Purge(f.ctx, user, mine.ID) })
+	}
+	// Purging deletes the item with all it holds, and nothing else.
+	f.must(f.service.Purge(f.ctx, bob, bobs.ID))
+	f.equal("the entries left", f.rows("SELECT id FROM entries"), []string{mine.EntryID})
+	var left []string
+	for _, content := range filesBelow(t, filepath.Join(f.volume, "spaces", "shared"), "") {
+		if content != "/" {
+			left = append(left, content)
 		}
 	}
-	for _, user := range []accounts.User{bob, owner} {
-		if _, err := service.Restore(ctx, user, alices.ID, "", "", files.ConflictAsk); !errors.Is(err, files.ErrForbidden) {
-			t.Fatalf("%s restoring Alice's item error = %v, want ErrForbidden", user.Username, err)
+	f.equal("the files left", left, []string{"alice's"})
+	// An item of a space the member no longer has is not shown either.
+	f.must(os.RemoveAll(filepath.Join(f.volume, "spaces", "shared")))
+	f.must(errOf(f.db.Exec("UPDATE trash SET space_id = 'space:closed'")))
+	f.equal("the recycle bin without the space", f.trash(), []files.TrashItem(nil))
+}
+
+// Samba moves what is deleted over SMB to the user's recycle bin, below the
+// folders it was in. Each file is an item that goes back there. A folder
+// deleted through A-NAS beside them stays one item.
+func TestSambaKeeptreeDeletionsBecomeSeparateRestorableItems(t *testing.T) {
+	f := newFilesFixture(t)
+	const bin = ".a-nas-trash/alice/"
+	project := f.project()
+	whole := f.remove(project["项目"])
+	docs := f.mkdir("", "docs")
+	sub := f.mkdir(docs.ID, "sub")
+	first, deep := f.upload(docs.ID, "first.txt", "1"), f.upload(sub.ID, "deep.txt", "22")
+	kept := f.upload(docs.ID, "kept.txt", "kept")
+	f.smbRename("docs/first.txt", bin+"docs/first.txt")
+	f.smbRename("docs/sub/deep.txt", bin+"docs/sub/deep.txt")
+	f.smb(bin+"没见过/new.txt", "333")
+	// Another item's path is not one below the folder's, though it begins alike.
+	beside := filepath.Dir(f.rows("SELECT trash_relative_path FROM trash")[0]) + "/content (1)/beside.txt"
+	f.smb(beside, "4444")
+	f.must(os.Symlink("docs", filepath.Join(f.root, bin, "link")))
+	items := f.trash()
+	type imported struct {
+		name, entry, from string
+		gone              bool
+		size              int64
+	}
+	var got []imported
+	for _, item := range items {
+		entry := item.EntryID
+		if item.Name == "new.txt" || item.Name == "beside.txt" {
+			entry = ""
 		}
-		if err := service.Purge(ctx, user, alices.ID); !errors.Is(err, files.ErrForbidden) {
-			t.Fatalf("%s purging Alice's item error = %v, want ErrForbidden", user.Username, err)
+		got = append(got, imported{item.Name, entry, item.OriginalPath, item.OriginalGone, item.SizeBytes})
+		if item.PurgeAt != f.clock.Now().Add(retention) {
+			t.Errorf("%s goes at %s, want 30 days from now", item.Name, item.PurgeAt)
 		}
 	}
-	if got := bin(alice); !slices.Equal(got, []string{alices.ID}) {
-		t.Fatalf("after others tried to restore and purge it, Alice's recycle bin = %v", got)
+	slices.SortFunc(got, func(a, b imported) int { return strings.Compare(a.name, b.name) })
+	f.equal("the recycle bin", got, []imported{
+		{"beside.txt", "", strings.TrimPrefix(filepath.Dir(beside), bin), true, 4},
+		{"deep.txt", deep.ID, "docs/sub", false, 2},
+		{"first.txt", first.ID, "docs", false, 1},
+		{"new.txt", "", "没见过", true, 3},
+		{"项目", project["项目"], "", false, 10},
+	})
+	f.equal("the recycle bin the next time", f.trash(), items)
+
+	// What an item's folder was does not matter once it is gone.
+	f.remove(sub.ID)
+	f.restore(whole, files.ConflictAsk)
+	for _, item := range items {
+		if item.EntryID == first.ID || item.EntryID == deep.ID {
+			f.restore(item, files.ConflictAsk)
+		}
 	}
-	if listed, err := service.List(ctx, alice, shared.ID, ""); err != nil || len(listed) != 0 {
-		t.Fatalf("shared space after others tried to restore Alice's item = %+v, %v; want empty", listed, err)
+	project["docs"], project["docs/kept.txt"], project["docs/first.txt"], project["deep.txt"] = docs.ID, kept.ID, first.ID, deep.ID
+	f.equal("the space", f.catalog(), project)
+	if info, err := os.Stat(filepath.Join(f.root, bin)); err != nil || !info.IsDir() {
+		t.Errorf("the user's folder of the recycle bin = %v, %v; want Samba to find it", info, err)
 	}
-	if _, err := service.Restore(ctx, alice, alices.ID, "", "", files.ConflictAsk); err != nil {
-		t.Fatalf("Alice restoring her own item: %v", err)
+}
+
+// A purge or a restore that stopped before its rows leaves an item whose file
+// is gone, and Samba gives its path to the next file of that name and folder.
+func TestAnItemWithoutItsFileDoesNotPurgeTheNextFileAtItsPath(t *testing.T) {
+	f := newFilesFixture(t)
+	const recycled = ".a-nas-trash/alice/报告.txt"
+	content := func() string {
+		data, err := os.ReadFile(filepath.Join(f.root, recycled))
+		if errors.Is(err, os.ErrNotExist) {
+			return "none"
+		}
+		f.must(err)
+		return string(data)
 	}
-	if err := service.Purge(ctx, bob, bobs.ID); err != nil {
-		t.Fatalf("Bob purging his own item: %v", err)
-	}
+	f.upload("", "报告.txt", "old")
+	f.smbRename("报告.txt", recycled)
+	f.trash()
+	next := f.upload("", "报告.txt", "new")
+	f.must(os.Remove(filepath.Join(f.root, recycled)))
+	f.clock.Advance(retention)
+	f.smbRename("报告.txt", recycled)
+	f.equal("the item", f.recycled(), []string{next.ID})
+	f.equal("the file deleted now", content(), "new")
+	// It goes with its own time.
+	f.clock.Advance(retention - time.Second)
+	f.equal("the item before its time", f.recycled(), []string{next.ID})
+	f.clock.Advance(time.Second)
+	f.equal("the item when its time is up", f.recycled(), []string(nil))
+	f.equal("the file when its time is up", content(), "none")
+	f.equal("rows of the file", f.rows("SELECT id FROM entries"), []string(nil))
 }

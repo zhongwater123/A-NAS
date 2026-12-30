@@ -2,7 +2,7 @@ import { Camera, Trash2 } from "lucide-react";
 import { useRef, useState } from "react";
 
 import { initial } from "../people/PersonAvatar";
-import { Modal } from "../ui/modal";
+import { Modal, ModalClose } from "../ui/modal";
 import {
   addBaby,
   babyAvatarURL,
@@ -55,6 +55,11 @@ export function BabyDialog({
   const [current, setCurrent] = useState(baby);
   const picker = useRef<HTMLInputElement>(null);
   const ready = name.trim() && sex && birthDate;
+  const dirty =
+    name.trim() !== (current?.name ?? "") ||
+    nickname.trim() !== (current?.nickname ?? "") ||
+    sex !== (current?.sex ?? "") ||
+    birthDate !== (current?.birthDate ?? "");
 
   const save = async () => {
     if (!ready || busy || !sex) return;
@@ -123,6 +128,7 @@ export function BabyDialog({
       title={current ? "宝宝资料" : "添加宝宝"}
       container={family.container}
       busy={busy}
+      dirty={dirty}
       onClose={onClose}
       footer={
         <>
@@ -132,9 +138,9 @@ export function BabyDialog({
             </button>
           )}
           <span className={styles.fcGrow} />
-          <button type="button" className={styles.fcSecondary} onClick={onClose} disabled={busy}>
+          <ModalClose className={styles.fcSecondary} disabled={busy}>
             取消
-          </button>
+          </ModalClose>
           <button type="button" className={styles.fcPrimary} onClick={() => void save()} disabled={!ready || busy}>
             {current ? "保存" : "添加"}
           </button>

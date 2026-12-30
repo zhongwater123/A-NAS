@@ -338,11 +338,8 @@ func (s *Service) PlanVolume(ctx context.Context, actor accounts.User, diskIDs [
 		}
 		plan.CapacityBeforeBytes = UsableBytes(current.Layout, members)
 		plan.CapacityAfterBytes = UsableBytes(plan.Layout, append(members, sizes...))
-		if volume.AvailableBytes != nil && volume.CapacityBytes > 0 {
-			used := volume.CapacityBytes - min(*volume.AvailableBytes, volume.CapacityBytes)
-			if used+capacity.Reserve(plan.CapacityAfterBytes) > plan.CapacityAfterBytes {
-				return ExecutionPlan{}, ErrLayoutTooSmall
-			}
+		if layoutTooSmall(volume, plan.CapacityAfterBytes) {
+			return ExecutionPlan{}, ErrLayoutTooSmall
 		}
 		spread = plan.Layout == current.Layout && strandsSpace(plan.Layout, state.DataVolume.Devices, sizes)
 	}
@@ -358,17 +355,15 @@ func (s *Service) PlanVolume(ctx context.Context, actor accounts.User, diskIDs [
 	if latest, stillExists := s.currentVolumeLocked(); stillExists != exists || latest.FilesystemUUID != current.FilesystemUUID {
 		return ExecutionPlan{}, ErrPlanState
 	}
-	for id, pending := range s.plans {
+	for _, pending := range s.plans {
 		if pending.State == PlanStatePlanned || pending.State == PlanStateConfirmed {
 			pending.State = PlanStateCancelled
-			s.plans[id] = pending
-			if err := s.savePlanLocked(context.Background(), pending, actor.ID); err != nil {
+			if err := s.commitPlanLocked(context.Background(), pending, actor.ID); err != nil {
 				return ExecutionPlan{}, err
 			}
 		}
 	}
-	s.plans[plan.ID] = plan
-	if err := s.savePlanLocked(context.Background(), plan, actor.ID); err != nil {
+	if err := s.commitPlanLocked(context.Background(), plan, actor.ID); err != nil {
 		return ExecutionPlan{}, err
 	}
 	return clonePlan(plan), nil
@@ -468,6 +463,17 @@ func busy(volume Volume, mounted *hoststate.DataVolume) bool {
 	return volume.Conversion != nil || mounted.Operation != hoststate.VolumeOperationNone
 }
 
+// layoutTooSmall keeps planning and execution on the same reserve policy.
+// Without the current filesystem usage there is no known capacity rejection.
+func layoutTooSmall(volume Volume, after uint64) bool {
+	if volume.AvailableBytes == nil || volume.CapacityBytes == 0 {
+		return false
+	}
+	used := volume.CapacityBytes - min(*volume.AvailableBytes, volume.CapacityBytes)
+	reserve := capacity.Reserve(after)
+	return reserve > after || used > after-reserve
+}
+
 func planActions(kind PlanKind, layout, current Layout, spread bool) []Action {
 	actions := []Action{
 		{Kind: "erase_signatures", Description: "清除目标硬盘上现有的分区、文件系统和阵列签名"},
@@ -506,10 +512,7 @@ func (s *Service) ConfirmPlan(ctx context.Context, actor accounts.User, planID, 
 		return ExecutionPlan{}, ErrPlanNotFound
 	}
 	if !s.now().UTC().Before(plan.ExpiresAt) {
-		plan.State = PlanStateExpired
-		s.plans[planID] = plan
-		_ = s.savePlanLocked(ctx, plan, activity.SystemActor)
-		return clonePlan(plan), ErrPlanExpired
+		return s.expirePlanLocked(ctx, plan), ErrPlanExpired
 	}
 	if plan.State != PlanStatePlanned {
 		return clonePlan(plan), ErrPlanState
@@ -518,8 +521,7 @@ func (s *Service) ConfirmPlan(ctx context.Context, actor accounts.User, planID, 
 		return clonePlan(plan), ErrConfirmation
 	}
 	plan.State = PlanStateConfirmed
-	s.plans[planID] = plan
-	if err := s.savePlanLocked(ctx, plan, actor.ID); err != nil {
+	if err := s.commitPlanLocked(ctx, plan, actor.ID); err != nil {
 		return ExecutionPlan{}, err
 	}
 	return clonePlan(plan), nil
@@ -547,11 +549,9 @@ func (s *Service) ExecutePlan(ctx context.Context, actor accounts.User, planID s
 		return clonePlan(plan), nil
 	case PlanStateConfirmed:
 		if !s.now().UTC().Before(plan.ExpiresAt) {
-			plan.State = PlanStateExpired
-			s.plans[planID] = plan
-			_ = s.savePlanLocked(ctx, plan, activity.SystemActor)
+			plan = s.expirePlanLocked(ctx, plan)
 			s.mu.Unlock()
-			return clonePlan(plan), ErrPlanExpired
+			return plan, ErrPlanExpired
 		}
 	case PlanStateNeedsAttention:
 		// The ten minutes do not apply: the plan has run, and its disks
@@ -565,13 +565,27 @@ func (s *Service) ExecutePlan(ctx context.Context, actor accounts.User, planID s
 		return clonePlan(plan), ErrPlanState
 	}
 	current, exists := s.currentVolumeLocked()
-	if retry && exists != (plan.Kind == PlanKindAddDisks) {
+	needsVolume := plan.Kind == PlanKindAddDisks || plan.Kind == PlanKindReplaceDisk
+	if retry && exists != needsVolume {
 		s.mu.Unlock()
 		return clonePlan(plan), ErrPlanState
 	}
+	// Every call to the host before the operation runs shares one deadline.
+	deadline := time.Now().Add(operationCallTimeout)
+	addition := plan.Kind == PlanKindAddDisks && exists && s.executor != nil
+	var problem error
+	if addition {
+		var err error
+		plan, problem, err = s.preflightAdditionLocked(ctx, plan, current, deadline)
+		if err != nil || plan.State == PlanStateRunning || plan.State == PlanStateSucceeded {
+			s.mu.Unlock()
+			return clonePlan(plan), err
+		}
+	}
 	plan.State, plan.Step, plan.Failure = PlanStateRunning, "", ""
-	s.plans[planID] = plan
-	if err := s.savePlanLocked(ctx, plan, actor.ID); err != nil {
+	// The plan runs only once that is stored: shown running without a start,
+	// nothing would follow it, and no other plan could take its place.
+	if err := s.commitPlanLocked(ctx, plan, actor.ID); err != nil {
 		s.mu.Unlock()
 		return ExecutionPlan{}, err
 	}
@@ -584,36 +598,26 @@ func (s *Service) ExecutePlan(ctx context.Context, actor accounts.User, planID s
 	for _, planned := range plan.Disks {
 		targets = append(targets, DiskTarget{DiskID: planned.ID, Fingerprint: planned.Fingerprint})
 	}
-	// Closing the page must not stop the start halfway either.
-	startCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), operationCallTimeout)
+	if problem != nil {
+		return s.needsAttention(planID, problem)
+	}
+	// Stored as running, the plan starts even if the request ends now.
+	startCtx, cancel := context.WithDeadline(context.WithoutCancel(ctx), deadline)
 	defer cancel()
-	// A first run checks the host here as well, to answer at once; a retry
-	// leaves that to the Host Agent, which knows the steps that are done.
-	if !retry {
+	// A first run checks the host here as well, which the preflight of an
+	// addition already did; a retry leaves that to the Host Agent.
+	if !retry && !addition {
 		state, err := s.reader.Read(startCtx)
 		if err != nil {
 			return s.needsAttention(planID, err)
 		}
-		for _, planned := range plan.Disks {
-			disk, err := eligibleDisk(state, planned.ID, current.FilesystemUUID)
-			if err != nil || FingerprintDisk(disk) != planned.Fingerprint {
-				return s.needsAttention(planID, ErrDiskChanged)
-			}
+		if err := verifyPlanDisks(plan, current, state); err != nil {
+			return s.needsAttention(planID, err)
 		}
 		switch {
 		case plan.Kind == PlanKindCreateVolume && !exists:
 			if unrecordedVolume(state) {
 				return s.needsAttention(planID, ErrVolumeExists)
-			}
-		case plan.Kind == PlanKindAddDisks && exists:
-			observed := observeVolume(current, state)
-			if observed.State != VolumeStateAvailable || state.DataVolume == nil {
-				return s.needsAttention(planID, ErrVolumeChanged)
-			}
-			// The Host Agent may have started converting or spreading since
-			// the plan was made.
-			if busy(observed, state.DataVolume) {
-				return s.needsAttention(planID, ErrVolumeBusy)
 			}
 		case plan.Kind == PlanKindReplaceDisk && exists:
 			if observeVolume(current, state).State != VolumeStateDegraded || current.Layout != LayoutMirror {
@@ -654,6 +658,124 @@ func (s *Service) ExecutePlan(ctx context.Context, actor accounts.User, planID s
 	return s.track(planID, operation)
 }
 
+// preflightAdditionLocked checks a first addition, including a retry the host
+// never received. A journalled operation may already have changed the disks:
+// only the host can resume it. Recheck the plan after releasing s.mu for I/O.
+//
+// An error leaves the plan unchanged, as when fresh usage shows
+// that the files no longer fit. problem is a failed check that the caller
+// records once the plan runs, as for the other plans: it needs attention.
+func (s *Service) preflightAdditionLocked(ctx context.Context, plan ExecutionPlan, current Volume, deadline time.Time) (latest ExecutionPlan, problem, err error) {
+	if err := ctx.Err(); err != nil {
+		return plan, nil, err
+	}
+	readCtx, cancel := context.WithDeadline(ctx, deadline)
+	s.mu.Unlock()
+	retry := plan.State == PlanStateNeedsAttention
+	var state hoststate.State
+	var readErr error
+	if retry {
+		_, readErr = s.executor.VolumeOperation(readCtx, plan.ID)
+	}
+	resume := retry && readErr == nil
+	if !retry || errors.Is(readErr, ErrOperationNotFound) {
+		state, readErr = s.reader.Read(readCtx)
+	}
+	cancel()
+	s.mu.Lock()
+	latest = s.plans[plan.ID]
+	switch latest.State {
+	case PlanStateRunning, PlanStateSucceeded:
+		return latest, nil, nil
+	case plan.State:
+	default:
+		// Do not turn this click into a retry of a plan that another click
+		// has already started and stopped.
+		return latest, nil, ErrPlanState
+	}
+	// A read may succeed although the request ended meanwhile.
+	if err := ctx.Err(); err != nil {
+		return latest, nil, err
+	}
+	if !retry && !s.now().UTC().Before(latest.ExpiresAt) {
+		return s.expirePlanLocked(ctx, latest), nil, ErrPlanExpired
+	}
+	volume, exists := s.currentVolumeLocked()
+	if s.runningPlanLocked() != nil || (retry && s.supersededLocked(latest)) ||
+		!exists || !latest.CreatedAt.Equal(plan.CreatedAt) ||
+		volume.FilesystemUUID != current.FilesystemUUID || volume.Layout != current.Layout || !slices.Equal(volume.DiskIDs, current.DiskIDs) {
+		return latest, nil, ErrPlanState
+	}
+	if resume || readErr != nil {
+		return latest, readErr, nil
+	}
+	if err := verifyPlanDisks(latest, current, state); err != nil {
+		return latest, err, nil
+	}
+	observed := observeVolume(current, state)
+	if observed.State != VolumeStateAvailable || state.DataVolume == nil {
+		return latest, ErrVolumeChanged, nil
+	}
+	// The Host Agent may have started converting or spreading since planning.
+	if busy(observed, state.DataVolume) {
+		return latest, ErrVolumeBusy, nil
+	}
+	if latest.CapacityAfterBytes > 0 && knownAddUsage(current, observed, state, s.now()) && layoutTooSmall(observed, latest.CapacityAfterBytes) {
+		return latest, nil, ErrLayoutTooSmall
+	}
+	return latest, nil, nil
+}
+
+func (s *Service) expirePlanLocked(ctx context.Context, plan ExecutionPlan) ExecutionPlan {
+	plan.State = PlanStateExpired
+	s.plans[plan.ID] = plan
+	_ = s.savePlanLocked(ctx, plan, activity.SystemActor)
+	return clonePlan(plan)
+}
+
+func verifyPlanDisks(plan ExecutionPlan, current Volume, state hoststate.State) error {
+	for _, planned := range plan.Disks {
+		disk, err := eligibleDisk(state, planned.ID, current.FilesystemUUID)
+		if err != nil || FingerprintDisk(disk) != planned.Fingerprint {
+			return ErrDiskChanged
+		}
+	}
+	return nil
+}
+
+// knownAddUsage limits the new capacity gate to a fresh reading associated
+// with the exact mounted volume and its recorded member set. Unverifiable
+// usage keeps the old execution policy; it is not evidence that the files fit.
+func knownAddUsage(current, observed Volume, state hoststate.State, now time.Time) bool {
+	age := now.Sub(state.ObservedAt)
+	if age < 0 || age > operationCallTimeout || state.DataVolume == nil || current.FilesystemUUID == "" ||
+		!strings.EqualFold(current.FilesystemUUID, state.DataVolume.FilesystemUUID) ||
+		observed.AvailableBytes == nil || observed.CapacityBytes == 0 ||
+		*observed.AvailableBytes > observed.CapacityBytes ||
+		len(observed.DiskIDs) == 0 || len(observed.DiskIDs) != len(current.DiskIDs) {
+		return false
+	}
+	for _, id := range current.DiskIDs {
+		if !slices.Contains(observed.DiskIDs, id) {
+			return false
+		}
+	}
+	// The Host reports one filesystem-usage reading on one of its data
+	// disks. Do not let observeVolume's general display fallback use
+	// ambiguous or unrelated data-role readings to reject a plan.
+	seen := false
+	for _, disk := range state.Disks {
+		if disk.Role != hoststate.DiskRoleData || disk.FilesystemCapacityBytes == nil || disk.FilesystemAvailableBytes == nil {
+			continue
+		}
+		if seen || !slices.Contains(observed.DiskIDs, disk.ID.String()) || len(disk.ObservationIssues) != 0 {
+			return false
+		}
+		seen = true
+	}
+	return seen
+}
+
 // CancelPlan gives up a plan that has not run, so that the administrator
 // can leave it or plan again at once instead of waiting for it to expire.
 // Nothing has touched a disk before a plan runs.
@@ -675,8 +797,7 @@ func (s *Service) CancelPlan(ctx context.Context, actor accounts.User, planID st
 		return clonePlan(plan), ErrPlanState
 	}
 	plan.State = PlanStateCancelled
-	s.plans[planID] = plan
-	if err := s.savePlanLocked(ctx, plan, actor.ID); err != nil {
+	if err := s.commitPlanLocked(ctx, plan, actor.ID); err != nil {
 		return ExecutionPlan{}, err
 	}
 	return clonePlan(plan), nil
@@ -724,7 +845,15 @@ func (s *Service) ListVolumes(ctx context.Context) ([]Volume, error) {
 		current.State, current.AvailableBytes = VolumeStateUnavailable, nil
 		return []Volume{current}, nil
 	}
-	volume := observeVolume(current, state)
+	var volume Volume
+	if state.DataVolume.HasDifferentFilesystemUUID(current.FilesystemUUID) {
+		// A data role names the mount, not its identity: another volume is
+		// mounted in this one's place. Only this view says so; planning and
+		// execution leave the refusal to the Host Agent, which checks the UUID.
+		volume = offlineVolume(current, state)
+	} else {
+		volume = observeVolume(current, state)
+	}
 	s.describeMissing(&volume)
 	return []Volume{volume}, nil
 }
@@ -814,17 +943,27 @@ func (s *Service) currentVolumeLocked() (Volume, bool) {
 	return volume, true
 }
 
+// offlineVolume is the volume while it is not mounted: the size its disks
+// give it, and which of them the host does not show.
+func offlineVolume(volume Volume, state hoststate.State) Volume {
+	volume.State, volume.AvailableBytes, volume.Conversion, volume.Spread, volume.Restoring = VolumeStateUnavailable, nil, nil, nil, false
+	volume.MissingDisks = missingDisks(volume.DiskIDs, offlineMembers(state, volume.FilesystemUUID))
+	if sizes := diskSizes(state, volume.DiskIDs); len(sizes) > 0 {
+		volume.CapacityBytes = UsableBytes(volume.Layout, sizes)
+	}
+	if volume.DiskIDs == nil {
+		volume.DiskIDs = []string{}
+	}
+	return volume
+}
+
 // observeVolume adds what the host shows of the volume: whether it is
 // mounted and writable, its size and free space, its disks, and how far a
 // conversion to its layout has come.
 func observeVolume(volume Volume, state hoststate.State) Volume {
 	planned := volume.DiskIDs
-	volume.State, volume.AvailableBytes, volume.Conversion, volume.Spread, volume.MissingDisks, volume.Restoring = VolumeStateUnavailable, nil, nil, nil, nil, false
-	var raw []uint64
+	volume = offlineVolume(volume, state)
 	for _, disk := range state.Disks {
-		if slices.Contains(volume.DiskIDs, disk.ID.String()) {
-			raw = append(raw, disk.CapacityBytes)
-		}
 		if disk.Role != hoststate.DiskRoleData {
 			continue
 		}
@@ -839,17 +978,15 @@ func observeVolume(volume Volume, state hoststate.State) Volume {
 			volume.CapacityBytes, volume.AvailableBytes = *disk.FilesystemCapacityBytes, &available
 		}
 	}
-	if volume.AvailableBytes == nil && len(raw) > 0 {
-		volume.CapacityBytes = UsableBytes(volume.Layout, raw)
-	}
-	if volume.DiskIDs == nil {
-		volume.DiskIDs = []string{}
-	}
+	// The details below are this volume's only when the host names it. An
+	// older Host Agent names no filesystem, which HasDifferentFilesystemUUID
+	// does not count as another volume: the disks' role then still says that
+	// the volume is mounted.
 	mounted := state.DataVolume
 	if mounted == nil || volume.State == VolumeStateUnavailable || (volume.FilesystemUUID != "" && !strings.EqualFold(mounted.FilesystemUUID, volume.FilesystemUUID)) {
-		volume.MissingDisks = missingDisks(planned, offlineMembers(state, volume.FilesystemUUID))
 		return volume
 	}
+	volume.MissingDisks = nil
 	volume.DiskIDs = make([]string, 0, len(mounted.DiskIDs))
 	for _, id := range mounted.DiskIDs {
 		volume.DiskIDs = append(volume.DiskIDs, id.String())
@@ -986,10 +1123,20 @@ func (s *Service) loadPlans(ctx context.Context) error {
 	return nil
 }
 
+// commitPlanLocked publishes an administrator's change only after both
+// the plan and its audit entry have committed.
+func (s *Service) commitPlanLocked(ctx context.Context, plan ExecutionPlan, actorID string) error {
+	if err := s.savePlanLocked(ctx, plan, actorID); err != nil {
+		return err
+	}
+	s.plans[plan.ID] = plan
+	return nil
+}
+
 // savePlanLocked stores the plan and logs its new state as the actor's doing:
 // the administrator who planned, confirmed, started or cancelled it, or
 // activity.SystemActor when the service did it on its own (the plan expired,
-// ran into trouble or finished).
+// ran into trouble or finished). Both are written or neither is.
 func (s *Service) savePlanLocked(ctx context.Context, plan ExecutionPlan, actorID string) error {
 	if s.store == nil {
 		return nil
@@ -998,17 +1145,19 @@ func (s *Service) savePlanLocked(ctx context.Context, plan ExecutionPlan, actorI
 	if err != nil {
 		return err
 	}
-	_, err = s.store.db.ExecContext(ctx, `
+	return sqlitedb.WithTx(ctx, s.store.db, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `
 INSERT INTO storage_plans(id, document_json, updated_at) VALUES(?,?,?)
 ON CONFLICT(id) DO UPDATE SET document_json=excluded.document_json, updated_at=excluded.updated_at`,
-		plan.ID, string(document), sqlitedb.FormatTime(s.now()))
-	if err == nil {
-		_, err = s.store.db.ExecContext(ctx, `INSERT INTO audit_events
+			plan.ID, string(document), sqlitedb.FormatTime(s.now())); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO audit_events
 (id, actor_user_id, action, resource_type, resource_id, occurred_at, detail) VALUES(?,?,?,?,?,?,?)`,
 			"audit:"+strings.TrimPrefix(randomID(), "plan:"), actorID, "storage.plan."+string(plan.State), "storage_plan", plan.ID,
 			sqlitedb.FormatTime(s.now()), plan.Failure)
-	}
-	return err
+		return err
+	})
 }
 
 // eligibleDisk is the disk with the ID if a plan may erase it: an unused

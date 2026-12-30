@@ -48,7 +48,7 @@ func TestWebSearchFollowsTheContractAndItsSwitches(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	accountService := accounts.NewService(store, apiCredentials{}, accounts.Options{})
+	accountService := accounts.NewService(store, apiCredentials{}, accounts.Options{PasswordCost: fixturePasswordCost})
 	settings, err := websearch.OpenStore(filepath.Join(dir, "web-search.db"))
 	if err != nil {
 		t.Fatal(err)

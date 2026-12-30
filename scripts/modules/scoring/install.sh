@@ -65,9 +65,38 @@ done
 systemctl enable anas-module-scoring.socket anas-module-scoring.service
 systemctl restart anas-module-scoring.socket
 systemctl restart anas-module-scoring.service
-for _ in $(seq 1 30); do
-  systemctl is-active --quiet anas-module-scoring.service && [[ -S /run/a-nas-modules/scoring.sock ]] && break
-  sleep 1
-done
-systemctl is-active --quiet anas-module-scoring.service || { journalctl -u anas-module-scoring --no-pager -n 30 >&2; exit 4; }
+# The socket unit listens before the module has opened its database.
+# Wait for the module's normal reply to a read without a session.
+scoring_ready() {
+  timeout 30s python3 -I - /run/a-nas-modules/scoring.sock <<'PY'
+import http.client
+import json
+import socket
+import sys
+import time
+
+while True:
+    connection = http.client.HTTPConnection("scoring")
+    try:
+        connection.sock = socket.socket(socket.AF_UNIX)
+        connection.sock.settimeout(1)
+        connection.sock.connect(sys.argv[1])
+        connection.request("GET", "/api/v1/modules/scoring/me")
+        with connection.getresponse() as response:
+            if response.status == 401:
+                body = response.read(4097)
+                if len(body) <= 4096 and not response.length and json.loads(body)["error"]["code"] == "authentication_required":
+                    break
+    except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError):
+        pass
+    finally:
+        connection.close()
+    time.sleep(0.5)
+PY
+}
+if ! scoring_ready || ! systemctl is-active --quiet anas-module-scoring.service; then
+  echo "photo scoring did not become ready: check the service and its response on the module socket" >&2
+  journalctl -u anas-module-scoring --no-pager -n 30 >&2 || true
+  exit 4
+fi
 echo "photo scoring is installed and running"

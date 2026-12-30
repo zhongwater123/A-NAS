@@ -24,9 +24,15 @@ import { Members } from "./Members";
 import { Milestones } from "./Milestones";
 import { MemberFace } from "./parts";
 import { Timeline } from "./Timeline";
-import { Vaccines } from "./Vaccines";
+import { PlanDialog, Vaccines } from "./Vaccines";
 
 export type Board = "timeline" | "album" | "growth" | "vaccines" | "milestones" | "family";
+
+// ChannelRequest is what another window or a notice asks a channel to show;
+// each request is a new object, so asking for the same board twice shows it twice.
+export interface ChannelRequest {
+  board?: Board;
+}
 
 const boards: Array<{ id: Board; label: string }> = [
   { id: "timeline", label: "时间线" },
@@ -63,14 +69,45 @@ const backlogDays = 60;
 
 // Channel is a baby's channel: the boards in the middle, and beside them
 // who the baby is, how old, what to record and what is due. Photos, videos
-// or a recording dropped anywhere on it, or pasted, start a record.
-export function Channel({ baby }: { baby: FamilyBaby }) {
+// or a recording dropped anywhere on it, or pasted, start a record. It opens
+// on the timeline unless asked for another board. A request made while it is
+// open changes the board and reads the records again, as photos may have
+// joined them. What is being written stays: the dialogs belong to the channel,
+// not to a board, and the window keeps the text typed on a board (drafts.ts).
+export function Channel({
+  baby,
+  request,
+  onWriting,
+}: {
+  baby: FamilyBaby;
+  request?: ChannelRequest;
+  /** Says whether a record, the profile or the vaccine plan is being edited, which leaving the channel would lose. */
+  onWriting: (writing: boolean) => void;
+}) {
   const family = useFamily();
-  const [board, setBoard] = useState<Board>("timeline");
-  const [draft, setDraft] = useState<Draft>();
+  const [board, setBoard] = useState<Board>(request?.board ?? "timeline");
+  const [draft, holdDraft] = useState<Draft>();
+  const [timelineDenied, setTimelineDenied] = useState(false);
+  const setDraft = (next?: Draft) => {
+    if (!timelineDenied || !next) holdDraft(next);
+  };
   const [editing, setEditing] = useState(false);
+  // The vaccine plan as it was when its dialog opened.
+  const [planning, setPlanning] = useState<string[]>();
   // Every change to the channel bumps the version, so each board reads again.
   const [version, setVersion] = useState(0);
+  const [answered, setAnswered] = useState(request);
+  if (request && request !== answered) {
+    setAnswered(request);
+    setBoard(request.board ?? "timeline");
+    setVersion((value) => value + 1);
+  }
+  const writing = Boolean(draft) || editing || planning !== undefined;
+  useEffect(() => {
+    if (!writing) return;
+    onWriting(true);
+    return () => onWriting(false);
+  }, [writing, onWriting]);
   // Growth and the schedule feed the side panel and two boards; null is a
   // failed read.
   const [growth, setGrowth] = useState<FamilyGrowth | null>();
@@ -81,13 +118,16 @@ export function Channel({ baby }: { baby: FamilyBaby }) {
   const depth = useRef(0);
   const root = useRef<HTMLDivElement>(null);
   const changed = () => setVersion((value) => value + 1);
-  // A record saved shows where it was added from when that board holds its
-  // kind, and in the timeline otherwise.
-  const saved = (record: FamilyRecord) => {
-    setDraft(undefined);
+  // A quick journal can finish after another editor has opened.
+  const added = (record: FamilyRecord) => {
     setFresh(record.id);
-    if (!shows[board].includes(record.kind)) setBoard("timeline");
     changed();
+  };
+  const saved = (record: FamilyRecord) => {
+    draft?.saved?.();
+    holdDraft((current) => (current === draft ? undefined : current));
+    added(record);
+    if (!shows[board].includes(record.kind)) setBoard("timeline");
   };
 
   // start opens the composer with files the member brought: photos and
@@ -99,6 +139,21 @@ export function Channel({ baby }: { baby: FamilyBaby }) {
     else if (audio) setDraft({ kind: "recording", audio });
   };
   const carriesFiles = (event: React.DragEvent) => !draft && event.dataTransfer.types.includes("Files");
+  const next = nextDay(baby);
+  // A guardian edits the baby's profile from its portrait.
+  const portrait = (className: string) =>
+    family.overview.me.guardian ? (
+      <button
+        type="button"
+        className={styles.fcPortraitButton}
+        onClick={() => setEditing(true)}
+        aria-label="编辑宝宝资料"
+      >
+        <BabyAvatar baby={baby} className={className} />
+      </button>
+    ) : (
+      <BabyAvatar baby={baby} className={className} />
+    );
 
   // A paste goes to the window last pressed in, unless into a field.
   const inside = useRef(false);
@@ -173,6 +228,17 @@ export function Channel({ baby }: { baby: FamilyBaby }) {
       }}
     >
       <Tabs.Root value={board} onValueChange={(value) => setBoard(value as Board)} className={styles.fcMain}>
+        {/* A narrow window has no room for the side panel; who the baby is and how old stay above the boards. */}
+        <div className={styles.fcBrief}>
+          {portrait(styles.fcBriefFace)}
+          <div>
+            <h1>
+              {baby.name}
+              {baby.nickname && <small>{baby.nickname}</small>}
+            </h1>
+            <p>{[ageText(baby.age), next].filter(Boolean).join(" · ")}</p>
+          </div>
+        </div>
         <Tabs.List className={styles.fcTabs} aria-label="板块">
           {boards.map(({ id, label }) => (
             <Tabs.Trigger key={id} value={id} className={styles.fcTab}>
@@ -190,14 +256,19 @@ export function Channel({ baby }: { baby: FamilyBaby }) {
         <div className={styles.fcScroll}>
           <Tabs.Content value="timeline" className={styles.fcBoard}>
             <Timeline
+              key={`${family.userId}:${baby.id}`}
               baby={baby}
               version={version}
               growth={growth}
               fresh={fresh}
               onChanged={changed}
-              onAdded={saved}
+              onAdded={added}
               onEdit={setDraft}
               onRecord={record}
+              onAccess={(allowed) => {
+                setTimelineDenied(!allowed);
+                if (!allowed) holdDraft(undefined);
+              }}
             />
           </Tabs.Content>
           <Tabs.Content value="album" className={styles.fcBoard}>
@@ -213,7 +284,7 @@ export function Channel({ baby }: { baby: FamilyBaby }) {
             />
           </Tabs.Content>
           <Tabs.Content value="vaccines" className={styles.fcBoard}>
-            <Vaccines baby={baby} schedule={schedule} fresh={fresh} onPlanned={setSchedule} onRecord={setDraft} />
+            <Vaccines schedule={schedule} fresh={fresh} onPlan={setPlanning} onRecord={setDraft} />
           </Tabs.Content>
           <Tabs.Content value="milestones" className={styles.fcBoard}>
             <Milestones baby={baby} version={version} onAdd={setDraft} />
@@ -226,18 +297,7 @@ export function Channel({ baby }: { baby: FamilyBaby }) {
 
       <aside className={styles.fcSide} aria-label={`${baby.name}的资料`}>
         <div className={styles.fcProfile}>
-          {family.overview.me.guardian ? (
-            <button
-              type="button"
-              className={styles.fcPortraitButton}
-              onClick={() => setEditing(true)}
-              aria-label="编辑宝宝资料"
-            >
-              <BabyAvatar baby={baby} className={styles.fcPortrait} />
-            </button>
-          ) : (
-            <BabyAvatar baby={baby} className={styles.fcPortrait} />
-          )}
+          {portrait(styles.fcPortrait)}
           <h1>
             {baby.name}
             {baby.nickname && <small>{baby.nickname}</small>}
@@ -250,7 +310,12 @@ export function Channel({ baby }: { baby: FamilyBaby }) {
           </p>
           <p className={styles.fcBorn}>
             {longDate(baby.birthDate)}出生
-            <NextDay baby={baby} />
+            {next && (
+              <>
+                <br />
+                {next}
+              </>
+            )}
           </p>
         </div>
 
@@ -330,7 +395,12 @@ export function Channel({ baby }: { baby: FamilyBaby }) {
         </DropdownMenu.Portal>
       </DropdownMenu.Root>
 
-      {draft && <Composer baby={baby} draft={draft} onClose={() => setDraft(undefined)} onSaved={saved} />}
+      {!timelineDenied && draft && (
+        <Composer baby={baby} draft={draft} onClose={() => setDraft(undefined)} onSaved={saved} />
+      )}
+      {planning && (
+        <PlanDialog baby={baby} plan={planning} onClose={() => setPlanning(undefined)} onPlanned={setSchedule} />
+      )}
       {editing && (
         <BabyDialog
           baby={baby}
@@ -406,8 +476,8 @@ function DueRow({ dose, onRecord }: { dose: FamilyScheduledDose; onRecord: (draf
   );
 }
 
-// NextDay counts down to the next 满月, 百天 or birthday.
-function NextDay({ baby }: { baby: FamilyBaby }) {
+// nextDay counts down to the next 满月, 百天 or birthday.
+function nextDay(baby: FamilyBaby): string | undefined {
   const [year, month, day] = baby.birthDate.split("-").map(Number);
   const birth = new Date(year, month - 1, day);
   const addMonths = (months: number) => {
@@ -426,13 +496,10 @@ function NextDay({ baby }: { baby: FamilyBaby }) {
   const now = new Date();
   const start = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   for (const [title, date] of candidates) {
+    // A number takes a space after the character before it: 距 2 岁生日, 距周岁.
+    const named = /^\d/.test(title) ? ` ${title}` : title;
     const days = Math.round((date.getTime() - start) / 86_400_000);
-    if (days > 0)
-      return (
-        <>
-          <br />距{title}还有 {days} 天
-        </>
-      );
+    if (days > 0) return `距${named}还有 ${days} 天`;
   }
-  return null;
+  return undefined;
 }

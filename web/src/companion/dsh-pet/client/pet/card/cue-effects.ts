@@ -128,7 +128,7 @@ export function createCueEffects(rt: CueEffectsRuntime) {
       }
       hub.deferStage(null);
       card.actions.setOnce(terminal || rotating || holding);
-      card.actions.setAnim(name);
+      card.actions.setAnim(name, 'vnas');
     };
 
     /** 说话（碎碎念、命令气泡、对话回复、清空）：序号变化即执行清空或弹气泡。 */

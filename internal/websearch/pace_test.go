@@ -149,6 +149,45 @@ func TestTheNextPageAsksOnlyTheEnginesThatFoundSomething(t *testing.T) {
 	}
 }
 
+// The window empties a retried page only if an engine answered, and cannot
+// tell that from the engines named: a later page leaves some out.
+func TestAnUpdateCountsTheEnginesThatAnswered(t *testing.T) {
+	backend := &recordingBackend{responses: map[string]Response{
+		"baidu":     {Results: []RawResult{{URL: "https://example.org/baidu", Engine: "baidu"}}},
+		"360search": {Results: []RawResult{{URL: "https://example.org/360", Engine: "360search"}}},
+	}}
+	service := newTestService(t, backend, NewMemorySwitch(true))
+	answered := func(number, want int) shown {
+		t.Helper()
+		page, err := search(service, "u1", Query{Text: "天气", Category: Web, Page: number})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if last := page.updates[len(page.updates)-1]; last.Answered != want {
+			t.Fatalf("page %d: %d engines answered, want %d: %+v", number, last.Answered, want, last)
+		}
+		return page
+	}
+	// Those that found nothing answered too.
+	answered(1, 5)
+	set := func(engine string, response Response) {
+		backend.mu.Lock()
+		backend.responses[engine] = response
+		backend.mu.Unlock()
+	}
+	set("baidu", Response{Unresponsive: [][]string{{"baidu", "timeout"}}})
+	set("360search", Response{Unresponsive: [][]string{{"360search", "CAPTCHA"}}})
+	page := answered(2, 0)
+	if len(page.Unresponsive) != 1 || len(page.Paused) != 1 {
+		t.Fatalf("unresponsive %v, paused %v", page.Unresponsive, page.Paused)
+	}
+	// 360 搜索 is not asked while paused; 百度 has nothing more.
+	set("baidu", Response{})
+	answered(2, 1)
+	// Its kept answer counts as well.
+	answered(2, 1)
+}
+
 func TestABlockedEngineIsPausedLongerEachTime(t *testing.T) {
 	captcha := Response{Unresponsive: [][]string{{"360search", "CAPTCHA"}}}
 	backend := &recordingBackend{responses: map[string]Response{"360search": captcha}}

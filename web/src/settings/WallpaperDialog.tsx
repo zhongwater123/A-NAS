@@ -1,25 +1,20 @@
 import { ArrowLeft, Wallpaper as WallpaperIcon, X } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
-import type { Wallpaper, WallpaperStyle } from "../api.generated";
-import { uploadWallpaper } from "../desktop/api";
-import { wallpaperBackdrop } from "../desktop/wallpaper";
+import type { WallpaperStyle } from "../api.generated";
+import { useWallpaper, wallpaperBackdrop } from "../desktop/wallpaper";
 import { DesktopPreview } from "./DesktopPreview";
-import { ImageSources, loadImage } from "./ImageSources";
+import { ImageSources } from "./ImageSources";
 import { Banner, messageOf } from "./parts";
 import styles from "./settings.module.css";
+import { useImageDraft } from "./useImageDraft";
+import { uploadWallpaper } from "./wallpaperApi";
 
 // WallpaperDialog lets an administrator pick the picture every desktop shows,
 // from this computer, their NAS files or their photo libraries. The page
 // scales it to at most 3840 px on the long side and sends a JPEG, which leaves
 // the photo's location and other metadata behind; the server makes the stored
 // wallpaper from it all the same.
-
-interface Picked {
-  url: string;
-  image: HTMLImageElement;
-  revoke?: () => void;
-}
 
 export const wallpaperMaxEdge = 3840;
 
@@ -30,18 +25,11 @@ export function WallpaperDialog({
 }: {
   style: WallpaperStyle;
   onClose: () => void;
-  onSaved: (wallpaper: Wallpaper) => void;
+  onSaved: () => void;
 }) {
-  const [picked, setPicked] = useState<Picked>();
-  const [opening, setOpening] = useState(false);
+  const { picked, opening, error, setError, open, reset } = useImageDraft();
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState("");
-  // Opening another image and closing let the last one go.
-  const pickedRef = useRef<Picked>(undefined);
-  useLayoutEffect(() => {
-    pickedRef.current = picked;
-  });
-  useEffect(() => () => pickedRef.current?.revoke?.(), []);
+  const { busy, save: saveWallpaper } = useWallpaper();
 
   const close = useCallback(() => {
     if (!saving) onClose();
@@ -54,32 +42,18 @@ export function WallpaperDialog({
     return () => window.removeEventListener("keydown", onKey);
   }, [close]);
 
-  const open = useCallback(async (url: string, revoke?: () => void) => {
-    setOpening(true);
-    setError("");
-    try {
-      const image = await loadImage(url);
-      pickedRef.current?.revoke?.();
-      setPicked({ url, image, revoke });
-    } catch {
-      revoke?.();
-      setError("浏览器打不开这张图片。HEIC 等格式可以先放到 NAS 上，再从“NAS 文件”或“相册”里选择。");
-    } finally {
-      setOpening(false);
-    }
-  }, []);
-
-  const repick = () => {
-    picked?.revoke?.();
-    setPicked(undefined);
-    setError("");
-  };
   const save = async () => {
-    if (!picked) return;
+    if (!picked || busy) return;
     setSaving(true);
     setError("");
     try {
-      onSaved(await uploadWallpaper(await scaleToJPEG(picked.image)));
+      const saved = await saveWallpaper(async (signal, assertCurrent) => {
+        const picture = await scaleToJPEG(picked.image);
+        assertCurrent();
+        return uploadWallpaper(picture, signal);
+      });
+      if (saved) onSaved();
+      else setSaving(false);
     } catch (caught) {
       setError(messageOf(caught));
       setSaving(false);
@@ -102,7 +76,7 @@ export function WallpaperDialog({
       >
         <header className={styles.avdHead}>
           {picked ? (
-            <button className={styles.setIconBtn} aria-label="重新选择图片" onClick={repick} disabled={saving}>
+            <button className={styles.setIconBtn} aria-label="重新选择图片" onClick={() => reset()} disabled={saving}>
               <ArrowLeft />
             </button>
           ) : (
@@ -140,13 +114,18 @@ export function WallpaperDialog({
               <button className={styles.setBtn} onClick={close} disabled={saving}>
                 取消
               </button>
-              <button className={`${styles.setBtn} primary`} onClick={() => void save()} disabled={saving}>
+              <button className={`${styles.setBtn} primary`} onClick={() => void save()} disabled={saving || busy}>
                 {saving ? "正在保存…" : "设为壁纸"}
               </button>
             </footer>
           </>
         ) : (
-          <ImageSources opening={opening} onPick={(url, revoke) => void open(url, revoke)} onError={setError} />
+          <ImageSources
+            opening={opening}
+            onPick={(url, revoke) => void open(url, revoke)}
+            onClearError={() => setError("")}
+            onReject={reset}
+          />
         )}
       </div>
     </div>

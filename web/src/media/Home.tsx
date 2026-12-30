@@ -218,24 +218,8 @@ export function HomePage({
         <div className={styles.mcWelcomeArt} aria-hidden="true">
           <Clapperboard />
         </div>
-        <h1>把你的视频变成私人影院</h1>
-        <p>
-          选择存放电影、电视剧或家庭视频的文件夹，影视中心会自动识别片名、季和集，生成海报墙，并记住每个人看到哪里。
-        </p>
-        <ol>
-          <li>
-            <strong>1</strong>
-            <span>新建媒体库，选择类型</span>
-          </li>
-          <li>
-            <strong>2</strong>
-            <span>选择个人空间或共享空间中的文件夹</span>
-          </li>
-          <li>
-            <strong>3</strong>
-            <span>扫描完成后即可播放</span>
-          </li>
-        </ol>
+        <h1>还没有媒体库</h1>
+        <p>新建媒体库，选择存放电影、电视剧或家庭视频的文件夹。</p>
         {canCreate && (
           <button type="button" className={styles.mcPrimary} onClick={onCreateLibrary}>
             <FolderPlus />

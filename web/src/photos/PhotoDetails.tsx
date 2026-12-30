@@ -13,6 +13,7 @@ import {
   libraryName,
   libraryOf,
   liveVideoHint,
+  locationRemovedHint,
   messageOf,
   ownLibrary,
   sharedLibrary,
@@ -59,11 +60,12 @@ interface Props {
   caller: Caller;
   actions: DetailsActions;
   onChanged: (asset: PhotoAsset) => void;
+  onRenamed: (name: string) => void;
 }
 
 // PhotoDetails is the viewer's side panel: when and what the photo or video
 // is, who is in a photo, the text in it, its tags and its albums.
-export function PhotoDetails({ asset, details, caller, actions, onChanged }: Props) {
+export function PhotoDetails({ asset, details, caller, actions, onChanged, onRenamed }: Props) {
   const [tag, setTag] = useState("");
   const [attaching, setAttaching] = useState(false);
   const current = details ?? asset;
@@ -106,7 +108,7 @@ export function PhotoDetails({ asset, details, caller, actions, onChanged }: Pro
             type="button"
             aria-label={video ? "重命名视频" : "重命名照片"}
             title="重命名"
-            onClick={() => void actions.rename(current).then((renamed) => renamed && onChanged(renamed))}
+            onClick={() => void actions.rename(current).then((renamed) => renamed && onRenamed(renamed.name))}
           >
             <Pencil />
           </button>
@@ -165,6 +167,7 @@ export function PhotoDetails({ asset, details, caller, actions, onChanged }: Pro
           {current.alsoKeptBy.join("、")} 也保存了这{video ? "段视频" : "张照片"}。
         </p>
       ) : null}
+      {current.locationRemoved && <p className={styles.phDetailsHint}>{locationRemovedHint}</p>}
       {current.liveVideoMissing && (
         <section className={styles.phDetailsLive} aria-label="实况照片">
           <p>

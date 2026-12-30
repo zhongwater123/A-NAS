@@ -1595,6 +1595,11 @@ button.ac-get.open:hover {
   color: #8b5410;
   background: var(--ac-warning-soft);
 }
+/* Above a whole stage, which has no body to hold it. */
+.ac-sheet > .ac-banner-note {
+  flex: none;
+  margin: 16px 18px 0;
+}
 
 /* Install plan */
 .ac-plan {

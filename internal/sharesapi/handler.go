@@ -82,6 +82,7 @@ func (h *handler) routes() {
 	h.mux.HandleFunc("POST "+p, h.create)
 	h.mux.HandleFunc("GET "+p+"/members", h.listMembers)
 	h.mux.HandleFunc("GET "+p+"/notifications", h.notifications)
+	h.mux.HandleFunc("GET "+p+"/unread", h.unread)
 	h.mux.HandleFunc("GET "+p+"/{shareID}", h.get)
 	h.mux.HandleFunc("POST "+p+"/{shareID}/view", h.view)
 	h.mux.HandleFunc("GET "+p+"/{shareID}/messages", h.messages)
@@ -176,23 +177,12 @@ func (h *handler) list(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, err)
 		return
 	}
-	items, err := h.store.List(r.Context(), actor(r), direction)
+	page, err := h.store.ListPage(r.Context(), actor(r), direction, offset, limit)
 	if err != nil {
 		h.fail(w, r, err)
 		return
 	}
-	if offset > int64(len(items)) {
-		offset = int64(len(items))
-	}
-	end := int(offset) + limit
-	response := map[string]any{}
-	if end < len(items) {
-		response["nextOffset"] = end
-	} else {
-		end = len(items)
-	}
-	response["items"] = items[int(offset):end]
-	httpjson.Write(w, http.StatusOK, response)
+	httpjson.Write(w, http.StatusOK, page)
 }
 func (h *handler) listMembers(w http.ResponseWriter, r *http.Request) {
 	if h.members == nil {
@@ -305,6 +295,14 @@ func (h *handler) notifications(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpjson.Write(w, http.StatusOK, map[string]any{"items": items})
+}
+func (h *handler) unread(w http.ResponseWriter, r *http.Request) {
+	counts, err := h.store.Unread(r.Context(), actor(r))
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	httpjson.Write(w, http.StatusOK, counts)
 }
 func (h *handler) revoke(w http.ResponseWriter, r *http.Request) {
 	if err := h.store.Revoke(r.Context(), actor(r), r.PathValue("shareID")); err != nil {

@@ -11,6 +11,7 @@ import {
   ScrollText,
   Search,
   SquareTerminal,
+  Tablet,
   UsersRound,
   Wifi,
   X,
@@ -34,27 +35,28 @@ import { loadPinyin } from "../music/pinyin";
 import { displayName } from "../people/people";
 import { hasNewVersion, useSystemUpdate, waitsForRestart } from "../systemupdate/status";
 import { useToasts } from "../ui/feedback";
+import { useWindowShown } from "../ui/useWindowShown";
 import { AccountSection } from "./AccountSection";
 import { AssistantSection } from "./AssistantSection";
+import { EinkSection } from "./EinkSection";
 import { roleLabel } from "./labels";
 import { type LogsPreset, LogsSection } from "./logs/LogsSection";
 import { NetworkSection } from "./NetworkSection";
 import { OverviewSection } from "./OverviewSection";
 import { PersonalizationSection } from "./PersonalizationSection";
 import { Avatar, type SettingsKit, SettingsKitContext } from "./parts";
-import { StorageSection, useVolumes } from "./StorageSection";
+import { StorageSection } from "./StorageSection";
 import { SystemUpdateSection } from "./SystemUpdateSection";
 import { type SearchEntry, searchEntries, searchSettings } from "./search";
-// After the sections' stylesheets, which these rules follow.
 import styles from "./settings.module.css";
-import type { StoragePlanFlow } from "./storagePlan";
+import { useStoragePlan } from "./storagePlan";
+import type { StoragePlanSlot } from "./storagePlanSlot";
 import { TerminalSection } from "./TerminalSection";
 import { TaskManagerSection } from "./taskmanager/TaskManagerSection";
 import type { SessionStatus } from "./terminal";
 import { UsersSection } from "./UsersSection";
+import { useVolumes } from "./useVolumes";
 import { WebSearchSection } from "./WebSearchSection";
-
-export { type StoragePlanFlow, useStoragePlan } from "./storagePlan";
 
 export type SettingsSection =
   | "account"
@@ -68,6 +70,7 @@ export type SettingsSection =
   | "terminal"
   | "task-manager"
   | "web-search"
+  | "eink"
   | "assistant";
 
 interface SectionLink {
@@ -90,6 +93,7 @@ const sectionGroups: SectionLink[][] = [
     { id: "users", label: "用户与权限", icon: UsersRound, adminOnly: true },
     { id: "personalization", label: "个性化", icon: Palette, adminOnly: true },
     { id: "web-search", label: "网页搜索", icon: Globe, adminOnly: true },
+    { id: "eink", label: "墨水屏", icon: Tablet, adminOnly: true },
     { id: "assistant", label: "VNAS", icon: Bot, adminOnly: true },
   ],
   [
@@ -127,7 +131,7 @@ export function SettingsPanel({
   // A row the desktop asks to bring into view, in the section it set (apps.tsx WindowIntentPayloads).
   intent?: { anchor: string };
   onIntentHandled?: (handled: { anchor: string }) => void;
-  storagePlan: StoragePlanFlow;
+  storagePlan: StoragePlanSlot;
   // onUserChange receives the account after its owner changed the nickname or avatar.
   onUserChange: (user: User) => void;
   onLogout: () => void;
@@ -142,9 +146,10 @@ export function SettingsPanel({
   const [passwordRequested, setPasswordRequested] = useState(false);
   // "登录记录" in My account opens the logs on sign-ins.
   const [logsPreset, setLogsPreset] = useState<LogsPreset>();
-  const volumes = useVolumes(storagePlan.plan?.state);
+  const planFlow = useStoragePlan(storagePlan);
   // A new version is marked in the sidebar and listed in the overview.
-  const update = useSystemUpdate(isAdmin).status;
+  const { status, error: updateReadError } = useSystemUpdate(isAdmin);
+  const update = updateReadError !== undefined && hasNewVersion(status) ? undefined : status;
   // Once opened, the terminal stays mounted while other sections are shown,
   // so its shell runs until the settings window closes.
   const [terminalOpened, setTerminalOpened] = useState(current === "terminal");
@@ -171,6 +176,25 @@ export function SettingsPanel({
 
   const shell = useRef<HTMLDivElement>(null);
   const main = useRef<HTMLDivElement>(null);
+  const shown = useWindowShown(shell);
+  const [pageShown, setPageShown] = useState(false);
+  useLayoutEffect(() => {
+    const page = main.current;
+    // The CSS container query alone decides when "sections" hides the page.
+    // Forget the measurement while minimized: a resize of a hidden window
+    // may not report a size before the window is shown again.
+    const measure = () => setPageShown(Boolean(shown && page && getComputedStyle(page).display !== "none"));
+    measure();
+    if (!shown || !page || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(page);
+    return () => observer.disconnect();
+  }, [pane, shown]);
+  const volumes = useVolumes(
+    planFlow.plan,
+    session,
+    shown && pageShown && (current === "overview" || current === "storage"),
+  );
   const { toast, element: toasts } = useToasts();
   const kit = useMemo<SettingsKit>(
     () => ({ container: shell, toast, showSections: () => setPane("sections") }),
@@ -284,11 +308,12 @@ export function SettingsPanel({
                 />
               )}
               {current === "storage" && (
-                <StorageSection host={host} volumes={volumes} isAdmin={isAdmin} flow={storagePlan} />
+                <StorageSection host={host} volumes={volumes} isAdmin={isAdmin} flow={planFlow} />
               )}
               {current === "system-update" && <SystemUpdateSection onOpenLogs={() => openLogs("system")} />}
               {current === "personalization" && <PersonalizationSection />}
               {current === "web-search" && <WebSearchSection />}
+              {current === "eink" && <EinkSection />}
               {current === "network" && <NetworkSection />}
               {current === "assistant" && <AssistantSection onKeyChange={onAssistantKeyChange} />}
               {current === "users" && (

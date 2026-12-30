@@ -86,6 +86,38 @@
     padding: 14px 24px 18px;
     border-top: 1px solid var(--ph-line, rgba(0, 0, 0, 0.08));
   }
+  /* The question over a dialog with unsaved content, in the measures of the
+     windows' other confirmations (ui/feedback). */
+  .fc-backdrop.over {
+    z-index: 32;
+  }
+  .fc-modal.unsaved {
+    z-index: 33;
+    gap: 18px;
+    width: min(340px, calc(100% - 32px));
+    padding: 20px;
+  }
+  .fc-modal.unsaved h2 {
+    margin: 0;
+    font-family: var(--ph-heading-font, inherit);
+    font-size: 16px;
+    font-weight: 600;
+  }
+  .fc-unsaved-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+  .fc-unsaved-actions button {
+    height: 36px;
+    padding: 0 16px;
+    border: 0;
+    border-radius: var(--radius-md);
+    background: var(--ph-hover, rgba(20, 26, 38, 0.07));
+  }
+  .fc-unsaved-actions .discard {
+    background: var(--ph-danger, var(--color-danger));
+  }
   @keyframes fc-fade {
     from {
       opacity: 0;
@@ -109,4 +141,15 @@
 .fc-modal-close:not(:disabled):hover {
   color: var(--ph-ink);
   background: var(--ph-hover, rgba(0, 0, 0, 0.05));
+}
+/* The dialog holds the focus itself when there is no field to start in; its
+   controls show theirs. */
+.fc-modal:focus-visible {
+  outline: none;
+}
+.fc-unsaved-actions button {
+  font-weight: 600;
+}
+.fc-unsaved-actions .discard {
+  color: #fff;
 }

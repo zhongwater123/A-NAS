@@ -9,4 +9,9 @@ export const sharesQueryClient = () =>
 
 export const sharesListKey = ["shares", "list"] as const;
 export const unreadKey = ["shares", "unread"] as const;
+export const noticesKey = ["shares", "notifications"] as const;
+// One share and, under it, a recipient's save jobs of it.
+export const sharesDetailKey = ["shares", "share"] as const;
+export const shareKey = (shareId: string) => [...sharesDetailKey, shareId] as const;
+export const jobsKey = (shareId: string) => [...shareKey(shareId), "jobs"] as const;
 export const threadKey = (shareId: string, recipientId: string) => ["shares", "thread", shareId, recipientId] as const;

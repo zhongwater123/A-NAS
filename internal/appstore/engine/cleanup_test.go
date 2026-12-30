@@ -124,7 +124,7 @@ func TestInterruptedInstallNeverRecordsMutableTagsForDeletion(t *testing.T) {
 		held:  make(chan struct{}, 1),
 	}
 	store, state := newStore(t, docker, runner)
-	defer store.Stop()
+	defer func() { _ = store.Stop() }()
 	plan, err := store.Plan(context.Background(), "memos", identity)
 	if err != nil {
 		t.Fatal(err)

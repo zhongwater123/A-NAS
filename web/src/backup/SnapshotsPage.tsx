@@ -1,3 +1,4 @@
+import { useIsMutating, useMutation, useQuery } from "@tanstack/react-query";
 import {
   ArchiveRestore,
   ArrowLeft,
@@ -10,15 +11,18 @@ import {
   RefreshCw,
   Trash2,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 
+import { rereadLabel } from "../api/unanswered";
 import { formatBytes } from "../lib/bytes";
 import { spaceLabel } from "../lib/spaces";
 import { rowGestures } from "../ui/rowGestures";
 import { Dialog, EmptyState, EntryIcon, Notice, Spinner } from "../ui/workspace";
 import workspaceStyles from "../ui/workspace.module.css";
 import {
+  canRetryBackupRead,
   deleteSnapshot,
+  isVolumeOffline,
   keepSnapshot,
   listSnapshotEntries,
   messageOf,
@@ -29,7 +33,7 @@ import {
 } from "./api";
 import { useBackup } from "./BackupCenter";
 import styles from "./backup.module.css";
-import { formatClock, formatCount, formatDateTime, formatDay, restoredSnapshotName } from "./format";
+import { formatClock, formatCount, formatDateTime, formatDay, restoredSnapshotName, snapshotTitle } from "./format";
 import { OriginBadge, SpaceSwitcher } from "./parts";
 
 interface Crumb {
@@ -62,16 +66,26 @@ function changeSince(snapshot: Snapshot, before?: Snapshot): { text: string; ton
   return undefined;
 }
 
-// snapshotTitle drops the timestamp a scheduled snapshot's name repeats.
-export const snapshotTitle = (snapshot: Pick<Snapshot, "name" | "origin">) =>
-  snapshot.origin === "scheduled" && snapshot.name.startsWith("定时快照 ") ? "定时快照" : snapshot.name;
-
 export function SnapshotsPage() {
-  const { spaces, data, spaceId, setSpaceId, focus, consumeFocus, canManage, createSnapshot, navigate, refresh } =
-    useBackup();
+  const {
+    spaces,
+    data,
+    detailData,
+    spaceId,
+    setSpaceId,
+    focus,
+    consumeFocus,
+    canManage,
+    createSnapshot,
+    navigate,
+    refresh,
+  } = useBackup();
   const space = spaces.find((item) => item.id === spaceId) ?? spaces[0];
-  const spaceData = space ? data[space.id] : undefined;
+  const spaceData = space ? detailData[space.id] : undefined;
   const snapshots = spaceData?.snapshots;
+  // A local timeout leaves a previous non-empty list worth seeing, but not
+  // new proof that any snapshot is still there or available to act on.
+  const showPrevious = Boolean(spaceData?.snapshotsTimedOut && snapshots?.length);
   const [selectedId, setSelectedId] = useState<string>();
   const [showDetail, setShowDetail] = useState(false);
   const [width, setWidth] = useState(1000);
@@ -121,7 +135,10 @@ export function SnapshotsPage() {
       </div>
     );
   const selected = snapshots?.find((snapshot) => snapshot.id === selectedId);
-  const manage = canManage(space);
+  const manage = spaceData?.schedule?.canManage ?? canManage(space);
+  // A fast list can open the browser before the schedule says who manages
+  // this space. The existing role fallback still applies once the pair settles.
+  const manageSelected = manage && Boolean(spaceData?.schedule || data[space.id]);
 
   return (
     <div ref={root} className={`${styles.bkPage} ${styles.bkSnapshotsPage}`}>
@@ -160,11 +177,13 @@ export function SnapshotsPage() {
         </div>
       </header>
 
-      {spaceData?.error ? (
+      {spaceData?.error && (
         <Notice tone={spaceData.offline ? "warning" : "danger"}>
           {spaceData.offline ? "数据卷当前不可用，恢复后才能浏览快照。" : spaceData.error}
+          {showPrevious && "仍显示上次读取的快照列表。"}
         </Notice>
-      ) : !snapshots ? (
+      )}
+      {spaceData?.error && !showPrevious ? null : !snapshots ? (
         <div className={`${styles.bkLoading} ${styles.inline}`}>
           <Spinner />
           正在读取快照…
@@ -195,8 +214,8 @@ export function SnapshotsPage() {
           快照会冻结空间此刻的全部文件。之后误删或改坏文件，可以从快照里找回。
         </EmptyState>
       ) : (
-        <div className={`${styles.bkSnapshots}${twoPane ? "" : ` ${styles.stacked}`}`}>
-          {(twoPane || !showDetail) && (
+        <div className={`${styles.bkSnapshots}${twoPane && !showPrevious ? "" : ` ${styles.stacked}`}`}>
+          {(showPrevious || twoPane || !showDetail) && (
             <div className={styles.bkTimeline} role="listbox" aria-label="快照列表">
               {groups.map((group) => (
                 <div key={group.day} className={styles.bkTimelineGroup}>
@@ -212,6 +231,7 @@ export function SnapshotsPage() {
                         type="button"
                         role="option"
                         aria-selected={snapshot.id === selected?.id}
+                        disabled={showPrevious}
                         className={`${styles.bkSnap}${snapshot.id === selected?.id ? ` ${styles.active} ${workspaceStyles.active}` : ""}${snapshot.origin === "manual" ? ` ${workspaceStyles.manual}` : ""}`}
                         onClick={() => {
                           setSelectedId(snapshot.id);
@@ -242,11 +262,11 @@ export function SnapshotsPage() {
               ))}
             </div>
           )}
-          {selected && (twoPane || showDetail) && (
+          {!showPrevious && selected && (twoPane || showDetail) && (
             <SnapshotBrowser
               key={selected.id}
               snapshot={selected}
-              manage={manage}
+              manage={manageSelected}
               onBack={twoPane ? undefined : () => setShowDetail(false)}
             />
           )}
@@ -257,43 +277,61 @@ export function SnapshotsPage() {
 }
 
 function SnapshotBrowser({ snapshot, manage, onBack }: { snapshot: Snapshot; manage: boolean; onBack?: () => void }) {
-  const { spaces, refresh, restore, toast, restored } = useBackup();
+  const { userId, queryClient, spaces, restore, restoredBySpace, refresh, explainFailure, toast } = useBackup();
   const space = spaces.find((item) => item.id === snapshot.spaceId)!;
+  const restored = restoredBySpace.get(snapshot.spaceId) ?? 0;
   const [trail, setTrail] = useState<Crumb[]>([]);
-  const [entries, setEntries] = useState<SnapshotEntry[]>();
-  const [error, setError] = useState("");
+  const entriesRef = useRef<HTMLDivElement>(null);
   const [selected, setSelected] = useState<string>();
   const [confirming, setConfirming] = useState(false);
-  const [busy, setBusy] = useState(false);
   const [onlyChanged, setOnlyChanged] = useState(false);
   const parentId = trail.at(-1)?.id ?? "";
-
-  // Another level starts empty; a restore changes what differs from the
-  // space, so the level reloads.
-  const [listedFor, setListedFor] = useState({ snapshotId: snapshot.id, parentId, restored });
-  if (listedFor.snapshotId !== snapshot.id || listedFor.parentId !== parentId || listedFor.restored !== restored) {
-    if (listedFor.snapshotId !== snapshot.id || listedFor.parentId !== parentId) setEntries(undefined);
-    setListedFor({ snapshotId: snapshot.id, parentId, restored });
-    setError("");
+  const snapshotId = snapshot.id;
+  const instance = useId();
+  const folder = useMemo(
+    () => ["backup", userId, space.id, "snapshot-folder", instance, snapshotId, parentId] as const,
+    [userId, space.id, instance, snapshotId, parentId],
+  );
+  const {
+    data,
+    error: readError,
+    isFetching,
+    refetch,
+  } = useQuery(
+    {
+      queryKey: folder,
+      queryFn: async ({ signal }) => ({ entries: await listSnapshotEntries(snapshotId, parentId, signal), restored }),
+      staleTime: Infinity,
+      refetchOnWindowFocus: false,
+      refetchOnReconnect: false,
+    },
+    queryClient,
+  );
+  const [selectionScope, setSelectionScope] = useState({ folder, restored });
+  if (selectionScope.folder !== folder || selectionScope.restored !== restored) {
+    setSelectionScope({ folder, restored });
     setSelected(undefined);
   }
+  const lastComparison = useRef({ folder, restored });
   useEffect(() => {
-    let live = true;
-    listSnapshotEntries(snapshot.id, parentId)
-      .then((items) => {
-        if (live) setEntries(items);
-      })
-      .catch((caught) => {
-        if (live) setError(messageOf(caught));
-      });
-    return () => {
-      live = false;
-    };
-  }, [snapshot.id, parentId, restored]);
+    const previous = lastComparison.current;
+    lastComparison.current = { folder, restored };
+    if (previous.folder !== folder || previous.restored === restored) return;
+    // On restoration, refresh the existing folder query. TanStack retains its
+    // immutable rows while the new live comparison is in flight.
+    void queryClient.cancelQueries({ queryKey: folder, exact: true });
+    void refetch();
+  }, [folder, restored, queryClient, refetch]);
 
-  const changed = entries?.filter((entry) => entry.change) ?? [];
-  const removedCount = changed.filter((entry) => entry.change === "removed").length;
-  const modifiedCount = changed.length - removedCount;
+  // A temporary failure keeps the rows already read; one that will not pass
+  // by retrying, or an offline volume, does not.
+  const temporary = canRetryBackupRead(readError) && !isVolumeOffline(readError);
+  const entries = !readError || temporary ? data?.entries : undefined;
+  const compared = !readError && !isFetching && data?.restored === restored;
+  const error = !isFetching && readError ? messageOf(readError) : "";
+  const changed = compared ? entries?.filter((entry) => entry.change) : undefined;
+  const removedCount = changed?.filter((entry) => entry.change === "removed").length ?? 0;
+  const modifiedCount = (changed?.length ?? 0) - removedCount;
   const shown = onlyChanged ? changed : entries;
 
   const open = (entry: SnapshotEntry) => {
@@ -332,30 +370,30 @@ function SnapshotBrowser({ snapshot, manage, onBack }: { snapshot: Snapshot; man
           },
     );
   };
-  const keep = async () => {
-    setBusy(true);
-    try {
-      await keepSnapshot(snapshot.id);
-      await refresh(snapshot.spaceId);
-      toast("已保留这份快照，它不会再被定时清理");
-    } catch (caught) {
-      toast(messageOf(caught), "error");
-    } finally {
-      setBusy(false);
-    }
-  };
-  const remove = async () => {
-    setBusy(true);
-    try {
-      await deleteSnapshot(snapshot.id);
-      setConfirming(false);
-      await refresh(snapshot.spaceId);
-      toast(`已删除快照“${snapshotTitle(snapshot)}”`);
-    } catch (caught) {
-      toast(messageOf(caught), "error");
-      setBusy(false);
-    }
-  };
+  // The query client counts the write, so it stays busy while another
+  // snapshot or page is shown.
+  const writeKey = ["backup", userId, "snapshot", snapshotId];
+  const busy = useIsMutating({ mutationKey: writeKey }, queryClient) > 0;
+  const { mutate: write } = useMutation(
+    {
+      mutationKey: writeKey,
+      networkMode: "always",
+      mutationFn: async (action: "keep" | "delete") => {
+        try {
+          await (action === "keep" ? keepSnapshot(snapshot) : deleteSnapshot(snapshotId));
+        } catch (error) {
+          const { text, stale } = await explainFailure(error, space.id, "snapshots");
+          setConfirming(false);
+          toast(text, "error", stale ? { label: rereadLabel, run: () => void refresh(space.id) } : undefined);
+          return;
+        }
+        setConfirming(false);
+        toast(action === "keep" ? "已保留这份快照，它不会再被定时清理" : `已删除快照“${snapshot.name}”`);
+        await refresh(space.id);
+      },
+    },
+    queryClient,
+  );
 
   return (
     <section className={styles.bkBrowser} aria-label={`快照 ${snapshot.name}`} data-vnas-private="快照里的文件">
@@ -388,7 +426,7 @@ function SnapshotBrowser({ snapshot, manage, onBack }: { snapshot: Snapshot; man
               className={`${workspaceStyles.bkSecondary} ${styles.small} ${workspaceStyles.small}`}
               disabled={busy}
               title="转为手动快照，不会再被定时清理"
-              onClick={() => void keep()}
+              onClick={() => write("keep")}
             >
               <Pin />
               长期保留
@@ -447,11 +485,17 @@ function SnapshotBrowser({ snapshot, manage, onBack }: { snapshot: Snapshot; man
             className={onlyChanged ? `${styles.active} ${workspaceStyles.active}` : ""}
             onClick={() => setOnlyChanged(true)}
           >
-            与现在不同{entries ? <span className={styles.bkCount}>{changed.length}</span> : null}
+            与现在不同{changed ? <span className={styles.bkCount}>{changed.length}</span> : null}
           </button>
         </div>
       </div>
-      {entries && changed.length > 0 && !onlyChanged && (
+      {entries && !compared && !onlyChanged && !error && (
+        <div className={`${styles.bkLoading} ${styles.inline}`}>
+          <Spinner small />
+          正在比对快照与现在的空间…
+        </div>
+      )}
+      {changed && changed.length > 0 && !onlyChanged && (
         <p className={styles.bkDiffSummary}>
           与现在的{spaceLabel(space)}相比，这里
           {removedCount > 0 && (
@@ -476,7 +520,7 @@ function SnapshotBrowser({ snapshot, manage, onBack }: { snapshot: Snapshot; man
           </button>
         </p>
       )}
-      <div className={styles.bkEntries} role="grid" aria-label="快照中的文件">
+      <div ref={entriesRef} className={styles.bkEntries} role="grid" aria-label="快照中的文件" tabIndex={-1}>
         <div className={styles.bkEntriesHead} role="row">
           <span role="columnheader">名称</span>
           <span role="columnheader">修改时间</span>
@@ -485,13 +529,34 @@ function SnapshotBrowser({ snapshot, manage, onBack }: { snapshot: Snapshot; man
             操作
           </span>
         </div>
-        {error ? (
-          <Notice tone="danger">{error}</Notice>
-        ) : !shown ? (
-          <div className={`${styles.bkLoading} ${styles.inline}`}>
-            <Spinner small />
-            正在读取…
-          </div>
+        {error && (
+          <Notice tone="danger">
+            <span>{entries ? `未能比对快照与现在的空间。${error}` : error}</span>
+            {/* A removed or inaccessible folder does not come back by reading it again. */}
+            {canRetryBackupRead(readError) && (
+              <button
+                type="button"
+                className={workspaceStyles.bkLink}
+                onClick={(event) => {
+                  // Preserve focus only when this retry replaces the focused button.
+                  if (event.currentTarget === event.currentTarget.ownerDocument.activeElement) {
+                    entriesRef.current?.focus({ preventScroll: true });
+                  }
+                  void refetch({ cancelRefetch: false });
+                }}
+              >
+                重试读取
+              </button>
+            )}
+          </Notice>
+        )}
+        {!shown ? (
+          !error && (
+            <div className={`${styles.bkLoading} ${styles.inline}`}>
+              <Spinner small />
+              正在读取…
+            </div>
+          )
         ) : shown.length === 0 ? (
           <p className={styles.bkEntriesEmpty}>
             {onlyChanged ? "这一层与现在的空间相同" : trail.length ? "这个文件夹是空的" : "这份快照里没有文件"}
@@ -525,7 +590,7 @@ function SnapshotBrowser({ snapshot, manage, onBack }: { snapshot: Snapshot; man
                 ) : (
                   <span>{entry.name}</span>
                 )}
-                {entry.change && (
+                {compared && entry.change && (
                   <span
                     className={`${styles.bkChange} ${styles[entry.change] ?? ""}`}
                     title={changeBadge[entry.change].title}
@@ -587,7 +652,12 @@ function SnapshotBrowser({ snapshot, manage, onBack }: { snapshot: Snapshot; man
               >
                 取消
               </button>
-              <button type="button" className={workspaceStyles.bkDanger} disabled={busy} onClick={() => void remove()}>
+              <button
+                type="button"
+                className={workspaceStyles.bkDanger}
+                disabled={busy}
+                onClick={() => write("delete")}
+              >
                 {busy ? (
                   <>
                     <Spinner small />

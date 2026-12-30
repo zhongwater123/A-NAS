@@ -1,4 +1,4 @@
-import { errorText } from "../api/errorMessages";
+import { type ErrorDomain, errorText } from "../api/errorMessages";
 import type { RestoredEntry, Space, TrashItem, WorkspaceTrashedPage } from "../api.generated";
 import { formatDay } from "../backup/format";
 import { spaceLabel } from "../lib/spaces";
@@ -77,7 +77,7 @@ export function expiryOf(
 // space root when that folder is gone.
 export function locationOf(item: TrashItem, space?: Pick<Space, "kind">): { folders: string[]; text: string } {
   const folders = item.originalGone || !item.originalPath ? [] : item.originalPath.split("/");
-  return { folders, text: [spaceLabel(space), ...folders].join(" / ") };
+  return { folders, text: [space ? spaceLabel(space) : "空间未确认", ...folders].join(" / ") };
 }
 
 // restoredName suggests a free name beside a taken one: 计划 (恢复).txt,
@@ -197,7 +197,8 @@ export interface BatchOutcome {
   replaced: number;
   skipped: TrashItem[];
   gone: BinItem[];
-  failed: string[];
+  // The reason is empty when the NAS did not answer.
+  failed: { item: BinItem; reason: string }[];
 }
 
 export const emptyOutcome = (): BatchOutcome => ({
@@ -209,18 +210,23 @@ export const emptyOutcome = (): BatchOutcome => ({
   failed: [],
 });
 
-// restoreSummary words what restoring several items did.
-export function restoreSummary(outcome: BatchOutcome): { text: string; tone: "success" | "error" } {
-  let restored = outcome.done.length ? `已恢复 ${outcome.done.length} 项` : "没有恢复任何项目";
+// restoreSummary words what restoring several items did; unanswered is what to
+// say of those the NAS did not answer for.
+export function restoreSummary(outcome: BatchOutcome, unanswered = ""): string {
+  const refused = outcome.failed.filter(({ reason }) => reason);
+  const lost = outcome.failed.length - refused.length;
   const how = [];
   if (outcome.renamed) how.push(`${outcome.renamed} 项改用了新名称`);
   if (outcome.replaced) how.push(`${outcome.replaced} 项替换了同名文件，原来的文件已移到回收站`);
-  if (how.length) restored += `，其中 ${how.join("、")}`;
-  const parts = [restored];
+  const parts = [];
+  if (outcome.done.length)
+    parts.push([`已恢复 ${outcome.done.length} 项`, how.join("、")].filter(Boolean).join("，其中 "));
+  else if (!lost) parts.push("没有恢复任何项目");
   if (outcome.skipped.length) parts.push(`跳过 ${outcome.skipped.length} 项，仍在回收站中`);
   if (outcome.gone.length) parts.push(`${outcome.gone.length} 项已不在回收站`);
-  if (outcome.failed.length) parts.push(`${outcome.failed.length} 项失败：${outcome.failed[0]}`);
-  return { text: parts.join("；"), tone: outcome.failed.length ? "error" : "success" };
+  if (refused.length) parts.push(`${refused.length} 项失败：${refused[0].reason}`);
+  if (lost) parts.push(`${lost} 项${unanswered}`);
+  return parts.join("；");
 }
 
 // restoredText words where a single restored item went and under what name.
@@ -230,13 +236,17 @@ export function restoredText(
   location: string,
   choice: RestoreConflict,
 ): string {
-  if (restored.replaced) return `已恢复“${restored.name}”到 ${location}，原来的同名文件已移到回收站`;
+  const where = location ? `到 ${location}` : "";
+  const recovery = `已恢复“${restored.name}”${where}`;
+  if (restored.replaced) return `${recovery}，原来的同名文件已移到回收站`;
   if (choice === "replace" && restored.name !== asked)
-    return `那里的“${asked}”是文件夹，不会被替换；已恢复为“${restored.name}”`;
-  return `已恢复“${restored.name}”到 ${location}`;
+    return `那里的“${asked}”是文件夹，不会被替换；已恢复为“${restored.name}”${where}`;
+  return recovery;
 }
 
-// messageOf words an error of the recycle bin, or of 共享工作区 for its pages.
+// domainOf is whose wording the errors of an item have: 共享工作区's for a page.
+export const domainOf = (item?: BinItem): ErrorDomain => (item?.kind === "page" ? "workspace" : "trash");
+
 export function messageOf(error: unknown, item?: BinItem): string {
-  return errorText(error, item?.kind === "page" ? "workspace" : "trash");
+  return errorText(error, domainOf(item));
 }

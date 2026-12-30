@@ -12,7 +12,6 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -397,18 +396,36 @@ FROM audit_events)`
 	return statement, arguments, true
 }
 
-// Merge combines pages that sources returned for the same query into one page
-// of at most limit events, newest first. Each page must hold the source's
-// newest limit+1 matching events; more reports that older events follow.
-func Merge(limit int, pages ...[]Event) (events []Event, more bool) {
+// Merge combines pre-sorted source pages into one page of at most limit
+// events, newest first. Each source supplies its newest limit+1 matches;
+// more reports that older events follow.
+func Merge(limit int, pages ...[]Event) ([]Event, bool) {
+	total := 0
 	for _, page := range pages {
-		events = append(events, page...)
+		total += len(page)
 	}
-	sort.SliceStable(events, func(i, j int) bool { return events[i].Key.Less(events[j].Key) })
-	if len(events) > limit {
-		return events[:limit], true
+	if total == 0 {
+		return nil, false
 	}
-	return events, false
+	length := min(total, limit)
+	if len(pages) == 1 {
+		return slices.Clone(pages[0][:length]), total > limit
+	}
+	// There are at most six sources in the activity handler. Look only at
+	// their next rows instead of copying and sorting all the fetched events.
+	remaining := slices.Clone(pages)
+	events := make([]Event, 0, length)
+	for range length {
+		best := -1
+		for i, page := range remaining {
+			if len(page) > 0 && (best < 0 || page[0].Key.Less(remaining[best][0].Key)) {
+				best = i
+			}
+		}
+		events = append(events, remaining[best][0])
+		remaining[best] = remaining[best][1:]
+	}
+	return events, total > limit
 }
 
 func values(items []string) []any {

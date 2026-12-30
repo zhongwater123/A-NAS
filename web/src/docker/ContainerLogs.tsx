@@ -1,68 +1,72 @@
+import { isCancelledError, useQuery } from "@tanstack/react-query";
 import { CircleAlert, Download, RefreshCw, Search, X } from "lucide-react";
-import { ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
 
+import { useLocalQueryClient } from "../ui/useLocalQueryClient";
 import { ContainerLogLine, ContainerSummary, readContainerLogs } from "./api";
 import styles from "./docker.module.css";
 import { formatClock } from "./model";
 import { IconAction } from "./parts";
+import { type DockerReadWindow, readWhileShown } from "./readWindow";
 
 export const logFollowInterval = 3_000;
 const tailOptions = [200, 500];
 
-export function ContainerLogs({ item }: { item: ContainerSummary }) {
-  const [lines, setLines] = useState<ContainerLogLine[]>();
-  const [failure, setFailure] = useState<string>();
-  const [loading, setLoading] = useState(true);
+export function ContainerLogs({
+  item,
+  readWindow: { shown, canRead },
+}: {
+  item: ContainerSummary;
+  readWindow: DockerReadWindow;
+}) {
   const [tail, setTail] = useState(tailOptions[0]);
   // A stopped container writes nothing new, so following starts off for it.
   const [follow, setFollow] = useState(item.state === "running");
   const [query, setQuery] = useState("");
-  const [updatedAt, setUpdatedAt] = useState<number>();
   const body = useRef<HTMLDivElement>(null);
   // Whether the view sticks to the newest line; scrolling up to read releases it.
   const pinned = useRef(true);
-  const active = useRef<AbortController | undefined>(undefined);
-
-  const fetchLogs = useCallback(() => {
-    active.current?.abort();
-    const controller = new AbortController();
-    active.current = controller;
-    return readContainerLogs(item.id, tail, controller.signal)
-      .then((read) => {
-        setLines(read);
-        setFailure(undefined);
-        setUpdatedAt(Date.now());
-      })
-      .catch((error: unknown) => {
-        if (!(error instanceof DOMException && error.name === "AbortError")) setFailure("无法读取日志");
-      })
-      .finally(() => {
-        if (active.current === controller) setLoading(false);
-      });
-  }, [item.id, tail]);
-  const load = useCallback(() => {
-    setLoading(true);
-    return fetchLogs();
-  }, [fetchLogs]);
-
-  // Another container or tail length loads at once.
-  const logsFor = JSON.stringify([item.id, tail]);
-  const [logsBefore, setLogsBefore] = useState(logsFor);
-  if (logsBefore !== logsFor) {
-    setLogsBefore(logsFor);
-    setLoading(true);
-  }
-  useEffect(() => {
-    void fetchLogs();
-    return () => active.current?.abort();
-  }, [fetchLogs]);
-  useEffect(() => {
-    if (!follow) return;
-    const timer = window.setInterval(() => {
-      if (!document.hidden) void load();
-    }, logFollowInterval);
-    return () => window.clearInterval(timer);
-  }, [follow, load]);
+  const client = useLocalQueryClient();
+  const key = useMemo(() => ["docker", "logs", item.id, tail] as const, [item.id, tail]);
+  // The last lines read, kept through a failed read and another tail.
+  const [confirmed, setConfirmed] = useState<{ lines: ContainerLogLine[]; at: number }>();
+  const logs = useQuery(
+    {
+      queryKey: key,
+      queryFn: async ({ signal }) => {
+        try {
+          await readWhileShown(
+            canRead,
+            signal,
+            (readSignal) => readContainerLogs(item.id, tail, readSignal),
+            (lines) => setConfirmed({ lines, at: Date.now() }),
+          );
+          return { failed: false };
+        } catch (error) {
+          if (isCancelledError(error)) throw error;
+          // A settled failure still satisfies this view's initial read until a
+          // manual refresh or the next interval; keep the last confirmed lines.
+          return { failed: true };
+        }
+      },
+      enabled: shown,
+      staleTime: follow ? 0 : Infinity,
+      refetchInterval: follow ? logFollowInterval : false,
+      refetchOnWindowFocus: false,
+      refetchOnReconnect: false,
+    },
+    client,
+  );
+  useLayoutEffect(() => {
+    if (!shown) void client.cancelQueries({ queryKey: key, exact: true });
+  }, [client, key, shown]);
+  const lines = confirmed?.lines;
+  const updatedAt = confirmed?.at;
+  const failure = logs.data?.failed ? "无法读取日志" : undefined;
+  const loading = logs.isFetching;
+  const load = () => {
+    if (canRead()) void logs.refetch({ cancelRefetch: false });
+  };
   // Set scrollTop rather than call scrollIntoView: recent Chromium returns a
   // Promise from it, and the log view once crashed the desktop on unmount.
   useLayoutEffect(() => {
@@ -71,6 +75,7 @@ export function ContainerLogs({ item }: { item: ContainerSummary }) {
 
   const needle = query.trim().toLowerCase();
   const visible = lines && needle ? lines.filter((line) => line.text.toLowerCase().includes(needle)) : (lines ?? []);
+  const keys = lineKeys(visible);
   const onScroll = () => {
     const element = body.current;
     if (element) pinned.current = element.scrollHeight - element.scrollTop - element.clientHeight < 24;
@@ -143,7 +148,7 @@ export function ContainerLogs({ item }: { item: ContainerSummary }) {
           <p className={styles.dkLogEmpty}>没有包含“{query.trim()}”的行</p>
         )}
         {visible.map((line, index) => (
-          <div className={`${styles.dkLogLine} ${styles[line.stream] ?? ""}`} key={index}>
+          <div className={`${styles.dkLogLine} ${styles[line.stream] ?? ""}`} key={keys[index]}>
             <time>{line.time ? formatClock(line.time) : ""}</time>
             <span>{highlight(line.text, needle)}</span>
           </div>
@@ -159,6 +164,20 @@ export function ContainerLogs({ item }: { item: ContainerSummary }) {
       </footer>
     </div>
   );
+}
+
+// lineKeys names each line by what it is, not by its place: a line still in
+// the log keeps its row when older ones expire above it, and the browser's
+// scroll anchoring then holds it still for someone who scrolled up to read.
+// Lines that are alike in everything are counted.
+function lineKeys(lines: ContainerLogLine[]): string[] {
+  const seen = new Map<string, number>();
+  return lines.map((line) => {
+    const key = `${line.time} ${line.stream} ${line.text}`;
+    const count = seen.get(key) ?? 0;
+    seen.set(key, count + 1);
+    return `${key} ${count}`;
+  });
 }
 
 // Marks each case-insensitive occurrence of needle; split keeps the matches at odd indexes.

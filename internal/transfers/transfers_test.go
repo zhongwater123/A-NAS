@@ -1,576 +1,338 @@
 package transfers
 
 import (
-	"archive/zip"
-	"bytes"
-	"context"
 	"errors"
+	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
-	"sync"
+	"syscall"
 	"testing"
+	"testing/iotest"
+	"testing/synctest"
 	"time"
 
 	"github.com/zhongwater123/A-NAS/internal/accounts"
 	"github.com/zhongwater123/A-NAS/internal/files"
 )
 
-type fixture struct {
-	ctx      context.Context
-	accounts *accounts.Service
-	files    *files.Service
-	service  *Service
-	path     string
-	alice    accounts.User
-	bob      accounts.User
-	shared   accounts.Space
-	root     string
-	mu       sync.Mutex
-	now      time.Time
-	changed  []string
-}
-
-func TestLateProgressCannotRecreateCanceledOrRemovedHistory(t *testing.T) {
-	f := newFixture(t)
-	item := f.beginUpload(t, f.alice, "late.txt", 12)
-	s := f.service
-	live := s.live[item.ID]
-	s.progress(live, 3)
-	if _, err := s.Cancel(f.ctx, f.alice, item.ID); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.flushProgress(f.ctx, live); err != nil {
-		t.Fatal(err)
-	}
-	if got := f.state(t, f.alice, item.ID); got.State != StateCanceled {
-		t.Fatalf("late save: %+v", got)
-	}
-	if err := s.Remove(f.ctx, f.alice, item.ID); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.flushProgress(f.ctx, live); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.Get(f.ctx, f.alice, item.ID); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("removed history: %v", err)
-	}
-}
-
-// A pause found the upload live, then a cancel ended it before the pause was
-// saved: the pause saves nothing.
-func TestALatePauseCannotUndoACancel(t *testing.T) {
-	f := newFixture(t)
-	item := f.beginUpload(t, f.alice, "late.txt", 12)
-	s := f.service
-	live := s.live[item.ID]
-	if _, err := s.Cancel(f.ctx, f.alice, item.ID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.pause(f.ctx, live); !errors.Is(err, ErrState) {
-		t.Fatalf("late pause: %v", err)
-	}
-	if got := f.state(t, f.alice, item.ID); got.State != StateCanceled {
-		t.Fatalf("late pause saved: %+v", got)
-	}
-}
-
-func newFixture(t *testing.T) *fixture {
-	t.Helper()
-	ctx := context.Background()
-	accountStore, err := accounts.OpenSQLite(filepath.Join(t.TempDir(), "accounts.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = accountStore.Close() })
-	accountService := accounts.NewService(accountStore, credentials{}, accounts.Options{})
-	admin, err := accountService.SetupAdministrator(ctx, "owner", "correct horse battery staple")
-	if err != nil {
-		t.Fatal(err)
-	}
-	alice, err := accountService.CreateMember(ctx, admin, "alice", "alice password for testing")
-	if err != nil {
-		t.Fatal(err)
-	}
-	bob, err := accountService.CreateMember(ctx, admin, "bob", "bob password for testing")
-	if err != nil {
-		t.Fatal(err)
-	}
-	spaces, err := accountService.ListSpaces(ctx, alice)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f := &fixture{ctx: ctx, accounts: accountService, alice: alice, bob: bob, now: time.Date(2026, 10, 12, 9, 0, 0, 0, time.UTC)}
-	for _, space := range spaces {
-		if space.Kind == accounts.SpaceKindShared {
-			f.shared = space
-		}
-	}
-	catalog, err := files.OpenSQLite(filepath.Join(t.TempDir(), "files.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = catalog.Close() })
-	volume := filepath.Join(t.TempDir(), "volume")
-	f.root = filepath.Join(volume, "spaces", "shared")
-	f.files = files.NewLocalService(catalog, volume, accountService, files.Options{DisableCapacityReserve: true, AllowUnverifiedVolume: true})
-	f.path = filepath.Join(t.TempDir(), "transfers.db")
-	f.open(t)
-	return f
-}
-
-func (f *fixture) open(t *testing.T) {
-	t.Helper()
-	service, err := Open(f.path, f.files, f.accounts, Options{Now: f.clock, FilesChanged: func(_ context.Context, user accounts.User, spaceID string) {
-		f.mu.Lock()
-		f.changed = append(f.changed, user.Username+" "+spaceID)
-		f.mu.Unlock()
-	}})
-	if err != nil {
-		t.Fatalf("Open() error = %v", err)
-	}
-	t.Cleanup(func() { _ = service.Close() })
-	f.service = service
-}
-
-func (f *fixture) clock() time.Time {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.now
-}
-
-func (f *fixture) advance(by time.Duration) {
-	f.mu.Lock()
-	f.now = f.now.Add(by)
-	f.mu.Unlock()
-}
-
-func (f *fixture) beginUpload(t *testing.T, owner accounts.User, name string, size int64) Transfer {
-	t.Helper()
-	upload, err := f.service.BeginUpload(f.ctx, owner, UploadRequest{
-		SpaceID: f.shared.ID, Name: name, Size: size, Conflict: files.ConflictAsk,
-		Batch: "batch-1", LastModified: 1760000000000,
-	})
-	if err != nil {
-		t.Fatalf("BeginUpload(%s) error = %v", name, err)
-	}
-	return upload
-}
-
-func (f *fixture) state(t *testing.T, owner accounts.User, id string) Transfer {
-	t.Helper()
-	items, err := f.service.List(f.ctx, owner)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, item := range items {
-		if item.ID == id {
-			return item
-		}
-	}
-	t.Fatalf("transfer %s is not listed for %s", id, owner.Username)
-	return Transfer{}
-}
-
-func TestUploadIsFollowedUntilSavedAndOnlyItsOwnerSeesIt(t *testing.T) {
-	f := newFixture(t)
-	upload := f.beginUpload(t, f.alice, "家庭视频.mp4", 10)
-	if upload.State != StateRunning || upload.Location.SpaceKind != accounts.SpaceKindShared || upload.Batch != "batch-1" {
-		t.Fatalf("begun upload = %#v", upload)
-	}
-	if _, err := f.service.WriteUpload(f.ctx, f.alice, upload.ID, 0, strings.NewReader("01234")); err != nil {
-		t.Fatalf("WriteUpload() error = %v", err)
-	}
-	if got := f.state(t, f.alice, upload.ID); got.TransferredBytes != 5 || got.State != StateRunning {
-		t.Fatalf("after a part: %#v", got)
-	}
-	if _, err := f.service.WriteUpload(f.ctx, f.bob, upload.ID, 5, strings.NewReader("56789")); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("another user wrote to the upload: %v", err)
-	}
-	if items, _ := f.service.List(f.ctx, f.bob); len(items) != 0 {
-		t.Fatalf("another user sees %v", items)
-	}
-	// Nothing arrives for a while: other browsers see it interrupted.
-	f.advance(time.Minute)
-	if got := f.state(t, f.alice, upload.ID); got.State != StateInterrupted {
-		t.Fatalf("idle upload state = %s, want interrupted", got.State)
-	}
-	if paused, err := f.service.Pause(f.ctx, f.alice, upload.ID); err != nil || paused.State != StatePaused {
-		t.Fatalf("Pause() = %#v, %v", paused, err)
-	}
-	if _, err := f.service.WriteUpload(f.ctx, f.alice, upload.ID, 5, strings.NewReader("56789")); err != nil {
-		t.Fatal(err)
-	}
-	done, err := f.service.FinishUpload(f.ctx, f.alice, upload.ID)
-	if err != nil || done.State != StateCompleted || done.EntryID == "" || done.TransferredBytes != 10 || done.FinishedAt == nil {
-		t.Fatalf("FinishUpload() = %#v, %v", done, err)
-	}
-	if content, _ := os.ReadFile(filepath.Join(f.root, "家庭视频.mp4")); string(content) != "0123456789" {
-		t.Fatalf("saved content = %q", content)
-	}
-	if want := []string{"alice " + f.shared.ID}; !slices.Equal(f.changed, want) {
-		t.Fatalf("FilesChanged calls = %v, want %v", f.changed, want)
-	}
-	// A browser that missed the final response finds the upload complete.
-	status, err := f.service.UploadStatus(f.ctx, f.alice, upload.ID)
-	if err != nil || status.State != StateCompleted {
-		t.Fatalf("UploadStatus() after completion = %#v, %v", status, err)
-	}
-	if again, err := f.service.FinishUpload(f.ctx, f.alice, upload.ID); err != nil || again.EntryID != done.EntryID {
-		t.Fatalf("second FinishUpload() = %#v, %v", again, err)
-	}
-}
-
-func TestUploadKeepsBothAndReportsTheSavedName(t *testing.T) {
-	f := newFixture(t)
-	first := f.beginUpload(t, f.alice, "a.txt", 1)
-	second := f.beginUpload(t, f.bob, "a.txt", 1)
-	for _, item := range []struct {
-		owner accounts.User
-		id    string
-	}{{f.alice, first.ID}, {f.bob, second.ID}} {
-		if _, err := f.service.WriteUpload(f.ctx, item.owner, item.id, 0, strings.NewReader("x")); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := f.service.FinishUpload(f.ctx, f.alice, first.ID); err != nil {
-		t.Fatal(err)
-	}
-	saved, err := f.service.FinishUpload(f.ctx, f.bob, second.ID)
-	if err != nil || saved.SavedName != "a (1).txt" {
-		t.Fatalf("late conflict = %#v, %v", saved, err)
-	}
-	if _, err := f.service.BeginUpload(f.ctx, f.alice, UploadRequest{SpaceID: f.shared.ID, Name: "a.txt", Size: 1, Conflict: files.ConflictAsk}); !errors.Is(err, files.ErrConflict) {
-		t.Fatalf("asking upload of a taken name error = %v", err)
-	}
-	if failure := FailureOf(files.ErrConflict); failure.Code != "name_conflict" {
-		t.Fatalf("FailureOf(ErrConflict) = %#v", failure)
-	}
-	if failure := FailureOf(errors.New("open /srv/a-nas/data/spaces/shared/x: input/output error")); failure.Code != "internal_error" || strings.Contains(failure.Message, "/srv") {
-		t.Fatalf("an internal error reveals %q", failure.Message)
-	}
-}
-
-func TestCanceledUploadDiscardsItsBytes(t *testing.T) {
-	f := newFixture(t)
-	upload := f.beginUpload(t, f.alice, "big.iso", 6)
-	if _, err := f.service.WriteUpload(f.ctx, f.alice, upload.ID, 0, strings.NewReader("abc")); err != nil {
-		t.Fatal(err)
-	}
-	canceled, err := f.service.Cancel(f.ctx, f.alice, upload.ID)
-	if err != nil || canceled.State != StateCanceled || canceled.FinishedAt == nil {
-		t.Fatalf("Cancel() = %#v, %v", canceled, err)
-	}
-	if temporaries, _ := filepath.Glob(filepath.Join(f.root, ".a-nas-upload-*")); len(temporaries) != 0 {
-		t.Fatalf("canceled upload left %v", temporaries)
-	}
-	if _, err := f.service.WriteUpload(f.ctx, f.alice, upload.ID, 3, strings.NewReader("def")); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("write after cancel error = %v", err)
-	}
-	if err := f.service.Remove(f.ctx, f.alice, upload.ID); err != nil {
-		t.Fatalf("Remove() error = %v", err)
-	}
-	if items, _ := f.service.List(f.ctx, f.alice); len(items) != 0 {
-		t.Fatalf("removed transfer is listed: %v", items)
-	}
-}
-
-func TestRestartFailsUploadsAndAbandonedUploadsExpire(t *testing.T) {
-	f := newFixture(t)
-	lost := f.beginUpload(t, f.alice, "lost.bin", 4)
-	if _, err := f.service.WriteUpload(f.ctx, f.alice, lost.ID, 0, strings.NewReader("ab")); err != nil {
-		t.Fatal(err)
-	}
-	f.service.flush(f.ctx)
-	_ = f.service.Close()
-	f.open(t)
-	got := f.state(t, f.alice, lost.ID)
-	if got.State != StateFailed || got.Error == nil || got.Error.Code != "service_restarted" || got.TransferredBytes != 2 {
-		t.Fatalf("upload after restart = %#v", got)
-	}
-	if _, err := f.service.UploadStatus(f.ctx, f.alice, lost.ID); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("a lost upload can be resumed: %v", err)
-	}
-
-	abandoned := f.beginUpload(t, f.alice, "abandoned.bin", 4)
-	f.advance(abandonedAfter + time.Minute)
-	f.service.endAbandoned(f.ctx)
-	got = f.state(t, f.alice, abandoned.ID)
-	if got.State != StateFailed || got.Error == nil || got.Error.Code != "expired" {
-		t.Fatalf("abandoned upload = %#v", got)
-	}
-	if temporaries, _ := filepath.Glob(filepath.Join(f.root, ".a-nas-upload-*")); len(temporaries) != 1 {
-		// Only the restart's leftover remains, for reconciliation.
-		t.Fatalf("temporaries = %v", temporaries)
-	}
-}
-
-func TestDownloadOfAFileIsFollowedAndResumes(t *testing.T) {
-	f := newFixture(t)
-	entry, err := f.files.Upload(f.ctx, f.alice, f.shared.ID, "", "电影.mkv", strings.NewReader("0123456789"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	download, err := f.service.CreateDownload(f.ctx, f.alice, []string{entry.ID})
-	if err != nil || download.Kind != KindFile || download.TotalBytes != 10 || download.State != StatePending || download.ContentURL == "" {
-		t.Fatalf("CreateDownload() = %#v, %v", download, err)
-	}
-	if _, err := f.service.CreateDownload(f.ctx, f.bob, []string{"file:missing"}); err == nil {
-		t.Fatal("a missing entry could be downloaded")
-	}
-	// The browser drops the connection after four bytes, then resumes.
-	partial := f.serve(t, f.alice, download.ID, "bytes=0-3")
-	if partial.Code != http.StatusPartialContent || partial.Body.String() != "0123" {
-		t.Fatalf("first range = %d %q", partial.Code, partial.Body.String())
-	}
-	if got := f.state(t, f.alice, download.ID); got.State != StateInterrupted || got.TransferredBytes != 4 {
-		t.Fatalf("after a partial range: %#v", got)
-	}
-	rest := f.serve(t, f.alice, download.ID, "bytes=4-")
-	if rest.Code != http.StatusPartialContent || rest.Body.String() != "456789" {
-		t.Fatalf("resumed range = %d %q", rest.Code, rest.Body.String())
-	}
-	if disposition := rest.Header().Get("Content-Disposition"); !strings.HasPrefix(disposition, "attachment") {
-		t.Fatalf("Content-Disposition = %q", disposition)
-	}
-	if got := f.state(t, f.alice, download.ID); got.State != StateCompleted || got.TransferredBytes != 10 || got.FinishedAt == nil {
-		t.Fatalf("after the rest: %#v", got)
-	}
-	request := httptest.NewRequest(http.MethodGet, download.ContentURL, nil)
-	if started, err := f.service.ServeDownload(httptest.NewRecorder(), request, f.bob, download.ID); started || !errors.Is(err, ErrNotFound) {
-		t.Fatalf("another user's download = %v, %v", started, err)
-	}
-
-	// The browser goes away mid-file: the download fails until it comes back.
-	dropped := &droppingWriter{ResponseRecorder: httptest.NewRecorder(), after: 3}
-	if started, err := f.service.ServeDownload(dropped, httptest.NewRequest(http.MethodGet, download.ContentURL, nil), f.alice, download.ID); !started || err == nil {
-		t.Fatalf("dropped download = %v, %v", started, err)
-	}
-	if got := f.state(t, f.alice, download.ID); got.State != StateFailed || got.Error == nil || got.Error.Code != "interrupted" {
-		t.Fatalf("after a dropped connection: %#v", got)
-	}
-	if again := f.serve(t, f.alice, download.ID, "bytes=3-"); again.Code != http.StatusPartialContent || again.Body.String() != "3456789" {
-		t.Fatalf("resumed after the drop = %d %q", again.Code, again.Body.String())
-	}
-	if got := f.state(t, f.alice, download.ID); got.State != StateCompleted {
-		t.Fatalf("resumed download = %#v", got)
-	}
-}
-
-// droppingWriter fails once after some bytes, like a connection the browser closed.
-type droppingWriter struct {
-	*httptest.ResponseRecorder
-	after   int
-	written int
-}
-
-func (w *droppingWriter) Write(data []byte) (int, error) {
-	if w.written+len(data) > w.after {
-		count := w.after - w.written
-		w.written = w.after
-		_, _ = w.ResponseRecorder.Write(data[:count])
-		return count, errors.New("broken pipe")
-	}
-	w.written += len(data)
-	return w.ResponseRecorder.Write(data)
-}
-
-func TestDownloadOfAFolderIsAZIPArchive(t *testing.T) {
-	f := newFixture(t)
-	folder, err := f.files.CreateDirectory(f.ctx, f.alice, f.shared.ID, "", "相册")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.files.Upload(f.ctx, f.alice, f.shared.ID, folder.ID, "a.jpg", strings.NewReader("aaaa")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.files.CreateDirectory(f.ctx, f.alice, f.shared.ID, folder.ID, "空"); err != nil {
-		t.Fatal(err)
-	}
-	unreadable, err := f.files.Upload(f.ctx, f.alice, f.shared.ID, folder.ID, "locked.bin", strings.NewReader("zz"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	download, err := f.service.CreateDownload(f.ctx, f.alice, []string{folder.ID})
-	if err != nil || download.Kind != KindArchive || download.Name != "相册.zip" || download.TotalBytes != 6 {
-		t.Fatalf("CreateDownload(folder) = %#v, %v", download, err)
-	}
-	_ = unreadable
-	if err := os.Chmod(filepath.Join(f.root, "相册", "locked.bin"), 0); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(filepath.Join(f.root, "相册", "locked.bin"), 0o600) })
-	response := f.serve(t, f.alice, download.ID, "")
-	if response.Code != http.StatusOK || response.Header().Get("Content-Type") != "application/zip" {
-		t.Fatalf("archive response = %d %s", response.Code, response.Header().Get("Content-Type"))
-	}
-	archive, err := zip.NewReader(bytes.NewReader(response.Body.Bytes()), int64(response.Body.Len()))
-	if err != nil {
-		t.Fatalf("read archive: %v", err)
-	}
-	contents := map[string]string{}
-	var names []string
-	for _, file := range archive.File {
-		names = append(names, file.Name)
-		reader, err := file.Open()
+func TestAnUploadIsFollowedUntilItIsSaved(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		modified := time.Date(2019, 5, 1, 8, 0, 0, 0, time.UTC)
+		upload, err := f.service.BeginUpload(t.Context(), f.alice, UploadRequest{
+			SpaceID: f.shared.ID, Name: "家庭视频.mp4", Size: 10, Conflict: files.ConflictAsk,
+			Batch: "batch", RelativePath: "照片", LastModified: modified.UnixMilli(),
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		data, _ := io.ReadAll(reader)
-		contents[file.Name] = string(data)
-	}
-	slices.Sort(names)
-	if os.Geteuid() == 0 {
-		t.Skip("root reads the unreadable file")
-	}
-	want := []string{"相册/", "相册/a.jpg", "相册/空/", skippedListName}
-	slices.Sort(want)
-	if !slices.Equal(names, want) {
-		t.Fatalf("archive holds %v, want %v", names, want)
-	}
-	if contents["相册/a.jpg"] != "aaaa" || !strings.Contains(contents[skippedListName], "相册/locked.bin") {
-		t.Fatalf("archive contents = %v", contents)
-	}
-	if got := f.state(t, f.alice, download.ID); got.State != StateCompleted || got.Skipped != 1 {
-		t.Fatalf("archive transfer = %#v", got)
-	}
+		want := Transfer{
+			ID: upload.ID, Direction: Upload, Kind: KindFile, Name: "家庭视频.mp4",
+			Location:   Location{SpaceID: f.shared.ID, SpaceKind: accounts.SpaceKindShared, Folders: []files.Folder{}},
+			TotalBytes: 10, State: StateRunning, Batch: "batch", RelativePath: "照片", LastModified: modified.UnixMilli(),
+			CreatedAt: time.Now(), UpdatedAt: time.Now(),
+		}
+		wantSame(t, upload, want)
+		f.wantStored(t, want)
 
-	several, err := f.service.CreateDownload(f.ctx, f.alice, []string{folder.ID, unreadable.ID})
-	if err != nil || several.Name != "相册 等 2 项.zip" {
-		t.Fatalf("CreateDownload(several) = %#v, %v", several, err)
-	}
+		// The connection drops within a part: what arrived is kept.
+		time.Sleep(time.Second)
+		dropped := io.MultiReader(strings.NewReader("01234"), iotest.ErrReader(errors.New("connection reset")))
+		if count, err := f.service.WriteUpload(t.Context(), f.alice, upload.ID, 0, dropped); count != 5 || !errors.Is(err, ErrInterrupted) {
+			t.Fatalf("a part that was cut short = %d, %v", count, err)
+		}
+		for _, step := range []struct {
+			wait  time.Duration
+			state State
+			speed int64
+		}{{0, StateRunning, 5}, {interruptedAfter, StateRunning, 0}, {1, StateInterrupted, 0}} {
+			time.Sleep(step.wait)
+			if got := f.listed(t, upload.ID); got.State != step.state || got.BytesPerSecond != step.speed || got.TransferredBytes != 5 {
+				t.Fatalf("after another %s: %+v, want %s at %d B/s", step.wait, got, step.state, step.speed)
+			}
+		}
+		must(t, errorOf(f.service.Pause(t.Context(), f.alice, upload.ID)))
+		want.State, want.TransferredBytes, want.UpdatedAt = StatePaused, 5, time.Now()
+		f.wantStored(t, want)
+
+		// It resumes where it stopped, and only there.
+		count, err := f.service.WriteUpload(t.Context(), f.alice, upload.ID, 0, strings.NewReader("01"))
+		if count != 0 || !errors.Is(err, files.ErrUploadOffset) {
+			t.Fatalf("a part sent again = %d, %v", count, err)
+		}
+		if got, err := f.service.UploadStatus(t.Context(), f.alice, upload.ID); err != nil || got.TransferredBytes != 5 {
+			t.Fatalf("UploadStatus() = %+v, %v; want 5 bytes", got, err)
+		}
+		f.write(t, upload.ID, 5, "567")
+		stop := f.start(t)
+		time.Sleep(flushEvery)
+		synctest.Wait()
+		want.State, want.TransferredBytes, want.UpdatedAt = StateRunning, 8, time.Now()
+		f.wantStored(t, want)
+		stop()
+
+		f.write(t, upload.ID, 8, "89")
+		done, err := f.service.FinishUpload(t.Context(), f.alice, upload.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		now := time.Now()
+		want.State, want.TransferredBytes, want.EntryID = StateCompleted, 10, f.onlyEntry(t).ID
+		want.UpdatedAt, want.FinishedAt = now, &now
+		wantSame(t, done, want)
+		f.wantStored(t, want)
+		f.wantFolder(t, 0, map[string]string{"家庭视频.mp4": "0123456789"})
+		if info, err := os.Stat(filepath.Join(f.root, "家庭视频.mp4")); err != nil || !info.ModTime().Equal(modified) {
+			t.Fatalf("saved file = %v, %v; want its date kept", info, err)
+		}
+		// A browser that missed the answer asks again.
+		time.Sleep(time.Second)
+		again, err := f.service.FinishUpload(t.Context(), f.alice, upload.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantSame(t, again, done)
+		if want := []string{"alice " + f.shared.ID}; !slices.Equal(f.changed, want) {
+			t.Fatalf("told that the files of %v changed, want %v", f.changed, want)
+		}
+	})
 }
 
-func TestCanceledDownloadStopsAndUnstartedOnesFail(t *testing.T) {
-	f := newFixture(t)
-	entry, err := f.files.Upload(f.ctx, f.alice, f.shared.ID, "", "slow.bin", bytes.NewReader(make([]byte, 1<<20)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	download, err := f.service.CreateDownload(f.ctx, f.alice, []string{entry.ID})
-	if err != nil {
-		t.Fatal(err)
-	}
-	writer := &blockingWriter{ResponseRecorder: httptest.NewRecorder(), written: make(chan struct{}, 1), release: make(chan struct{})}
-	result := make(chan error, 1)
-	go func() {
-		request := httptest.NewRequest(http.MethodGet, download.ContentURL, nil)
-		_, err := f.service.ServeDownload(writer, request, f.alice, download.ID)
-		result <- err
-	}()
-	<-writer.written
-	if canceled, err := f.service.Cancel(f.ctx, f.alice, download.ID); err != nil || canceled.State != StateCanceled {
-		t.Fatalf("Cancel() = %#v, %v", canceled, err)
-	}
-	close(writer.release)
-	if err := <-result; !errors.Is(err, ErrCanceled) {
-		t.Fatalf("ServeDownload() after cancel error = %v", err)
-	}
-	if got := f.state(t, f.alice, download.ID); got.State != StateCanceled {
-		t.Fatalf("canceled download = %#v", got)
-	}
-	if response := f.serve(t, f.alice, download.ID, ""); response.Code == http.StatusOK {
-		t.Fatal("a canceled download was sent again")
-	}
+func TestAnUploadThatCannotBeginLeavesNothing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		f.put(t, "", "taken.txt", "x")
+		largest := UploadRequest{
+			SpaceID: f.shared.ID, Name: "a.txt", Size: 1, Conflict: files.ConflictAsk,
+			Batch: strings.Repeat("b", maxBatchBytes), RelativePath: strings.Repeat("p", maxRelativePathBytes),
+		}
+		for name, test := range map[string]struct {
+			change func(*UploadRequest)
+			err    error
+		}{
+			"batch too long": {func(r *UploadRequest) { r.Batch += "b" }, ErrInvalid},
+			"path too long":  {func(r *UploadRequest) { r.RelativePath += "p" }, ErrInvalid},
+			"negative date":  {func(r *UploadRequest) { r.LastModified = -1 }, ErrInvalid},
+			"name taken":     {func(r *UploadRequest) { r.Name = "taken.txt" }, files.ErrConflict},
+		} {
+			request := largest
+			test.change(&request)
+			wantError(t, name, errorOf(f.service.BeginUpload(t.Context(), f.alice, request)), test.err)
+		}
+		f.wantList(t, f.alice)
+		f.wantFolder(t, 0, map[string]string{"taken.txt": "x"})
 
-	unstarted, err := f.service.CreateDownload(f.ctx, f.alice, []string{entry.ID})
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.advance(unstartedAfter + time.Minute)
-	if err := f.service.store.failStaleDownloads(f.ctx, f.clock().Add(-unstartedAfter), f.clock().Add(-partialAfter), f.clock()); err != nil {
-		t.Fatal(err)
-	}
-	if got := f.state(t, f.alice, unstarted.ID); got.State != StateFailed || got.Error.Code != "not_started" {
-		t.Fatalf("unstarted download = %#v", got)
-	}
-	if err := f.service.ClearFinished(f.ctx, f.alice); err != nil {
-		t.Fatal(err)
-	}
-	if items, _ := f.service.List(f.ctx, f.alice); len(items) != 0 {
-		t.Fatalf("cleared history still lists %v", items)
-	}
+		var last Transfer
+		for number := range maxLiveUploads {
+			var err error
+			if last, err = f.service.BeginUpload(t.Context(), f.alice, largest); err != nil {
+				t.Fatalf("upload %d = %v", number+1, err)
+			}
+		}
+		wantError(t, "one upload too many", errorOf(f.service.BeginUpload(t.Context(), f.alice, largest)), ErrTooManyUploads)
+		wantError(t, "another member's upload", errorOf(f.service.BeginUpload(t.Context(), f.bob, largest)), nil)
+		must(t, errorOf(f.service.Cancel(t.Context(), f.alice, last.ID)))
+		f.begin(t, "a.txt", 1, files.ConflictAsk)
+	})
 }
 
-func TestHistoryKeepsTheNewestFinishedTransfers(t *testing.T) {
+// Nobody reaches a transfer of another member, and a transfer refuses what
+// its state does not allow. Neither changes anything.
+func TestATransferRefusesWhatIsNotAllowed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		ctx := t.Context()
+		running := f.begin(t, "running.txt", 1, files.ConflictAsk)
+		time.Sleep(time.Second)
+		saved := f.receive(t, "saved.txt", "x", files.ConflictAsk)
+		must(t, f.finish(t, saved.ID))
+		time.Sleep(time.Second)
+		canceled := f.begin(t, "canceled.txt", 1, files.ConflictAsk)
+		must(t, errorOf(f.service.Cancel(ctx, f.alice, canceled.ID)))
+		time.Sleep(time.Second)
+		pending := f.download(t, f.put(t, "", "film.mkv", "x").ID)
+		serve := func(method string) func(accounts.User, string) error {
+			return func(user accounts.User, id string) error {
+				w := httptest.NewRecorder()
+				started, err := f.service.ServeDownload(w, httptest.NewRequest(method, "/", nil), user, id)
+				if started || w.Body.Len() != 0 {
+					t.Errorf("%s of %s sent something", method, id)
+				}
+				return err
+			}
+		}
+		actions := map[string]func(accounts.User, string) error{
+			"get":    func(user accounts.User, id string) error { return errorOf(f.service.Get(ctx, user, id)) },
+			"status": func(user accounts.User, id string) error { return errorOf(f.service.UploadStatus(ctx, user, id)) },
+			"write": func(user accounts.User, id string) error {
+				return errorOf(f.service.WriteUpload(ctx, user, id, 0, strings.NewReader("y")))
+			},
+			"finish": func(user accounts.User, id string) error { return errorOf(f.service.FinishUpload(ctx, user, id)) },
+			"pause":  func(user accounts.User, id string) error { return errorOf(f.service.Pause(ctx, user, id)) },
+			"cancel": func(user accounts.User, id string) error { return errorOf(f.service.Cancel(ctx, user, id)) },
+			"remove": func(user accounts.User, id string) error { return f.service.Remove(ctx, user, id) },
+			"fetch":  serve(http.MethodGet),
+		}
+		all := []string{pending.ID, canceled.ID, saved.ID, running.ID}
+		before := f.wantList(t, f.alice, all...)
+
+		for name, act := range actions {
+			for _, id := range all {
+				wantError(t, name+" "+id+" of another member", act(f.bob, id), ErrNotFound)
+			}
+		}
+		must(t, f.service.ClearFinished(ctx, f.bob))
+		for _, refused := range []struct {
+			action, id string
+			err        error
+		}{
+			{"pause", pending.ID, ErrState},
+			{"pause", saved.ID, ErrState},
+			{"remove", running.ID, ErrState},
+			{"remove", pending.ID, ErrState},
+			{"write", saved.ID, ErrNotFound},
+			{"finish", canceled.ID, ErrNotFound},
+			{"finish", pending.ID, ErrNotFound},
+			{"status", pending.ID, ErrNotFound},
+			{"fetch", running.ID, ErrNotFound},
+		} {
+			wantError(t, refused.action+" "+refused.id, actions[refused.action](f.alice, refused.id), refused.err)
+		}
+		wantError(t, "HEAD of a download", serve(http.MethodHead)(f.alice, pending.ID), ErrInvalid)
+		// Too late to cancel: the answer says that the file is saved.
+		ended, err := f.service.Cancel(ctx, f.alice, saved.ID)
+		must(t, err)
+		wantSame(t, ended, f.listed(t, saved.ID))
+		if after := f.wantList(t, f.alice, all...); after != before {
+			t.Fatalf("refused actions changed\n%s\nto\n%s", before, after)
+		}
+		f.wantList(t, f.bob)
+
+		must(t, f.service.Remove(ctx, f.alice, saved.ID))
+		f.wantList(t, f.alice, pending.ID, canceled.ID, running.ID)
+		must(t, f.service.ClearFinished(ctx, f.alice))
+		f.wantList(t, f.alice, pending.ID, running.ID)
+	})
+}
+
+func TestAnAbandonedUploadEnds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		abandoned := f.begin(t, "abandoned.bin", 4, files.ConflictAsk)
+		f.write(t, abandoned.ID, 0, "ab")
+		time.Sleep(abandonedAfter - flushEvery)
+		f.run(t, flushEvery)
+		f.wantListed(t, abandoned.ID, StateInterrupted, "")
+		f.run(t, flushEvery)
+		abandoned.State, abandoned.TransferredBytes, abandoned.Error = StateFailed, 2, &Failure{Code: "expired"}
+		f.wantStored(t, abandoned)
+		f.wantFolder(t, 0, map[string]string{})
+	})
+}
+
+func TestCancelDoesNotWaitForTheBody(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		upload := f.begin(t, "blocked.txt", 6, files.ConflictAsk)
+		body, browser := io.Pipe()
+		written := make(chan error, 1)
+		go func() {
+			_, err := f.service.WriteUpload(t.Context(), f.alice, upload.ID, 0, body)
+			written <- err
+		}()
+		must(t, errorOf(browser.Write([]byte("ab"))))
+		time.Sleep(2 * interruptedAfter)
+		if got := f.listed(t, upload.ID); got.State != StateRunning || got.TransferredBytes != 2 {
+			t.Fatalf("within a slow part = %+v, want it running with 2 bytes", got)
+		}
+		canceled, err := f.service.Cancel(t.Context(), f.alice, upload.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = browser.Close()
+		wantError(t, "the part of a canceled upload", <-written, ErrCanceled)
+		upload.State, upload.TransferredBytes = StateCanceled, 2
+		upload.FinishedAt, upload.UpdatedAt = canceled.FinishedAt, canceled.UpdatedAt
+		wantSame(t, canceled, upload)
+		f.wantStored(t, upload)
+		f.wantFolder(t, 0, map[string]string{})
+	})
+}
+
+// The transfer says under which name its file was saved, and whether another
+// file made place for it. A name taken while the bytes arrived keeps both.
+func TestAnUploadSaysHowItWasSaved(t *testing.T) {
 	f := newFixture(t)
-	finish := func(owner accounts.User, name string) {
-		upload := f.beginUpload(t, owner, name, 0)
-		_, _ = f.service.Cancel(f.ctx, owner, upload.ID)
-		f.advance(time.Second)
-	}
-	// Bob's two are the oldest of all: a limit counted across owners would
-	// drop them to make room for Alice's.
-	finish(f.bob, "bob0.txt")
-	finish(f.bob, "bob1.txt")
-	for index := range maxFinished + 3 {
-		finish(f.alice, "f"+strconv.Itoa(index)+".txt")
-	}
-	if err := f.service.store.prune(f.ctx, f.clock().Add(-keepFinished), maxFinished); err != nil {
-		t.Fatal(err)
-	}
-	items, err := f.service.List(f.ctx, f.alice)
-	if err != nil || len(items) != maxFinished {
-		t.Fatalf("history holds %d, want %d (%v)", len(items), maxFinished, err)
-	}
-	kept := map[string]bool{}
-	for _, item := range items {
-		kept[item.Name] = true
-	}
-	for index := range maxFinished + 3 {
-		name := "f" + strconv.Itoa(index) + ".txt"
-		if want := index >= 3; kept[name] != want {
-			t.Fatalf("%s kept = %v, want %v: the three oldest go, the newest stay", name, kept[name], want)
+	wantSaved := func(upload Transfer, savedName string, replaced bool) {
+		t.Helper()
+		must(t, f.finish(t, upload.ID))
+		if got := f.listed(t, upload.ID); got.SavedName != savedName || got.Replaced != replaced {
+			t.Fatalf("saved upload = %+v, want the name %q, replaced %t", got, savedName, replaced)
 		}
 	}
-	if items, err := f.service.List(f.ctx, f.bob); err != nil || len(items) != 2 {
-		t.Fatalf("Bob's history holds %d, want his 2: each owner keeps their own newest (%v)", len(items), err)
+	first, second := f.receive(t, "a.txt", "first", files.ConflictAsk), f.receive(t, "a.txt", "second", files.ConflictAsk)
+	wantSaved(first, "", false)
+	wantSaved(second, "a (1).txt", false)
+	wantSaved(f.receive(t, "a.txt", "third", files.ConflictReplace), "", true)
+	f.wantFolder(t, 0, map[string]string{"a.txt": "third", "a (1).txt": "second"})
+}
+
+func TestADateNoFileCanHaveIsNotKept(t *testing.T) {
+	latest := time.Duration(math.MaxInt64).Milliseconds()
+	for milliseconds, want := range map[int64]time.Time{
+		0: {}, 1: time.UnixMilli(1), latest: time.UnixMilli(latest), latest + 1: {},
+	} {
+		if got := modTime(milliseconds); !got.Equal(want) {
+			t.Errorf("modTime(%d) = %s, want %s", milliseconds, got, want)
+		}
 	}
-	f.advance(keepFinished + time.Hour)
-	if err := f.service.store.prune(f.ctx, f.clock().Add(-keepFinished), maxFinished); err != nil {
-		t.Fatal(err)
-	}
-	if items, _ := f.service.List(f.ctx, f.alice); len(items) != 0 {
-		t.Fatalf("expired history holds %d", len(items))
+	f := newFixture(t)
+	must(t, f.finish(t, f.receive(t, "undated.txt", "x", files.ConflictAsk).ID))
+	if age := time.Since(f.onlyEntry(t).ModifiedAt).Abs(); age > time.Minute {
+		t.Errorf("a file without a date is %s off the time it arrived", age)
 	}
 }
 
-func (f *fixture) serve(t *testing.T, owner accounts.User, id, rangeHeader string) *httptest.ResponseRecorder {
-	t.Helper()
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/transfers/"+id+"/content", nil)
-	if rangeHeader != "" {
-		request.Header.Set("Range", rangeHeader)
+// Browsers and the HTTP statuses go by these codes.
+func TestFailuresHaveStableCodes(t *testing.T) {
+	for _, test := range []struct {
+		err  error
+		code string
+	}{
+		{fmt.Errorf("%w: %w", files.ErrUploadUnsettled, files.ErrVolumeUnavailable), "upload_result_unknown"},
+		{files.ErrForbidden, "forbidden"},
+		{files.ErrNotFound, "not_found"},
+		{ErrNotFound, "not_found"},
+		{files.ErrConflict, "name_conflict"},
+		{files.ErrFolderBlocked, "folder_blocked"},
+		{files.ErrNameTooLong, "name_too_long"},
+		{syscall.ENAMETOOLONG, "name_too_long"},
+		{files.ErrNameNotPortable, "name_not_portable"},
+		{files.ErrInvalidName, "validation_failed"},
+		{files.ErrInvalidUpload, "validation_failed"},
+		{files.ErrInvalidSelection, "validation_failed"},
+		{files.ErrUnsupportedType, "validation_failed"},
+		{ErrInvalid, "validation_failed"},
+		{files.ErrVolumeUnavailable, "volume_unavailable"},
+		{files.ErrInsufficientSpace, "insufficient_storage"},
+		{ErrTooManyUploads, "too_many_uploads"},
+		{ErrState, "transfer_state"},
+		{files.ErrUploadOffset, "transfer_state"},
+		{files.ErrUploadIncomplete, "transfer_state"},
+		{ErrCanceled, "canceled"},
+		{ErrUploadReceiptPending, "upload_receipt_pending"},
+		{errArchiveChanged, "archive_changed"},
+		{ErrInterrupted, "interrupted"},
+		{errors.New("open /srv/a-nas/data/spaces/shared/x: input/output error"), "internal_error"},
+	} {
+		if got := FailureOf(fmt.Errorf("begin: %w", test.err)); got.Code != test.code || got.Message == "" || strings.Contains(got.Message, "/srv") {
+			t.Errorf("FailureOf(%v) = %+v, want %s", test.err, got, test.code)
+		}
 	}
-	recorder := httptest.NewRecorder()
-	if started, err := f.service.ServeDownload(recorder, request, owner, id); err != nil && !started {
-		recorder.Code = http.StatusConflict
-	}
-	return recorder
 }
-
-// blockingWriter holds a download after its first write until released.
-type blockingWriter struct {
-	*httptest.ResponseRecorder
-	once    sync.Once
-	written chan struct{}
-	release chan struct{}
-}
-
-func (w *blockingWriter) Write(data []byte) (int, error) {
-	count, err := w.ResponseRecorder.Write(data)
-	w.once.Do(func() {
-		w.written <- struct{}{}
-		<-w.release
-	})
-	return count, err
-}
-
-type credentials struct{}
-
-func (credentials) SetCredential(context.Context, accounts.CredentialRequest) error { return nil }
-func (credentials) DisableCredential(context.Context, string) error                 { return nil }

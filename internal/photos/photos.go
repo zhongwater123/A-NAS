@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -147,16 +148,20 @@ type Asset struct {
 	Video  *Video  `json:"video,omitempty"`
 	// LiveVideoMissing marks the still of an Apple Live Photo imported
 	// without its MOV; uploading that MOV later completes it.
-	LiveVideoMissing bool      `json:"liveVideoMissing,omitempty"`
-	ID               string    `json:"id"`
-	LibraryID        string    `json:"libraryId"`
-	DirectoryID      string    `json:"directoryId,omitempty"`
-	Name             string    `json:"name"`
-	MediaType        string    `json:"mediaType"`
-	SizeBytes        int64     `json:"sizeBytes"`
-	UploadedBy       string    `json:"uploadedBy"`
-	ImportedAt       time.Time `json:"importedAt"`
-	// TakenAt is the capture time from the original's EXIF, when recorded.
+	LiveVideoMissing bool `json:"liveVideoMissing,omitempty"`
+	// LocationRemoved marks a photo whose phone removed where it was taken
+	// before uploading it (imagerender.EXIF.LocationRemoved).
+	LocationRemoved bool      `json:"locationRemoved,omitempty"`
+	ID              string    `json:"id"`
+	LibraryID       string    `json:"libraryId"`
+	DirectoryID     string    `json:"directoryId,omitempty"`
+	Name            string    `json:"name"`
+	MediaType       string    `json:"mediaType"`
+	SizeBytes       int64     `json:"sizeBytes"`
+	UploadedBy      string    `json:"uploadedBy"`
+	ImportedAt      time.Time `json:"importedAt"`
+	// TakenAt is the capture time from the original's EXIF or, failing
+	// that, its file name, when either records one.
 	TakenAt *time.Time `json:"takenAt,omitempty"`
 	// Width and Height are the upright display size; zero when unknown.
 	Width     int            `json:"width"`
@@ -274,6 +279,8 @@ type Service struct {
 	mediaWake chan struct{}
 	// ai runs local AI and owns what its rounds share (airunner.go).
 	ai *aiRunner
+	// organised keeps the counts AIStatus gives until the Catalog changes.
+	organised organisedCounts
 	// filmMu keeps two saves of one film from both importing it.
 	filmMu keylock.Map[filmKey]
 	// compute is Options.Compute.
@@ -329,6 +336,11 @@ type Service struct {
 	// staging holds the names of staging files that imports are still writing.
 	stagingMu sync.Mutex
 	staging   map[string]struct{}
+	// uploadWork counts the imports of resumable uploads still running.
+	uploadWork sync.WaitGroup
+	// imports lines up the resumable uploads whose bytes all arrived for an
+	// import slot (startImports).
+	imports importQueue
 }
 
 const (
@@ -336,6 +348,27 @@ const (
 	objectsDir  = "objects"
 	stagingDir  = "staging"
 )
+
+// A missing or zero-length database looks like a new library to SQLite.
+// Do not initialize one over existing originals, even on a later retry.
+func checkCatalog(root *os.Root) error {
+	info, err := root.Stat(catalogFile)
+	if err == nil && info.Size() > 0 {
+		return nil
+	}
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return fs.WalkDir(root.FS(), objectsDir, func(_ string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !entry.IsDir() {
+			return errors.New("photo catalog is missing or empty but the object store contains files")
+		}
+		return nil
+	})
+}
 
 // Open prepares root, migrates its Catalog and ensures the shared library
 // exists.
@@ -351,11 +384,15 @@ func Open(root string, options Options) (*Service, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open photo library root: %w", err)
 	}
-	for _, dir := range []string{objectsDir, stagingDir, derivedDir} {
+	for _, dir := range []string{objectsDir, stagingDir, derivedDir, uploadsDir} {
 		if err := opened.MkdirAll(dir, 0o700); err != nil {
 			_ = opened.Close()
 			return nil, fmt.Errorf("create %s: %w", dir, err)
 		}
+	}
+	if err := checkCatalog(opened); err != nil {
+		_ = opened.Close()
+		return nil, err
 	}
 	db, err := openCatalog(filepath.Join(root, catalogFile))
 	if err != nil {
@@ -428,11 +465,17 @@ func Open(root string, options Options) (*Service, error) {
 		_ = service.Close()
 		return nil, err
 	}
+	if err := service.interruptUploads(context.Background()); err != nil {
+		_ = service.Close()
+		return nil, err
+	}
 	return service, nil
 }
 
 func (s *Service) Close() error {
 	s.closeWorkers()
+	s.stopImports()
+	s.uploadWork.Wait()
 	return errors.Join(s.db.Close(), s.root.Close())
 }
 

@@ -231,30 +231,32 @@ func (s *Service) Subtitle(ctx context.Context, actor accounts.User, videoID, tr
 	if track == nil {
 		return nil, ErrNotFound
 	}
-	cacheKey := ""
-	if s.cacheDir != "" {
-		cacheKey = s.subtitlePath(video, trackID)
-		if cached, err := os.ReadFile(cacheKey); err == nil {
-			return cached, nil
-		}
-	}
-	var data []byte
 	if track.External {
-		data, err = s.externalSubtitle(ctx, actor, video, trackID)
-	} else {
-		data, err = s.embeddedSubtitle(ctx, actor, video, trackID)
+		return s.externalSubtitle(ctx, actor, video, trackID)
 	}
+	return s.cachedSubtitle(video, trackID, video.Modified, func() ([]byte, error) {
+		return s.embeddedSubtitle(ctx, actor, video, trackID)
+	})
+}
+
+// cachedSubtitle returns the converted subtitle that track of video had at
+// modified, converting it the first time. The video's ID leads the name, so
+// that the cache goes with the video.
+func (s *Service) cachedSubtitle(video *videoRow, track string, modified time.Time, convert func() ([]byte, error)) ([]byte, error) {
+	if s.cacheDir == "" {
+		return convert()
+	}
+	name := cacheName(video.ID) + "-" + track + "-" + modified.UTC().Format("20060102150405.999999999") + ".vtt"
+	cached := filepath.Join(s.cacheDir, "subtitles", name)
+	if data, err := os.ReadFile(cached); err == nil {
+		return data, nil
+	}
+	data, err := convert()
 	if err != nil {
 		return nil, err
 	}
-	if cacheKey != "" {
-		_ = atomicfile.WriteCache(cacheKey, data, 0o600)
-	}
+	_ = atomicfile.WriteCache(cached, data, 0o600)
 	return data, nil
-}
-
-func (s *Service) subtitlePath(video *videoRow, trackID string) string {
-	return filepath.Join(s.cacheDir, "subtitles", cacheName(video.ID)+"-"+trackID+"-"+video.Modified.UTC().Format("20060102150405")+".vtt")
 }
 
 func (s *Service) externalSubtitle(ctx context.Context, actor accounts.User, video *videoRow, trackID string) ([]byte, error) {
@@ -271,21 +273,25 @@ func (s *Service) externalSubtitle(ctx context.Context, actor accounts.User, vid
 	if content.SizeBytes > maxSubtitle {
 		return nil, ErrInvalid
 	}
-	head := make([]byte, 64<<10)
-	read, _ := io.ReadFull(content.Reader, head)
-	if _, err := content.Reader.Seek(0, io.SeekStart); err != nil {
-		return nil, err
-	}
-	charset := detectCharset(head[:read])
-	if s.processor == nil {
-		if subtitle.Format == "webvtt" && charset == "" {
-			return io.ReadAll(io.LimitReader(content.Reader, maxSubtitle))
+	// The cache keeps the subtitle's own file and time: its place in the list
+	// moves when another one is added, and replacing it leaves the video alone.
+	return s.cachedSubtitle(video, "x"+cacheName(subtitle.EntryID)+"-"+strconv.FormatInt(content.SizeBytes, 10), content.ModifiedAt, func() ([]byte, error) {
+		head := make([]byte, 64<<10)
+		read, _ := io.ReadFull(content.Reader, head)
+		if _, err := content.Reader.Seek(0, io.SeekStart); err != nil {
+			return nil, err
 		}
-		return nil, ErrUnavailable
-	}
-	jobCtx, cancel := context.WithTimeout(ctx, time.Minute)
-	defer cancel()
-	return s.processor.Subtitle(jobCtx, content.Reader, SubtitleSource{Format: subtitle.Format, Charset: charset, Stream: -1})
+		charset := detectCharset(head[:read])
+		if s.processor == nil {
+			if subtitle.Format == "webvtt" && charset == "" {
+				return io.ReadAll(io.LimitReader(content.Reader, maxSubtitle))
+			}
+			return nil, ErrUnavailable
+		}
+		jobCtx, cancel := context.WithTimeout(ctx, time.Minute)
+		defer cancel()
+		return s.processor.Subtitle(jobCtx, content.Reader, SubtitleSource{Format: subtitle.Format, Charset: charset, Stream: -1})
+	})
 }
 
 func (s *Service) embeddedSubtitle(ctx context.Context, actor accounts.User, video *videoRow, trackID string) ([]byte, error) {

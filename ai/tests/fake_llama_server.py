@@ -16,8 +16,13 @@ token's log probability. Environment variables shape it:
 - FAKE_LLAMA_NO_FINISH: end the stream without a finish reason;
 - FAKE_LLAMA_START_DELAY: seconds to wait before listening, as on a slow model load;
 - FAKE_LLAMA_EXIT: exit at once with this code, as on a model that does not load.
+
+An image can shape its own answer too, so that one server can meet several
+fates: CUT breaks the answer off inside an event, DIE ends the server in the
+middle of it, and STALL never answers, as while the image is encoded.
 """
 
+import base64
 import http.server
 import json
 import os
@@ -26,8 +31,18 @@ import sys
 import time
 
 ANSWER = ["第一行", "\n", "第二行"]
+CUT, DIE, STALL = b"fake:cut", b"fake:die", b"fake:stall"
 # Requests answered so far, for FAKE_LLAMA_ANSWERS.
 answered = 0
+
+
+def asked_image(body):
+    """The first image of a request, or None."""
+    for message in body["messages"]:
+        for part in message["content"] if isinstance(message["content"], list) else ():
+            if part["type"] == "image_url":
+                return base64.b64decode(part["image_url"]["url"].partition(",")[2])
+    return None
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -58,9 +73,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_error(status, "image could not be decoded")
             return
         time.sleep(float(os.environ.get("FAKE_LLAMA_DELAY", "0")))
+        image = asked_image(body)
+        if image == STALL:
+            time.sleep(60)
+            return
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
+        if image in (CUT, DIE):
+            self.wfile.write(b'data: {"choices": [{"delta": {"content": "partial"}}]}\n\ndata: {"choices": [{"del')
+            self.wfile.flush()
+            if image == DIE:
+                os._exit(137)
+            return
         global answered  # one server process, one request at a time
         repeat = int(os.environ.get("FAKE_LLAMA_REPEAT", "0"))
         pause = float(os.environ.get("FAKE_LLAMA_PIECE_DELAY", "0"))

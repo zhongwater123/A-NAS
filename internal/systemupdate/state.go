@@ -71,6 +71,7 @@ const (
 	ProblemUnreachable  = "unreachable"
 	ProblemSignature    = "signature"
 	ProblemDiskSpace    = "disk_space"
+	ProblemCandidate    = "candidate"
 	ProblemDownload     = "download"
 	ProblemInstall      = "install"
 	ProblemCheck        = "check"
@@ -166,6 +167,13 @@ const ByAutomatic = "automatic"
 // keptRecords is how many records the page shows.
 const keptRecords = 10
 
+// RevertDisplay holds the status a package revert interrupted. If dpkg stays
+// unchanged, a failed attempt does not replace the prior update or warning.
+type RevertDisplay struct {
+	Phase   Phase    `json:"phase"`
+	Problem *Problem `json:"problem,omitempty"`
+}
+
 // State is what the service leaves in its state directory.
 type State struct {
 	Phase Phase `json:"phase"`
@@ -182,6 +190,9 @@ type State struct {
 	DownloadBytes int64 `json:"downloadBytes"`
 	// DownloadedBytes is how far a download has come.
 	DownloadedBytes int64 `json:"downloadedBytes"`
+	// SpaceEstimateIncomplete is set when an otherwise valid apt package
+	// in the candidate's plan does not report its installed size.
+	SpaceEstimateIncomplete bool `json:"spaceEstimateIncomplete,omitempty"`
 	// Suites are the distributions the device follows, such as release
 	// and dev.
 	Suites    []string  `json:"suites,omitempty"`
@@ -199,6 +210,12 @@ type State struct {
 	// run that a power cut stops in it finishes going to Target. If Problem
 	// is set, that attempt failed and the run restores From instead.
 	Reverting bool `json:"reverting,omitempty"`
+	// Saved before an apt package revert so a restarted updater can restore
+	// the old display if the attempt fails without changing a package.
+	RevertBefore *RevertDisplay `json:"revertBefore,omitempty"`
+	// RevertReplan is a candidate saved with its revert record. Its plan was
+	// invalidated by a completed revert. It is not offered until re-planned.
+	RevertReplan string `json:"revertReplan,omitempty"`
 	// DpkgBefore sums what dpkg recorded of every package before the install
 	// or revert in progress: one that fails or is cut with dpkg recording
 	// the same changed nothing, and is not undone.
@@ -254,7 +271,7 @@ type Image struct {
 // operation that a power cut, reboot or kill stopped, or a restart since a
 // new base was written (bootID is the running boot's).
 func (s State) Unsettled(bootID string) bool {
-	if s.Phase.Busy() {
+	if s.Phase.Busy() || s.RevertReplan != "" {
 		return true
 	}
 	return s.Phase == PhaseRestartPending && s.Image != nil && bootID != "" && s.Image.BootID != bootID

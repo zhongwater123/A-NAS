@@ -20,6 +20,7 @@ import (
 
 	"github.com/zhongwater123/A-NAS/internal/accounts"
 	"github.com/zhongwater123/A-NAS/internal/filesystem"
+	"github.com/zhongwater123/A-NAS/internal/openapitest"
 	"github.com/zhongwater123/A-NAS/internal/scoring"
 	"github.com/zhongwater123/A-NAS/internal/scoringapi"
 	"github.com/zhongwater123/A-NAS/internal/serviceproxy"
@@ -128,6 +129,25 @@ func setup(t *testing.T) api {
 		"carol-token": {UserID: "user:carol", Username: "carol", Role: accounts.RoleMember},
 	}
 	return api{t: t, handler: scoringapi.Start(ctx, store, directory, "test", nil), full: full, store: store, photos: photos}
+}
+
+func TestScoringBatchBodyLimitKeepsToTheProductContract(t *testing.T) {
+	a := setup(t)
+	// JSON can be schema-valid and still exceed the byte cap through whitespace.
+	body := strings.Repeat(" ", 64<<10) + `{"name":"第一批","source":"第一批","required":1,"rubric":"","dimensions":["overall"]}`
+	newRequest := func() *http.Request {
+		request := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080"+scoringapi.AdminPrefix+"/batches", strings.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("X-CSRF-Token", "synthetic-csrf")
+		request.Header.Set(serviceproxy.SessionHeader, "admin-token")
+		return request
+	}
+	recorder := httptest.NewRecorder()
+	a.handler.ServeHTTP(recorder, newRequest())
+	if recorder.Code != http.StatusRequestEntityTooLarge || problem(recorder) != "request_too_large" {
+		t.Fatalf("oversized scoring batch = %d %s", recorder.Code, recorder.Body)
+	}
+	openapitest.Check(t, newRequest(), recorder)
 }
 
 type batchList struct {
