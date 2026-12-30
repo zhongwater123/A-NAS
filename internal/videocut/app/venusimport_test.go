@@ -163,7 +163,7 @@ func TestAnImportedSongIsReadyOnceAllin1FoundItsVerseAndChorus(t *testing.T) {
 // that one is the imported song's chorus, to listen to and to cut to.
 func TestAnImportedSongsChorusIsTheLoudOne(t *testing.T) {
 	e := newImportEnv(t)
-	e.music.loudness = make([]float32, int(200/domain.LoudnessStep))
+	e.music.loudness = make([]float32, 200*domain.MonoRate/512)
 	for i := range e.music.loudness {
 		e.music.loudness[i] = 0.1
 		if float64(i)*domain.LoudnessStep >= 80 {
