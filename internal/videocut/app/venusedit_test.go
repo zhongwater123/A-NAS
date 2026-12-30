@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zhongwater123/A-NAS/internal/photos"
 	"github.com/zhongwater123/A-NAS/internal/videocut/app"
 	"github.com/zhongwater123/A-NAS/internal/videocut/domain"
 	"github.com/zhongwater123/A-NAS/internal/videocutcompute"
@@ -368,8 +369,10 @@ func TestVenusReorderIsUndoneInOneStep(t *testing.T) {
 	}
 }
 
-// The photo stand-in gives every asset the same five orthogonal windows.
-// Replacing the opening with an ending should promote the other ending.
+// The photo stand-in gives every asset the same five orthogonal windows, so
+// that a shot is most like the same moment of the other videos: of its
+// opening, their openings, and once replaced by an ending, their endings.
+// Without the library's vectors the planning's own order shows.
 func TestVenusReplacementRecommendations(t *testing.T) {
 	e := newVenusJobEnv(t)
 	id, film := madeFilm(t, e, 0)
@@ -379,8 +382,9 @@ func TestVenusReplacementRecommendations(t *testing.T) {
 		t.Fatalf("assets: %+v, %v", assets, err)
 	}
 	for i := range film.Shots {
-		film.Shots[i].AssetID = assets[3].AssetID
+		film.Shots[i].AssetID, film.Shots[i].Beat = assets[3].AssetID, "elsewhere"
 	}
+	film.Good = nil
 	shot := &film.Shots[0]
 	film.Refinement = nil // The synthetic film no longer uses the generated beats.
 	shot.AssetID, shot.Beat = assets[0].AssetID, "opening"
@@ -401,33 +405,37 @@ func TestVenusReplacementRecommendations(t *testing.T) {
 		if distinct {
 			wantCount = 3
 		} // The neighbour is also a valid last resort.
-		if err != nil || len(got.Items) != wantCount || got.Items[0].Beat != beat {
+		if err != nil || len(got.Items) != wantCount || !strings.HasSuffix(got.Items[0].Beat, beat) {
 			t.Fatalf("first should be %s: %+v, %v", beat, got, err)
 		}
 	}
+	const opening, ending = "-0/1", "-1/2"
+	wantFirst(1, true, opening)
 	replace := domain.VenusEdit{Kind: domain.VenusReplace, Slot: 1, Beat: "new", From: new(8.0)}
 	if _, err := e.store.EditVenusTimeline(ctx, alice, id, 1, replace); err != nil {
 		t.Fatal(err)
 	}
-	wantFirst(1, true, "similar")
+	wantFirst(1, true, ending)
 	wantFirst(1, false, "opening")
 	if _, err := e.store.UndoVenusTimeline(ctx, alice, id, 2); err != nil {
 		t.Fatal(err)
 	}
-	wantFirst(1, true, "new")
+	wantFirst(1, true, opening)
 	if _, err := e.store.RedoVenusTimeline(ctx, alice, id, 3); err != nil {
 		t.Fatal(err)
 	}
-	wantFirst(1, true, "similar")
+	wantFirst(1, true, ending)
 	if _, err := e.store.EditVenusTimeline(ctx, alice, id, 4, domain.VenusEdit{Kind: domain.VenusSetInPoint, Slot: 1, From: new(0.0)}); err != nil {
 		t.Fatal(err)
 	}
-	wantFirst(1, true, "similar")
+	wantFirst(1, true, opening)
 	if _, err := e.store.EditVenusTimeline(ctx, alice, id, 5, domain.VenusEdit{Kind: domain.VenusMoveShot, Slot: 1, To: 2}); err != nil {
 		t.Fatal(err)
 	}
-	wantFirst(2, true, "similar")
+	wantFirst(2, true, opening)
 	e.lib.set(func() { e.lib.analysisFault = errors.New("library offline") })
+	wantFirst(2, true, opening) // read before
+	e.store.ForgetMeans()
 	if _, err := e.store.EditVenusTimeline(ctx, alice, id, 6, domain.VenusEdit{Kind: domain.VenusReplace, Slot: 2, Beat: "opening", From: new(0.0)}); err != nil {
 		t.Fatal(err)
 	}
@@ -444,6 +452,38 @@ func grantCandidate(t *testing.T, e *uploadEnv, id string, c domain.VenusShot) {
 	})
 	if _, err := e.addCut(id, "add-"+c.AssetID, c.AssetID); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Footage analysed again since the film was made has no window to compare by:
+// choosing a shot then reads that shot's own video, not every other as well.
+func TestAShotAnalysedAgainReadsNoOtherVideo(t *testing.T) {
+	e := newVenusJobEnv(t)
+	id, film := madeFilm(t, e, 2)
+	for _, c := range film.Candidates[0] {
+		grantCandidate(t, e, id, c)
+	}
+	var read []string
+	choose := func(identity string) []string {
+		t.Helper()
+		e.store.ForgetMeans()
+		e.lib.set(func() {
+			read = nil
+			e.lib.described = func(asset string, analysis *photos.GrantAnalysis) {
+				read, analysis.Identity = append(read, asset), identity
+			}
+		})
+		if _, err := e.store.VenusCandidates(t.Context(), alice, id, 1, true); err != nil {
+			t.Fatal(err)
+		}
+		e.lib.set(func() { e.lib.described = nil })
+		return read
+	}
+	if got := choose("model|win"); len(got) < 2 {
+		t.Fatalf("the same windows: read %q", got)
+	}
+	if got := choose("model|win/v2"); !slices.Equal(got, []string{film.Shots[0].AssetID}) {
+		t.Fatalf("analysed again: read %q, want only %s", got, film.Shots[0].AssetID)
 	}
 }
 
@@ -467,12 +507,30 @@ func TestVenusRefusesExpiredFootage(t *testing.T) {
 	check(edit)
 	edit.From = nil
 	check(edit)
+	// Neither the planning's candidates, where how alike pictures are is not
+	// known, nor those most like the shot are of a video in the trash.
+	e.store.ForgetMeans()
+	e.lib.set(func() { e.lib.analysisFault = errors.New("library offline") })
 	list, err := e.store.VenusCandidates(ctx, alice, id, 1, true)
 	if err != nil || !slices.ContainsFunc(list.Items, func(item domain.VenusCandidate) bool { return item.Beat == film.Candidates[0][1].Beat }) ||
 		slices.ContainsFunc(list.Items, func(item domain.VenusCandidate) bool {
 			return item.AssetID == c.AssetID || item.AssetID == film.Shots[0].AssetID
 		}) {
 		t.Fatalf("after trash: %+v, %v", list, err)
+	}
+	e.lib.set(func() { e.lib.analysisFault = nil })
+	alike := func() int {
+		t.Helper()
+		list, err := e.store.VenusCandidates(ctx, alice, id, 1, true)
+		if err != nil || slices.ContainsFunc(list.Items, func(item domain.VenusCandidate) bool { return item.AssetID == film.Shots[0].AssetID }) {
+			t.Fatalf("alike: %+v, %v", list, err)
+		}
+		return len(list.Items)
+	}
+	was := alike()
+	e.lib.trash("asset:k1:d.mov")
+	if now := alike(); was != 3 || now != 2 {
+		t.Fatalf("%d candidates, %d with one in the trash", was, now)
 	}
 	e.lib.add(c.AssetID, alice, "replaced", 1)
 	e.lib.set(func() {

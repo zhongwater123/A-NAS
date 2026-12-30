@@ -70,6 +70,11 @@ func (s *assistantSearch) SearchWindows(ctx context.Context, _ string, texts []s
 	return out, nil
 }
 
+// SearchWindowsIn finds nothing: the tags' search is venustags_test.go's.
+func (*assistantSearch) SearchWindowsIn(_ context.Context, _ string, texts []string, _ int, _ []string) ([][]photos.WindowMatch, error) {
+	return make([][]photos.WindowMatch, len(texts)), nil
+}
+
 // hot is every window of the library's videos (five of 2 s each, jobs_test)
 // at 0.3, those of number hot at 0.9.
 func hot(assets []string, hot int) []photos.WindowMatch {
@@ -562,7 +567,8 @@ func TestAFilmsDescriptionsArePreparedAsItsSearchReadsThem(t *testing.T) {
 }
 
 func TestSearchVenusCandidates(t *testing.T) {
-	e := newSearchEnv(t)
+	worker := &preparedRetrieval{}
+	e := newSearchEnvWithWorker(t, worker)
 	ctx := t.Context()
 	timeline, err := e.store.VenusTimeline(ctx, "user:alice", e.project)
 	if err != nil {
@@ -599,6 +605,7 @@ func TestSearchVenusCandidates(t *testing.T) {
 		t.Fatalf("search: %+v, %v", reply, err)
 	}
 	first := reply.Group.Items[0]
+	both := len(worker.searched) // the beats of the two videos, alike in number
 	if first.AssetID == timeline.Shots[1].AssetID || e.store.Count(t, "SELECT result_count FROM assistant_messages WHERE id = ?", reply.ID) != 1 {
 		t.Fatalf("unexpected hit or record: %+v", reply)
 	}
@@ -612,9 +619,11 @@ func TestSearchVenusCandidates(t *testing.T) {
 	if _, err := e.store.EditVenusTimeline(ctx, alice, e.project, timeline.Revision, edit); !errors.Is(err, domain.ErrEditRefused) {
 		t.Fatalf("expired hit accepted: %v", err)
 	}
+	// Nor are its words compared, only the other video's: its beats may no
+	// longer be where they were.
 	refreshed, err := e.store.SearchVenusCandidates(ctx, alice, e.project, "鲸鱼", new(2))
-	if err != nil || refreshed.Kind != domain.AssistantNoneFound {
-		t.Fatalf("stale hit returned again: %+v, %v", refreshed, err)
+	if err != nil || refreshed.Kind != domain.AssistantNoneFound || both == 0 || len(worker.searched) != both/2 {
+		t.Fatalf("stale hit returned again: %+v, %v; compared %d of %d beats", refreshed, err, len(worker.searched), both)
 	}
 	e.lib.set(func() {
 		v := e.lib.videos[first.AssetID]

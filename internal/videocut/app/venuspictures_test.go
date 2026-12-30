@@ -99,6 +99,13 @@ type pictureEnv struct {
 // videos have the cards described gives.
 func newPictureEnv(t *testing.T) *pictureEnv {
 	t.Helper()
+	return newPictureEnvSearching(t, nil)
+}
+
+// newPictureEnvSearching is newPictureEnv whose photo library searches
+// windows with search (nil for none).
+func newPictureEnvSearching(t *testing.T, search app.WindowSearch) *pictureEnv {
+	t.Helper()
 	c := &clock{at: time.Date(2026, 12, 25, 9, 0, 0, 0, time.UTC)}
 	root := t.TempDir()
 	if err := app.WriteDemoCatalog(filepath.Join(root, app.CatalogDir)); err != nil {
@@ -110,7 +117,7 @@ func newPictureEnv(t *testing.T) *pictureEnv {
 	}
 	lib, frames := newLibrary(), &cells{}
 	store, err := app.Open(t.Context(), root, app.Options{Grants: lib, JobCompute: &compute{}, Editing: frames,
-		Markers: external.PlanMarkers{Dir: markers}, Now: c.now, Plans: 1})
+		Markers: external.PlanMarkers{Dir: markers}, Now: c.now, Plans: 1, WindowSearch: search})
 	if err != nil {
 		t.Fatal(err)
 	}

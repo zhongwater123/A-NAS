@@ -85,8 +85,8 @@ func (s *Store) arrange(ctx context.Context, run *jobRun) (any, error) {
 	}
 	// The candidates (决策 5): what the photo library finds is asked for
 	// here, outside any write transaction.
-	means := map[string][]float32{}
-	if err := s.venusMeans(ctx, run, in, means); err != nil {
+	means, err := s.venusMeans(ctx, run, in)
+	if err != nil {
 		return nil, err
 	}
 	candidates := domain.NewVenusCandidates(in, shots, means)

@@ -35,6 +35,10 @@ func (s *Store) VenusCandidates(ctx context.Context, owner, id string, slot int,
 		return domain.VenusCandidatesAnswer{}, err
 	}
 	if distinctAssets && slot > 0 && slot <= len(kept.timeline.Shots) {
+		if alike, ok, err := s.alikeCandidates(ctx, kept, slot); ok || err != nil {
+			return alike, err
+		}
+		// How alike the pictures are is not known: as the planning ranked them.
 		list := kept.timeline.RefinementPool(slot)
 		available, err := s.usableFootage(ctx, kept.project, list)
 		if err != nil {
@@ -382,10 +386,13 @@ func addCutReadError(err error) error {
 
 // venusRead is what project id's latest job read of its videos and their
 // cards: as the fill's input (aspect, cards, catalog, videos), and each
-// video's analysis with its windows.
+// video's analysis with its windows. visible is how the photo library has
+// them now, once looked up (venusFootage).
 type venusRead struct {
-	in     domain.VenusFillInput
-	videos []videoHead
+	job     string
+	in      domain.VenusFillInput
+	videos  []videoHead
+	visible map[string]photoGrantedAsset
 }
 
 // venusGenerated is what project id's latest job read; nil when it has none,
@@ -413,7 +420,7 @@ func (s *Store) venusGenerated(ctx context.Context, project *venusProject, id st
 	for _, video := range analysis.Videos {
 		in.Videos[video.AssetID] = domain.VenusFillVideo{Duration: video.Duration, Width: video.Width, Height: video.Height, TakenAt: video.TakenAt}
 	}
-	return &venusRead{in: in, videos: analysis.Videos}, nil
+	return &venusRead{job: jobID, in: in, videos: analysis.Videos}, nil
 }
 
 // The timeline stores millisecond source windows, not browser estimates.

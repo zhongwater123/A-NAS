@@ -163,6 +163,10 @@ type editSearch struct {
 	err    error
 }
 
+func (*editSearch) SearchWindowsIn(context.Context, string, []string, int, []string) ([][]photos.WindowMatch, error) {
+	return nil, errors.New("a draft's search is of the whole grant")
+}
+
 func (s *editSearch) SearchWindows(_ context.Context, grantID string, texts []string, _ int) ([][]photos.WindowMatch, error) {
 	if grantID != "grant:1" {
 		return nil, errors.New("another grant")

@@ -119,3 +119,10 @@ class Retrieval(unittest.TestCase):
             self.assertEqual(jd.retrieve({"query": "鲸鱼", "peak": .8, "documents": rows}, {}),
                              {"matches": [{"index": 0, "score": 1 / 61, "text": None}]})
             self.assertEqual(jd.retrieve({"query": "鲸鱼", "peak": .7, "documents": rows}, {}), {"matches": []})
+
+    def test_queries_pass_by_their_pictures_as_a_search_does(self):
+        rows = [{"scene": "", "summary": "", "what": "", "visual": .8, "undescribed": True}]
+        sample = json.loads(Path(__file__).with_name("picture-gate.json").read_text("utf8"))
+        self.assertEqual(jd.picture_gate({"peaks": sample["peaks"]}, {}), {"passes": sample["passes"]})
+        for peak, passes in zip(sample["peaks"], sample["passes"], strict=True):
+            self.assertEqual(bool(jd.by_picture(peak, rows)), passes)

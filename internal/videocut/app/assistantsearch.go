@@ -96,7 +96,7 @@ func matchShots(ctx context.Context, s *Store, round db.AssistantRoundRow, query
 	}
 	count := len(found.Items)
 	return assistantOutcome{status: domain.ToolStatusAccepted, intent: "search", query: query, title: query, count: &count,
-		reply: domain.AssistantReply{Kind: domain.AssistantResults, Group: &domain.AssistantGroup{Title: query, Slot: round.Slot, Items: found.Items}}}
+		reply: domain.AssistantReply{Kind: domain.AssistantResults, Group: &domain.AssistantGroup{Title: query, Slot: round.Slot, Tag: found.Tag, Items: found.Items}}}
 }
 
 // searchVenus searches round's project for query. problem says why it
@@ -142,6 +142,15 @@ func (s *Store) searchVenus(ctx context.Context, round db.AssistantRoundRow, que
 			input.Film = timeline.Shots
 			input.Slot = *slot
 			input.Refinement = timeline.Refinement[*slot]
+		}
+		if tag, ok := domain.VenusTagOf(query); ok && distinctAssets {
+			// The cut page's search for a word that names a tag is the tag.
+			if items := s.searchTag(ctx, kept, *slot, tag); len(items) > 0 {
+				return domain.VenusSearch{Items: items, Tag: tag}, "", nil
+			}
+			if ctx.Err() != nil {
+				return domain.VenusSearch{}, "", ctx.Err()
+			}
 		}
 		if *slot <= len(timeline.Blocked) {
 			input.Blocked = timeline.Blocked[*slot-1]

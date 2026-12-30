@@ -92,6 +92,10 @@ type Store struct {
 	// words are the descriptions of footage a search or a question read
 	// (footagewords.go).
 	words *lru.Cache[footageKey, map[int]json.RawMessage]
+	// means are the footage's mean vectors by beat, and tagging the tags being
+	// made (venustags.go).
+	means   *lru.Cache[meansKey, map[string][]float32]
+	tagging *venusTagging
 	// beat is how often a running job's lease is renewed (heartbeat).
 	beat time.Duration
 	// admits is capacity.Admits, which tests replace.
@@ -207,7 +211,11 @@ func Open(ctx context.Context, root string, options Options) (*Store, error) {
 	if err != nil {
 		return nil, errors.Join(err, database.Close())
 	}
-	store := &Store{db: database, root: root, words: words, grants: options.Grants, media: options.Media, music: options.Music, compute: options.Compute,
+	means, err := lru.New[meansKey, map[string][]float32](venusMeansVideos)
+	if err != nil {
+		return nil, errors.Join(err, database.Close())
+	}
+	store := &Store{db: database, root: root, words: words, means: means, tagging: newVenusTagging(), grants: options.Grants, media: options.Media, music: options.Music, compute: options.Compute,
 		assistant: assistant, assistantModel: options.AssistantModel,
 		now: options.Now, logger: options.Logger, wake: make(chan struct{}, 1), filmRender: venusFilmRenderOf(options.Release),
 		jobCompute: options.JobCompute, editing: options.Editing, planner: options.Planner, search: options.WindowSearch, thumbnails: make(chan struct{}, MaxThumbnails),
@@ -287,12 +295,14 @@ func (s *Store) Close() error {
 	return s.db.Close()
 }
 
-// soon runs work in the background unless the store is closing.
-func (s *Store) soon(work func(context.Context)) {
+// soon runs work in the background unless the store is closing, and says
+// whether it does.
+func (s *Store) soon(work func(context.Context)) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
-		return
+		return false
 	}
 	s.background.Go(func() { work(s.base) })
+	return true
 }

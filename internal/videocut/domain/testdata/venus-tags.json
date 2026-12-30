@@ -1,0 +1,23 @@
+{
+  "about": "What a search on the cut page takes for a tag (docs/specs/venus-candidate-tags.md, 搜大词). VideoCut's tests and the page's read it.",
+  "searches": [
+    { "text": "美食", "tag": "美食" },
+    { "text": "食物", "tag": "美食" },
+    { "text": " 吃的 ", "tag": "美食" },
+    { "text": "人", "tag": "人物" },
+    { "text": "山", "tag": "山" },
+    { "text": "高山", "tag": "山" },
+    { "text": "雪山", "tag": "雪山" },
+    { "text": "大海", "tag": "海" },
+    { "text": "湖泊", "tag": "湖" },
+    { "text": "精选", "tag": "精选" },
+    { "text": "雪山前的合影" },
+    { "text": "吃虾" },
+    { "text": "女子" },
+    { "text": "日出" },
+    { "text": "滑雪" },
+    { "text": "羊" },
+    { "text": "鱼" },
+    { "text": "红色直升机" }
+  ]
+}

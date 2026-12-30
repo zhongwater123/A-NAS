@@ -27,10 +27,12 @@ import type {
   VideoCutResumeFiles,
   VideoCutShot,
   VideoCutSongStructure,
+  VideoCutTags,
   VideoCutTimeline,
 } from "../../api.generated";
 import { draftCoverFile } from "../lib/cover";
 import { isUnsent } from "../lib/pages";
+import { tagNamed } from "../lib/tags";
 
 // FakeError is an answer other than success: its status and error code,
 // and the message the server writes, which is the code where the page has
@@ -1289,10 +1291,44 @@ export class VenusFake {
     return stored.timeline;
   }
 
-  candidates(id: string, slot: number, distinctAssets = false): VideoCutCandidates {
+  // tagged are the videos that have each tag, by its name, in the order they
+  // are offered; a test sets them. tagging says they are still being made.
+  tagged: Record<string, string[]> = {};
+  tagging = false;
+
+  // tags lists 精选 at once and the others once they are made, those most
+  // videos have first: the first five show before 更多.
+  tags(id: string): VideoCutTags {
+    this.timeline(id);
+    const best = Object.keys(this.tagged).filter((name) => name === "精选");
+    const others = Object.keys(this.tagged)
+      .filter((name) => name !== "精选")
+      .sort((a, b) => this.tagged[b].length - this.tagged[a].length);
+    const names = this.tagging ? best : [...best, ...others];
+    return {
+      pending: this.tagging,
+      items: names.map((name, i) => ({ name, count: this.tagged[name].length, first: i < best.length + 4 })),
+    };
+  }
+
+  candidates(id: string, slot: number, distinctAssets = false, tag?: string): VideoCutCandidates {
     const timeline = this.timeline(id);
     const shot = timeline.shots.find((s) => s.slot === slot);
     if (!shot) throw new FakeError(404, "not_found");
+    if (tag !== undefined) {
+      const items = (this.tagged[tag] ?? [])
+        .filter((assetId) => assetId !== shot.assetId)
+        .map((assetId) => ({
+          assetId,
+          beat: `${assetId}/${tag}`,
+          from: 1,
+          to: 1 + SLOT_SECONDS,
+          duration: SLOT_SECONDS,
+          fitted: false,
+          at: 1 + SLOT_SECONDS / 2,
+        }));
+      return { slot, items };
+    }
     // In the film, or deleted from this slot: not offered.
     const used = new Set([...timeline.shots.map((s) => s.beat), ...(this.find(id).blacklist?.get(slot) ?? [])]);
     if (distinctAssets) {
@@ -1603,10 +1639,14 @@ export class VenusFake {
     const target = slot ?? timeline.shots[0]?.slot ?? 1;
     if (distinctAssets) {
       if (!this.search) return { ...reply, kind: "search_unavailable" };
-      const items = this.candidates(id, target, true).items.map((c) => ({ ...c, at: c.from + c.duration / 2 }));
+      const tag = tagNamed(text);
+      const named = tag && !this.tagging ? this.candidates(id, target, true, tag).items : [];
+      const items = named.length
+        ? named
+        : this.candidates(id, target, true).items.map((c) => ({ ...c, at: c.from + c.duration / 2 }));
       return !items.length || /没有/.test(text)
         ? { ...reply, kind: "none_found" }
-        : { ...reply, kind: "results", group: { title: text, slot: target, items } };
+        : { ...reply, kind: "results", group: { title: text, slot: target, ...(named.length && { tag }), items } };
     }
     for (const [words, category, effect] of UNSUPPORTED) {
       if (words.test(text)) return { ...reply, kind: "unsupported", category, ...(effect && { effect }) };

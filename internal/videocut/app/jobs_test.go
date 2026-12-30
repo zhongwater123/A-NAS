@@ -1578,3 +1578,12 @@ func (*compute) Retrieve(_ context.Context, r videocutcompute.RetrievalRequest) 
 	}
 	return matches, nil
 }
+
+// PassingPeaks has the Worker's own bound (ai/tests/picture-gate.json).
+func (*compute) PassingPeaks(_ context.Context, peaks []float64) ([]bool, error) {
+	passes := make([]bool, len(peaks))
+	for i, peak := range peaks {
+		passes[i] = peak >= .71
+	}
+	return passes, nil
+}

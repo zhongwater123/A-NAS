@@ -23,12 +23,28 @@ func (h *handler) venusCandidates(w http.ResponseWriter, r *http.Request, user a
 		httpjson.WriteError(w, http.StatusNotFound, "not_found", "resource not found")
 		return
 	}
-	candidates, err := h.store.VenusCandidates(r.Context(), user.ID, id, slot, r.URL.Query().Get("distinctAssets") == "true")
+	query := r.URL.Query()
+	var candidates domain.VenusCandidatesAnswer
+	if tag := query.Get("tag"); tag != "" {
+		candidates, err = h.store.VenusTagCandidates(r.Context(), user.ID, id, slot, tag)
+	} else {
+		candidates, err = h.store.VenusCandidates(r.Context(), user.ID, id, slot, query.Get("distinctAssets") == "true")
+	}
 	if err != nil {
 		h.failEdit(w, r, err)
 		return
 	}
 	httpjson.Write(w, http.StatusOK, candidates)
+}
+
+// venusTags is listVideoCutTags.
+func (h *handler) venusTags(w http.ResponseWriter, r *http.Request, user accounts.User) {
+	tags, err := h.store.VenusTags(r.Context(), user.ID, r.PathValue("projectID"))
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	httpjson.Write(w, http.StatusOK, tags)
 }
 
 type venusAssets struct {

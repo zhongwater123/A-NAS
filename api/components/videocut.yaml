@@ -451,7 +451,7 @@ schemas:
       duration: { type: number, minimum: 0 }
       fitted: { type: boolean, description: "Its orientation is not the film's: it would be cropped, and comes after those that are." }
       takenAt: { type: string, format: date-time }
-      at: { type: number, minimum: 0, description: "A search's hit: seconds into its video of the frame found, which from and to are around (M8-2)." }
+      at: { type: number, minimum: 0, description: "A search's hit, or a tag's: seconds into its video of the frame found, which from and to are around (M8-2)." }
   VideoCutCandidates:
     type: object
     additionalProperties: false
@@ -460,12 +460,30 @@ schemas:
       slot: { type: integer, minimum: 1 }
       items:
         type: array
-        maxItems: 6
+        maxItems: 200
         description: >-
-          Best first; the beat a replace took out comes first, and those of another orientation come after the rest.
-          Other parts of a video already in the film may be among them; the same part of it, and the slot's
-          blacklist, are not (M7-1).
+          Best first, at most six but for a tag's, which are all there are, one of a video. Without distinctAssets the
+          beat a replace took out comes first, those of another orientation come after the rest, and the same part of
+          a video already in the film is not among them (M7-1). The slot's blacklist never is.
         items: { $ref: "#/schemas/VideoCutCandidate" }
+  VideoCutTags:
+    type: object
+    additionalProperties: false
+    required: [pending, items]
+    properties:
+      pending: { type: boolean, description: "The tags are being made: read again for the rest." }
+      items:
+        type: array
+        maxItems: 18
+        description: In the order they show.
+        items:
+          type: object
+          additionalProperties: false
+          required: [name, count, first]
+          properties:
+            name: { type: string, minLength: 1, maxLength: 20 }
+            count: { type: integer, minimum: 1, description: "How many videos have its pictures." }
+            first: { type: boolean, description: "It shows at once, not behind 更多." }
   VideoCutEdit:
     description: "One edit of the timeline, by music slot (docs/specs/venus.md#镜头操作)."
     oneOf:
@@ -588,7 +606,8 @@ schemas:
         properties:
           title: { type: string, minLength: 1, description: "The keyword searched for." }
           slot: { type: integer, minimum: 1, description: "The slot they are for, where a shot was selected." }
-          items: { type: array, minItems: 1, maxItems: 6, items: { $ref: "#/schemas/VideoCutCandidate" } }
+          tag: { type: string, minLength: 1, maxLength: 20, description: "The tag the text named, where items are its pictures; absent where the text was searched for (distinctAssets)." }
+          items: { type: array, minItems: 1, maxItems: 200, description: "At most six, but for a text that names a tag (distinctAssets).", items: { $ref: "#/schemas/VideoCutCandidate" } }
       answer: { $ref: "#/schemas/VideoCutAssistantAnswer" }
       category:
         description: "For unsupported, a VideoCutAssistantUnsupported; for guide, a VideoCutAssistantGuide."

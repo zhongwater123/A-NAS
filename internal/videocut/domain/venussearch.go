@@ -58,7 +58,9 @@ type venusSpan struct {
 // the frame it was found at; or none, and why.
 type VenusSearch struct {
 	Items []VenusCandidate
-	None  string
+	// Tag is the tag the text named, whose pictures Items are.
+	Tag  string
+	None string
 }
 
 // SearchBeat keeps frame location separate from the fused ranking.
@@ -186,6 +188,12 @@ func (b SearchBeat) SegmentProbability() float64 {
 
 // KeepSegment only decides inclusion. Never use this score for ordering.
 func (b SearchBeat) KeepSegment() bool { return b.SegmentProbability() >= 0.3 }
+
+// KeepByPicture is KeepSegment of a beat by its picture's score alone, its
+// words not looked at.
+func KeepByPicture(score float64) bool {
+	return SearchBeat{Visual: &score, Undescribed: true}.KeepSegment()
+}
 
 // VenusSearchHits filters the ranked beats before taking VenusSearchMax.
 // The assistant promotes orientation matches. The refinement panel instead

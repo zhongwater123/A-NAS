@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 
@@ -105,8 +106,7 @@ func (s *Store) retrieve(ctx context.Context, grant, query string, input domain.
 	}
 	// A video shown without windows still has its beats searched by their
 	// words.
-	spans := map[string]map[int][2]float64{}
-	input.Windows = map[string][][2]float64{}
+	spans := windowSpans{}
 	for _, v := range videos {
 		asset, ok := shown[v.AssetID]
 		if !ok {
@@ -117,24 +117,13 @@ func (s *Store) retrieve(ctx context.Context, grant, query string, input domain.
 			continue
 		}
 		// Windows still being made, or failed, give no visual score.
-		if !allDone(asset.Windows) {
-			continue
-		}
-		spans[v.AssetID] = map[int][2]float64{}
-		for _, w := range v.Windows {
-			span := [2]float64{float64(w.StartMs) / 1000, float64(w.EndMs) / 1000}
-			spans[v.AssetID][w.Index] = span
-			input.Windows[v.AssetID] = append(input.Windows[v.AssetID], span)
+		if allDone(asset.Windows) {
+			spans.add(v)
 		}
 	}
-	var windows []domain.VenusWindowHit
-	request := videocutcompute.RetrievalRequest{Query: query, Peak: math.Inf(-1)}
-	for _, h := range hits[0] {
-		if span, ok := spans[h.AssetID][h.Window]; ok && !math.IsNaN(h.Score) && !math.IsInf(h.Score, 0) {
-			request.Peak = max(request.Peak, h.Score)
-			windows = append(windows, domain.VenusWindowHit{Video: h.AssetID, Start: span[0], End: span[1], Score: h.Score})
-		}
-	}
+	input.Windows = spans.all()
+	windows, peak := spans.read(hits[0])
+	request := videocutcompute.RetrievalRequest{Query: query, Peak: peak}
 	if len(windows) == 0 {
 		// No usable window remains to supply the required visual peak.
 		return nil, nil
@@ -178,4 +167,40 @@ func (s *Store) retrieve(ctx context.Context, grant, query string, input domain.
 		out = append(out, rankedBeat{beat, m.Score})
 	}
 	return out, nil
+}
+
+// windowSpans are the spans of videos' windows, in seconds, by video and
+// index: what the windows a search names are read by.
+type windowSpans map[string]map[int][2]float64
+
+func (spans windowSpans) add(video videoHead) {
+	of := make(map[int][2]float64, len(video.Windows))
+	for _, w := range video.Windows {
+		of[w.Index] = [2]float64{float64(w.StartMs) / 1000, float64(w.EndMs) / 1000}
+	}
+	spans[video.AssetID] = of
+}
+
+// all are each video's spans, in the order of its windows.
+func (spans windowSpans) all() map[string][][2]float64 {
+	out := make(map[string][][2]float64, len(spans))
+	for video, of := range spans {
+		for _, index := range slices.Sorted(maps.Keys(of)) {
+			out[video] = append(out[video], of[index])
+		}
+	}
+	return out
+}
+
+// read is what a search found among the videos' windows, and the best score
+// of it; minus infinity for nothing.
+func (spans windowSpans) read(hits []photoWindowMatch) (windows []domain.VenusWindowHit, peak float64) {
+	peak = math.Inf(-1)
+	for _, h := range hits {
+		if span, ok := spans[h.AssetID][h.Window]; ok && !math.IsNaN(h.Score) && !math.IsInf(h.Score, 0) {
+			peak = max(peak, h.Score)
+			windows = append(windows, domain.VenusWindowHit{Video: h.AssetID, Start: span[0], End: span[1], Score: h.Score})
+		}
+	}
+	return windows, peak
 }

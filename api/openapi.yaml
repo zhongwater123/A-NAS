@@ -202,6 +202,7 @@ paths:
   /api/v1/videocut/projects/{projectId}/timeline/undo: { $ref: "paths/videocut.yaml#/~1api~1v1~1videocut~1projects~1{projectId}~1timeline~1undo" }
   /api/v1/videocut/projects/{projectId}/timeline/redo: { $ref: "paths/videocut.yaml#/~1api~1v1~1videocut~1projects~1{projectId}~1timeline~1redo" }
   /api/v1/videocut/projects/{projectId}/slots/{slot}/candidates: { $ref: "paths/videocut.yaml#/~1api~1v1~1videocut~1projects~1{projectId}~1slots~1{slot}~1candidates" }
+  /api/v1/videocut/projects/{projectId}/tags: { $ref: "paths/videocut.yaml#/~1api~1v1~1videocut~1projects~1{projectId}~1tags" }
   /api/v1/videocut/assistant: { $ref: "paths/videocut.yaml#/~1api~1v1~1videocut~1assistant" }
   /api/v1/videocut/projects/{projectId}/assistant: { $ref: "paths/videocut.yaml#/~1api~1v1~1videocut~1projects~1{projectId}~1assistant" }
   /api/v1/videocut/projects/{projectId}/assistant/conversations/{conversationId}: { $ref: "paths/videocut.yaml#/~1api~1v1~1videocut~1projects~1{projectId}~1assistant~1conversations~1{conversationId}" }

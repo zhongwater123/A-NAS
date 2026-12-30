@@ -16,6 +16,7 @@ export type Shot = Schemas["VideoCutShot"];
 export type Edit = Schemas["VideoCutEdit"];
 export type SongStructure = Schemas["VideoCutSongStructure"];
 export type Candidates = Schemas["VideoCutCandidates"];
+export type Tags = Schemas["VideoCutTags"];
 export type ProjectAsset = Schemas["VideoCutProjectAsset"];
 export type AssistantReply = Schemas["VideoCutAssistantReply"];
 export type AssistantRating = Schemas["VideoCutAssistantRating"];
@@ -228,13 +229,22 @@ export const redoTimeline = (projectId: string, baseRevision: number) =>
     }),
   );
 
-export const listCandidates = (projectId: string, slot: number, signal?: AbortSignal, distinctAssets = false) =>
+export const listCandidates = (
+  projectId: string,
+  slot: number,
+  signal?: AbortSignal,
+  distinctAssets = false,
+  tag?: string,
+) =>
   call(
     client.GET("/api/v1/videocut/projects/{projectId}/slots/{slot}/candidates", {
-      params: { path: { projectId, slot }, query: distinctAssets ? { distinctAssets } : undefined },
+      params: { path: { projectId, slot }, query: distinctAssets ? { distinctAssets, tag } : undefined },
       signal,
     }),
   );
+
+export const listTags = (projectId: string, signal?: AbortSignal) =>
+  call(client.GET("/api/v1/videocut/projects/{projectId}/tags", { ...project(projectId), signal }));
 
 export async function listImported(projectId: string, signal?: AbortSignal): Promise<ProjectAsset[]> {
   return (await call(client.GET("/api/v1/videocut/projects/{projectId}/assets", { ...project(projectId), signal })))

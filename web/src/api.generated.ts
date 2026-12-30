@@ -3314,8 +3314,28 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The slot's candidates, at most six (M7-1): another orientation comes last; the same part of a video already in the film and the slot's blacklist are left out */
+        /** The slot's candidates, at most six (M7-1): another orientation comes last; the same part of a video already in the film and the slot's blacklist are left out. With tag, every picture of it the slot may take */
         get: operations["listVideoCutCandidates"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/videocut/projects/{projectId}/tags": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The tags suggested above a slot's candidates (docs/specs/venus-candidate-tags.md): 精选, then those most videos have
+         * @description Which tags the project's footage has, as the film is now: a tag shows once three videos the film does not use have it. They are made in the background while the film is; a project without them has them made as this is read, and pending says to read again. While pending only 精选 is among the items, and none where the pictures have no scores. Making them failing is not an error: pending is then false, and a later read tries again. The sample has none.
+         */
+        get: operations["listVideoCutTags"];
         put?: never;
         post?: never;
         delete?: never;
@@ -10188,13 +10208,25 @@ export interface components {
             fitted: boolean;
             /** Format: date-time */
             takenAt?: string;
-            /** @description A search's hit: seconds into its video of the frame found, which from and to are around (M8-2). */
+            /** @description A search's hit, or a tag's: seconds into its video of the frame found, which from and to are around (M8-2). */
             at?: number;
         };
         VideoCutCandidates: {
             slot: number;
-            /** @description Best first; the beat a replace took out comes first, and those of another orientation come after the rest. Other parts of a video already in the film may be among them; the same part of it, and the slot's blacklist, are not (M7-1). */
+            /** @description Best first, at most six but for a tag's, which are all there are, one of a video. Without distinctAssets the beat a replace took out comes first, those of another orientation come after the rest, and the same part of a video already in the film is not among them (M7-1). The slot's blacklist never is. */
             items: components["schemas"]["VideoCutCandidate"][];
+        };
+        VideoCutTags: {
+            /** @description The tags are being made: read again for the rest. */
+            pending: boolean;
+            /** @description In the order they show. */
+            items: {
+                name: string;
+                /** @description How many videos have its pictures. */
+                count: number;
+                /** @description It shows at once, not behind 更多. */
+                first: boolean;
+            }[];
         };
         VideoCutAssistantStatus: {
             /** @description Whether searching the member's videos works now. While it does not, the box stays on: searches answer search_unavailable, questions as ever. */
@@ -10245,6 +10277,9 @@ export interface components {
                 title: string;
                 /** @description The slot they are for, where a shot was selected. */
                 slot?: number;
+                /** @description The tag the text named, where items are its pictures; absent where the text was searched for (distinctAssets). */
+                tag?: string;
+                /** @description At most six, but for a text that names a tag (distinctAssets). */
                 items: components["schemas"]["VideoCutCandidate"][];
             };
             answer?: components["schemas"]["VideoCutAssistantAnswer"];
@@ -10872,6 +10907,7 @@ export type VideoCutTimeline = components['schemas']['VideoCutTimeline'];
 export type VideoCutEdit = components['schemas']['VideoCutEdit'];
 export type VideoCutCandidate = components['schemas']['VideoCutCandidate'];
 export type VideoCutCandidates = components['schemas']['VideoCutCandidates'];
+export type VideoCutTags = components['schemas']['VideoCutTags'];
 export type VideoCutAssistantStatus = components['schemas']['VideoCutAssistantStatus'];
 export type VideoCutAssistantConversationId = components['schemas']['VideoCutAssistantConversationId'];
 export type VideoCutAssistantReplyKind = components['schemas']['VideoCutAssistantReplyKind'];
@@ -17697,8 +17733,10 @@ export interface operations {
     listVideoCutCandidates: {
         parameters: {
             query?: {
-                /** @description Recheck source availability, exclude the current video and keep the first candidate per other video before taking six. */
+                /** @description Recheck source availability, exclude the current video and keep one candidate of each other video before taking six: of all the project's pictures, those most like the slot's own (docs/specs/venus-candidate-tags.md); as the planning ranked them while that cannot be told. */
                 distinctAssets?: boolean;
+                /** @description A tag of listVideoCutTags by its name: the pictures it is of instead, one of each other video, however many, the videos the film does not use first. A name that is no tag's is validation_failed (400). */
+                tag?: string;
             };
             header?: never;
             path: {
@@ -17717,6 +17755,32 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["VideoCutCandidates"];
+                };
+            };
+            400: components["responses"]["ProductError"];
+            404: components["responses"]["ProductError"];
+            409: components["responses"]["ProductError"];
+            503: components["responses"]["ProductError"];
+        };
+    };
+    listVideoCutTags: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectId: components["parameters"]["VideoCutProjectID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The tags */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VideoCutTags"];
                 };
             };
             404: components["responses"]["ProductError"];
@@ -17763,7 +17827,7 @@ export interface operations {
                     slot?: number;
                     conversationId?: components["schemas"]["VideoCutAssistantConversationId"];
                     /**
-                     * @description Search the selected slot's project directly by keyword, without asking a conversation model. Requires slot. Excludes that slot's video and returns the best hit per other video, at most six.
+                     * @description Search the selected slot's project directly by keyword, without asking a conversation model. Requires slot. Excludes that slot's video and returns the best hit per other video, at most six. A text that is a tag's name or a synonym of it, and nothing else, gives every picture of the tag, as listVideoCutCandidates does with it, where the project has any.
                      * @default false
                      */
                     distinctAssets?: boolean;

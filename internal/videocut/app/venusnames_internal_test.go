@@ -5,10 +5,31 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/zhongwater123/A-NAS/internal/videocut/domain"
 )
+
+// The package's tests make many films, and each film loads the segmenter,
+// which takes seconds under the race detector: together they passed go
+// test's ten minutes (#1485). They share one, a text at a time, since a
+// segmenter is for one goroutine. venusSegmenter still loads its own.
+func init() {
+	load := sync.OnceValues(venusSegmenter)
+	var mu sync.Mutex
+	newVenusSegmenter = func() (domain.VenusSegmenter, error) {
+		segment, err := load()
+		if err != nil {
+			return nil, err
+		}
+		return func(text string) []domain.VenusWord {
+			mu.Lock()
+			defer mu.Unlock()
+			return segment(text)
+		}, nil
+	}
+}
 
 // The segmenter finds the nouns of a description, places such as 海边 too
 // (G6).
@@ -39,7 +60,7 @@ func TestTheSegmenterFindsTheNouns(t *testing.T) {
 // cut. #963 shows the song's sections as part names, so {标签} in the
 // assistant's first line is where it is still seen: 「找一段有卡的」.
 func TestTheRealSegmenterNamesNothingByACharacter(t *testing.T) {
-	segment, err := venusSegmenter()
+	segment, err := newVenusSegmenter()
 	if err != nil {
 		t.Fatal(err)
 	}

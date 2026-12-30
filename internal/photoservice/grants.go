@@ -229,7 +229,7 @@ func (g *grantServer) handleWith(ctx context.Context, request photosapi.GrantReq
 		case photosapi.GrantAnalyze:
 			err = service.AnalyzeGrant(ctx, owner, request.GrantID, request.AssetIDs, request.Retry)
 		case photosapi.GrantSearchWindows:
-			response.Matches, err = service.SearchWindows(ctx, owner, request.GrantID, request.Texts, request.K)
+			response.Matches, err = service.SearchWindowsIn(ctx, owner, request.GrantID, request.Texts, request.K, request.AssetIDs)
 		case photosapi.GrantPrepareSearch:
 			// Nobody waits for it, so it holds no background work back.
 			if !g.roomForSearch(ctx, service) {

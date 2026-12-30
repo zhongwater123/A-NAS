@@ -101,6 +101,10 @@ type step struct {
 	// finished, when set, records in the step's transaction what follows from
 	// its loaded result; reused tells a stored result from a new one.
 	finished func(ctx context.Context, tx *db.Tx, run *jobRun, reused bool) error
+	// then, when set, starts what goes on beside the steps after it once its
+	// result is kept, and on every later run, which reuses it. The job neither
+	// waits for it nor fails with it.
+	then func(run *jobRun, reused bool)
 }
 
 // planStep names a step of the plan-th 方案: the first keeps the plain
@@ -314,6 +318,7 @@ func (s *Store) runSteps(ctx context.Context, job claimed) error {
 						return err
 					}
 				}
+				st.beside(run, true)
 				continue
 			}
 		}
@@ -341,8 +346,15 @@ func (s *Store) runSteps(ctx context.Context, job claimed) error {
 		if err := s.finishStep(ctx, run, st, encoded); err != nil {
 			return err
 		}
+		st.beside(run, false)
 	}
 	return nil
+}
+
+func (st step) beside(run *jobRun, reused bool) {
+	if st.then != nil {
+		st.then(run, reused)
+	}
 }
 
 // loadRun reads the job's grant and videos.
@@ -642,6 +654,15 @@ func (video analysedVideo) windowsChanged(now photos.GrantAnalysis) bool {
 
 type analysisResult struct {
 	Videos []analysedVideo `json:"videos"`
+}
+
+// heads are the videos without their cards.
+func (r analysisResult) heads() []videoHead {
+	heads := make([]videoHead, len(r.Videos))
+	for i, video := range r.Videos {
+		heads[i] = video.videoHead
+	}
+	return heads
 }
 
 // allDone reports whether every stage of a video's analysis is done: the

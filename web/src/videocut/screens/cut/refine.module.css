@@ -542,6 +542,52 @@
   height: 26px;
   padding: 0;
 }
+/* The search, the tags and what is shown stay in sight over a long list. */
+.choosing {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  flex: none;
+  background: var(--vn-surface);
+}
+.tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-height: 26px;
+  margin-top: 8px;
+}
+.tags button {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 13px;
+  background: #ffffff12;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.tags button:hover {
+  background: #ffffff22;
+}
+.tags button[aria-pressed="true"] {
+  background: var(--vn-brand);
+  color: #101012;
+  font-weight: 600;
+}
+.tags .moreTags {
+  padding: 0 6px;
+  background: none;
+  color: var(--vn-muted);
+}
+.showing {
+  height: 24px;
+  margin: 0;
+  overflow: hidden;
+  color: var(--vn-muted);
+  font-size: 12px;
+  line-height: 24px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .slowReason {
   padding: 6px 10px;
   background: #343438;
@@ -619,7 +665,7 @@
   margin-top: 6px;
 }
 .results {
-  margin-top: 8px;
+  margin-top: 2px;
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -688,6 +734,17 @@
   z-index: 1;
   outline: 2px solid white;
   outline-offset: -2px;
+}
+.choices button small {
+  position: absolute;
+  left: 5px;
+  bottom: 5px;
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: #000a;
+  color: white;
+  font-size: 11px;
+  line-height: 1.2;
 }
 .choices button svg {
   position: absolute;

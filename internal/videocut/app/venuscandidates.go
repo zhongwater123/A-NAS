@@ -15,26 +15,15 @@ import (
 // venusMeans reads each video's window vectors, once, and keeps each beat's
 // mean. A video gone from the library, or analysed again since the job
 // read it, is left out; the library not answering leaves the rest out.
-func (s *Store) venusMeans(ctx context.Context, run *jobRun, in domain.VenusFillInput, into map[string][]float32) error {
-	byVideo := map[string][]domain.VenusBeat{}
-	for _, beat := range domain.VenusBeats(in) {
-		byVideo[beat.Video] = append(byVideo[beat.Video], beat)
+func (s *Store) venusMeans(ctx context.Context, run *jobRun, in domain.VenusFillInput) (map[string][]float32, error) {
+	means, err := s.venusBeatMeans(ctx, run.id, run.grantID, in, run.analysis.heads())
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
 	}
-	for _, video := range run.analysis.Videos {
-		beats := byVideo[video.AssetID]
-		if len(beats) == 0 {
-			continue
-		}
-		err := s.venusVideoMeans(ctx, run.grantID, video.videoHead, beats, into)
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if err != nil && !assetGone(err) {
-			s.logger.WarnContext(ctx, "a Venus film's candidates go without window vectors", "job", run.id, "project", run.venusProjectID, "error", err)
-			return nil
-		}
+	if err != nil {
+		s.logger.WarnContext(ctx, "a Venus film's candidates go without window vectors", "job", run.id, "project", run.venusProjectID, "error", err)
 	}
-	return nil
+	return means, nil
 }
 
 // venusVideoMeans reads one authorized asset once and only uses its vectors
