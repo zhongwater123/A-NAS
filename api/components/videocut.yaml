@@ -317,13 +317,13 @@ schemas:
       duration: { type: number, minimum: 0 }
       mood: { type: string, minLength: 1, description: "情绪, shown alongside the track length." }
       highlightStart: { type: number, minimum: 0, description: "Preview start in seconds. 试听 plays up to 8 seconds from here. Songs of 8 seconds or less play from the beginning." }
-      pinned: { type: boolean, description: "First in catalog order: one fast, one middling and one slow." }
+      pinned: { type: boolean, description: "One of the three every catalog has: one fast, one middling and one slow. They may be anywhere in the order." }
   VideoCutCatalog:
     type: object
     additionalProperties: false
     required: [songs, aspects, styles, defaults]
     properties:
-      songs: { type: array, minItems: 1, maxItems: 20, description: "The songs VideoCut has (M4-1), 10 to 20 once all are in.", items: { $ref: "#/schemas/VideoCutCatalogSong" } }
+      songs: { type: array, minItems: 1, maxItems: 20, description: "The songs VideoCut has (M4-1), 10 to 20 once all are in: the default first, then as the installed catalog lists them.", items: { $ref: "#/schemas/VideoCutCatalogSong" } }
       aspects: { type: array, minItems: 1, items: { $ref: "#/schemas/VideoCutCatalogItem" } }
       styles: { type: array, minItems: 1, description: "The presets (M4-4): 智能推荐, 人物优先, 风景优先, 时间顺序. 自定义 is not one of them: its id is custom.", items: { $ref: "#/schemas/VideoCutCatalogItem" } }
       defaults:

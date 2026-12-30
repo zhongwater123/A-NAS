@@ -9743,7 +9743,7 @@ export interface components {
             mood: string;
             /** @description Preview start in seconds. 试听 plays up to 8 seconds from here. Songs of 8 seconds or less play from the beginning. */
             highlightStart: number;
-            /** @description First in catalog order: one fast, one middling and one slow. */
+            /** @description One of the three every catalog has: one fast, one middling and one slow. They may be anywhere in the order. */
             pinned: boolean;
         };
         VideoCutCatalogItem: {
@@ -9751,7 +9751,7 @@ export interface components {
             label: string;
         };
         VideoCutCatalog: {
-            /** @description The songs VideoCut has (M4-1), 10 to 20 once all are in. */
+            /** @description The songs VideoCut has (M4-1), 10 to 20 once all are in: the default first, then as the installed catalog lists them. */
             songs: components["schemas"]["VideoCutCatalogSong"][];
             aspects: components["schemas"]["VideoCutCatalogItem"][];
             /** @description The presets (M4-4): 智能推荐, 人物优先, 风景优先, 时间顺序. 自定义 is not one of them: its id is custom. */

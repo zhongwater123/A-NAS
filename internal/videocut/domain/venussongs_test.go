@@ -84,7 +84,35 @@ func entry(id, tempo string, pinned bool) domain.VenusCatalogEntry {
 		Tempo: tempo, Pinned: pinned, Structure: structure}
 }
 
-func TestTheCatalogShowsOneFastMediumAndSlowSongFirst(t *testing.T) {
+// The pinned songs stay where the list has them; the default one leads.
+func TestTheCatalogKeepsTheOrderItsSongsAreListedIn(t *testing.T) {
+	for _, c := range []struct{ initial, want string }{
+		{"medium", "medium slow fast other last"},
+		{"other", "other medium slow fast last"},
+		{"", "fast medium slow other last"}, // without a default the fast one leads
+	} {
+		songs, err := domain.NewVenusSongs(domain.VenusCatalogFile{Default: c.initial, Songs: []domain.VenusCatalogEntry{
+			entry("medium", domain.VenusMedium, true), entry("slow", domain.VenusSlow, true), entry("fast", domain.VenusFast, true),
+			entry("other", "", false), entry("last", "", false),
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		catalog := songs.Catalog()
+		var ids []string
+		for _, song := range catalog.Songs {
+			ids = append(ids, song.ID)
+			if found, ok := songs.Song(song.ID); !ok || found.ID != song.ID {
+				t.Errorf("song %s is found as %q, %v", song.ID, found.ID, ok)
+			}
+		}
+		if got := strings.Join(ids, " "); got != c.want || catalog.Defaults.Song != ids[0] || songs.Initial().ID != ids[0] {
+			t.Errorf("default %q: songs = %s, defaults to %s and %s, want %s", c.initial, got, catalog.Defaults.Song, songs.Initial().ID, c.want)
+		}
+	}
+}
+
+func TestTheCatalogServesItsSongsAndDefaults(t *testing.T) {
 	songs, err := domain.NewVenusSongs(domain.VenusCatalogFile{Songs: []domain.VenusCatalogEntry{
 		entry("other", "", false), entry("slow", domain.VenusSlow, true), entry("fast", domain.VenusFast, true),
 		entry("medium", domain.VenusMedium, true),
@@ -100,7 +128,7 @@ func TestTheCatalogShowsOneFastMediumAndSlowSongFirst(t *testing.T) {
 			t.Fatalf("song = %+v", song)
 		}
 	}
-	if want := "fast medium slow other"; strings.Join(ids, " ") != want {
+	if want := "fast other slow medium"; strings.Join(ids, " ") != want {
 		t.Fatalf("songs = %v, want %s", ids, want)
 	}
 	if catalog.Defaults.Song != "fast" || catalog.Defaults.Aspect != "16:9" || catalog.Defaults.Style != "smart" {

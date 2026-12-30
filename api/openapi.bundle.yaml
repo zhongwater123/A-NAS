@@ -20459,7 +20459,7 @@ components:
           description: Preview start in seconds. 试听 plays up to 8 seconds from here. Songs of 8 seconds or less play from the beginning.
         pinned:
           type: boolean
-          description: 'First in catalog order: one fast, one middling and one slow.'
+          description: 'One of the three every catalog has: one fast, one middling and one slow. They may be anywhere in the order.'
     VideoCutCatalogItem:
       type: object
       additionalProperties: false
@@ -20485,7 +20485,7 @@ components:
           type: array
           minItems: 1
           maxItems: 20
-          description: The songs VideoCut has (M4-1), 10 to 20 once all are in.
+          description: 'The songs VideoCut has (M4-1), 10 to 20 once all are in: the default first, then as the installed catalog lists them.'
           items:
             $ref: '#/components/schemas/VideoCutCatalogSong'
         aspects:
