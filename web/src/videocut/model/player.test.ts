@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Timeline } from "../api/client";
 import { SLOWEST } from "../lib/shots";
-import { dimmed } from "../lib/transitions";
+import { blendStyles, dimmed } from "../lib/transitions";
 import { VenusFake } from "../mocks/fake";
 import { FilmPlayer, type PlayheadState, type PlayheadStore, type Trouble } from "./player";
 
@@ -376,6 +376,48 @@ describe("the fade at the film's end", () => {
     close();
   });
 
+  it("lights a picture not on screen at once on a jump back to it, before its seek is done", () => {
+    const { audio, player, videos, store, front, close } = ending();
+    player.play();
+    songAt(audio, 6);
+    const last = front();
+    store.set({ playhead: 0.5 });
+    expect(front()).not.toBe(last);
+    vi.spyOn(last, "seeking", "get").mockReturnValue(true);
+    store.set({ playhead: 3.5 });
+    expect(front()).toBe(last);
+    expect(player.getView().visible).not.toBe(videos.indexOf(last));
+    expect(last.style.filter).toBe("");
+    close();
+  });
+
+  it("keeps the fade on the still held in the last shot's place through a jump", () => {
+    const long = { from: 2, to: 4, speed: 1, sourceDuration: 9 };
+    const { player, videos, audio, store, shots, close } = previewPool(
+      [1, 1, 1],
+      [0, 2, 4].map((start) => ({ ...long, start, end: start + 2 })),
+    );
+    player.setFilm({ workId, shots, duration: 6, songFrom: 0 });
+    videos.forEach((video) => load(video));
+    vi.spyOn(HTMLVideoElement.prototype, "videoWidth", "get").mockReturnValue(1280);
+    vi.spyOn(HTMLVideoElement.prototype, "videoHeight", "get").mockReturnValue(720);
+    const canvas = document.createElement("canvas");
+    Object.defineProperty(canvas, "getContext", { value: () => ({ drawImage: vi.fn() }) });
+    const detach = player.attachStill(canvas);
+    player.play();
+    songAt(audio, 5.5);
+    const last = videos[player.getView().front];
+    network((element) => element === last);
+    vi.spyOn(HTMLMediaElement.prototype, "seeking", "get").mockImplementation(function (this: HTMLMediaElement) {
+      return this !== last;
+    });
+    store.set({ playhead: 0.5 });
+    expect(player.getView()).toMatchObject({ still: true, visible: -1 });
+    expect(canvas.style.filter).toBe(shade(0.5));
+    detach();
+    close();
+  });
+
   it("fades both pictures when the last shot is so short that its transition still runs", () => {
     const { player, audio, videos, close } = ending({ ...dissolve, start: 3, end: 3.42, from: 2, to: 2.42 });
     player.play();
@@ -506,6 +548,19 @@ describe("transitions", () => {
     expect(playing.has(first)).toBe(false);
     expect(playing.has(second)).toBe(true);
     for (const video of [first, second]) expect(video.style.cssText).toBe("");
+    close();
+  });
+
+  it("keeps the white of a flash after the cut, whatever else its pictures tell", () => {
+    const { audio, front, close } = dissolving({ transition: { kind: "flash", duration: 0.4 } });
+    songAt(audio, 0.81);
+    songAt(audio, 1.1);
+    const { style } = document.createElement("video");
+    style.filter = blendStyles("flash", 0.75).into.filter;
+    expect(style.filter).not.toBe("");
+    expect(front().style.filter).toBe(style.filter);
+    front().dispatchEvent(new Event("playing"));
+    expect(front().style.filter).toBe(style.filter);
     close();
   });
 

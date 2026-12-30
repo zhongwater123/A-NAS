@@ -956,7 +956,8 @@ func TestRealFFmpegTransitions(t *testing.T) {
 
 // TestRealFFmpegEndingFade renders a film's last shot with FFmpeg when it is
 // installed, cut to and with each kind of transition: its last FadeFrames go
-// evenly to black either way, and the frame before them is untouched.
+// evenly to black either way, and the frame before them is untouched. The
+// film page's preview is held to the same (web/src/videocut/lib/transitions.test.ts).
 func TestRealFFmpegEndingFade(t *testing.T) {
 	tools, ok := LocalTools()
 	if !ok {
@@ -984,12 +985,17 @@ func TestRealFFmpegEndingFade(t *testing.T) {
 		if err := os.WriteFile(path, data, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		grays, err := exec.Command(tools.FFmpeg, "-v", "error", "-i", path, "-vf", "scale=1:1:flags=area,format=gray", "-f", "rawvideo", "-").Output()
+		// One pixel a frame, as shown: scaled in the same filter, FFmpeg would
+		// stretch the video's range twice and read 160 as 168.
+		grays, err := exec.Command(tools.FFmpeg, "-v", "error", "-i", path, "-vf", "format=gray,crop=1:1:960:540", "-f", "rawvideo", "-").Output()
 		if err != nil || len(grays) != request.Frames {
 			t.Fatalf("%q: %d frames, %v", kind, len(grays), err)
 		}
-		if grays[44] < 150 || grays[60] < 60 || grays[60] > 90 || grays[74] > 8 {
-			t.Errorf("%q: the fade goes from %d over %d to %d", kind, grays[44], grays[60], grays[74])
+		for frame := 44; frame < 75; frame++ {
+			want := 160 * min(1, float64(75-frame)/30)
+			if got := float64(grays[frame]); got < want-4 || got > want+4 {
+				t.Errorf("%q: frame %d is %v, want %.0f", kind, frame, got, want)
+			}
 		}
 	}
 }

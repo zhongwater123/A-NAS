@@ -85,13 +85,7 @@ export function litAt(shot: Shot, t: number): number {
   return Math.min(1, Math.max(0, (shot.end - t) / Math.min(ENDING, length / 2)));
 }
 
-/**
- * The filter of a picture faded to lit of itself. FFmpeg scales the video's
- * luma with its black, 16 of 16 to 235, so a picture is black a little before
- * the end; brightness() alone would leave it up to 7% lighter.
- */
+/** The filter of a picture faded to lit of itself: evenly, as FFmpeg's fade. */
 export function dimmed(lit: number): string {
-  if (lit >= 1) return "";
-  const contrast = 1 + (2 * 16 * (1 - lit)) / 219;
-  return `brightness(${(lit / contrast).toFixed(3)}) contrast(${contrast.toFixed(3)})`;
+  return lit >= 1 ? "" : `brightness(${lit.toFixed(3)})`;
 }

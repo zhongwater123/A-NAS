@@ -804,14 +804,16 @@ export class FilmPlayer {
   // darken fades the picture in front to black at the film's end, as the
   // export does: by the playhead alone, so it stays as it is while paused
   // and goes with a drag, a jump or playing again. The frame on screen stays
-  // through a seek, so the picture gets lighter only once that is done, or
-  // the film's last frame would flash up on the way back from the end; one
-  // held through a jump keeps its fade.
+  // through a seek, so a picture on screen gets lighter only once that is
+  // done, or the film's last frame would flash up on the way back from the
+  // end. One not on screen is lit at once: the browser may show its new frame,
+  // which puts it on screen, before it says the seek is done. One held through
+  // a jump keeps its fade.
   private darken() {
     const front = this.pictures[this.view.front];
     if (!front || this.blend) return;
     const lit = this.litNow();
-    if (front.element.seeking && lit > front.lit) return;
+    if (this.view.visible === this.view.front && front.element.seeking && lit > front.lit) return;
     front.lit = lit;
     front.element.style.filter = dimmed(lit);
   }

@@ -76,23 +76,22 @@ describe("the fade at the film's end", () => {
     expect(litAt(blended, 3.7)).toBeCloseTo(0.5);
   });
 
-  // The greys of a plain picture, 168 of 255, that many frames into the
-  // export's fade of 30, as FFmpeg rendered them.
+  // The grey shown of a plain 160 of 255, that many frames into the export's
+  // fade of 30, as FFmpeg rendered it.
   it("is as dark as the export at every step", () => {
-    const shown = (lit: number) => {
-      const [, brightness, contrast] = /brightness\((.*)\) contrast\((.*)\)/.exec(dimmed(lit)) ?? [];
-      return Math.max(0, ((168 / 255) * Number(brightness) - 0.5) * Number(contrast) + 0.5) * 255;
-    };
     const exported = [
-      [4, 143],
+      [4, 139],
       [9, 112],
-      [14, 80],
-      [19, 49],
-      [24, 17],
-      [27, 0],
-      [29, 0],
+      [14, 85],
+      [19, 58],
+      [24, 31],
+      [27, 16],
+      [29, 6],
     ];
-    for (const [frame, grey] of exported) expect(Math.abs(shown(1 - frame / 30) - grey)).toBeLessThan(3);
+    for (const [frame, grey] of exported) {
+      const [, brightness] = /^brightness\((.*)\)$/.exec(dimmed(1 - frame / 30)) ?? [];
+      expect(Math.abs(160 * Number(brightness) - grey)).toBeLessThan(1.5);
+    }
     expect(dimmed(1)).toBe("");
   });
 });
