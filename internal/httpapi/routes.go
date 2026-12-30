@@ -94,6 +94,9 @@ func (h *productHandler) table() []apiroute.Route {
 	if h.AssistantKey != nil {
 		routes = append(routes, h.AssistantKey.Routes()...)
 	}
+	if h.Cloak != nil {
+		routes = append(routes, h.Cloak.Routes()...)
+	}
 	if h.Montage != nil {
 		// The desktop shows 剪辑中心 while this answers. The switch is the
 		// Product Service's, so the montage service is not asked.

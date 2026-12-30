@@ -40,6 +40,8 @@ type ChangeStore interface {
 type Submission struct {
 	SessionID string
 	RequestID string
+	// Tool is the tool as Hermes names it, such as mcp__anas__submit_changes.
+	Tool string
 	// Args are the call's arguments: the summary and the operations.
 	Args json.RawMessage
 }

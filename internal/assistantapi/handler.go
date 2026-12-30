@@ -56,6 +56,9 @@ type Options struct {
 	SocketDir string
 	// Changes executes 提交更改; without it every approval is denied.
 	Changes ChangeStore
+	// Cloak raises the cloak's cards and takes its tools' calls on the
+	// companion socket (internal/cloakapi); nil leaves the cloak off.
+	Cloak Cloak
 	// Notices keeps the notices of scheduled tasks' runs; without it the
 	// member is not told of them.
 	Notices TaskNotices

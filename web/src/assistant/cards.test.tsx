@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
-import { ApprovalCard, CommandCard, QuestionCard } from "./AssistantPanel";
+import { ApprovalCard, CloakCard, CommandCard, QuestionCard } from "./AssistantPanel";
 import type { Approval } from "./api";
 
 const base = { requestId: "req-3", sessionId: "0a1b2c3d", storedSessionId: "20261015_120000_abcdef", createdAt: 1 };
@@ -208,5 +208,44 @@ describe("cards for what the assistant asks", () => {
     expect(confirm.disabled).toBe(false);
     fireEvent.click(screen.getByRole("checkbox"));
     expect(confirm.disabled).toBe(true);
+  });
+
+  it("shows the cloak's letters whole and decides them only while they await the member", () => {
+    const onDecide = vi.fn(() => Promise.resolve());
+    const letter = "To Acxiom LLC:\n\nI am a resident of Texas.\n\nName: Ben Sample\nReply to: ben@mail.test";
+    const approval: Approval = {
+      ...base,
+      kind: "cloak",
+      status: "awaiting",
+      cloak: {
+        id: "c10a4001",
+        status: "awaiting",
+        tool: "cloak_send_letters",
+        title: "从 ben@mail.test 发 1 封删除信：Ben Sample",
+        items: [{ label: "Acxiom LLC <askprivacy@acxiom.com>", text: letter }],
+        notes: ["信里只告诉经纪商：姓名、回信地址，引用州法时还有所在州。"],
+      },
+    };
+    const { rerender } = render(<CloakCard approval={approval} onDecide={onDecide} />);
+    expect(screen.getByText("从 ben@mail.test 发 1 封删除信：Ben Sample")).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Acxiom LLC <askprivacy@acxiom.com>" }).textContent).toContain(
+      "Name: Ben Sample",
+    );
+    expect(screen.getByText(/引用州法时还有所在州/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "确认" }));
+    expect(onDecide).toHaveBeenCalledWith(true);
+
+    rerender(
+      <CloakCard
+        approval={{
+          ...approval,
+          status: "applied",
+          cloak: { ...approval.cloak!, status: "applied", result: "已发出 1 封：Acxiom LLC。" },
+        }}
+        onDecide={onDecide}
+      />,
+    );
+    expect(screen.getByRole("status").textContent).toBe("已发出 1 封：Acxiom LLC。");
+    expect((screen.getByRole("button", { name: "拒绝" }) as HTMLButtonElement).disabled).toBe(true);
   });
 });

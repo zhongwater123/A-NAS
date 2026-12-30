@@ -9,8 +9,10 @@ numbers, no view of a document) is tested with it, in internal/photos.
 import base64
 import importlib.util
 import json
+import os
 import socket
 import sys
+import tempfile
 import types
 import unittest
 from pathlib import Path
@@ -30,8 +32,12 @@ class _Server:
     def __init__(self, name, instructions=""):
         self.name = name
 
-    def tool(self, **_):
-        return lambda function: function
+    def tool(self, description="", **_):
+        def keep(function):
+            function.description = description
+            return function
+
+        return keep
 
 
 def load():
@@ -59,6 +65,7 @@ def load():
 
 
 anas = load()
+anas.add_cloak_tools()
 
 HANDLE = "⟦身份证号·1a2b3c⟧"
 FRONT = {
@@ -291,6 +298,108 @@ class RefusalTests(unittest.TestCase):
         self.assertEqual((error.code, str(error)), ("not_found", "photo library item was not found"))
         self.assertEqual(str(anas.refused(502, b"<html>")), "相册返回了看不懂的结果（502）")
         self.assertEqual(str(anas.refused(500, b"{}")), "相册返回 500")
+
+
+class CloakToolTests(unittest.TestCase):
+    """The cloak's tools pass the model's arguments on as written: the member's card was made
+    from the same call, so nothing may be added or changed on the way."""
+
+    def setUp(self):
+        self.calls = []
+        self.addCleanup(setattr, anas, "cloak", anas.cloak)
+        anas.cloak = self.cloak
+        self.nas = tempfile.TemporaryDirectory()
+        self.addCleanup(self.nas.cleanup)
+        self.addCleanup(setattr, anas, "NAS", anas.NAS)
+        anas.NAS = os.path.realpath(self.nas.name) + os.sep
+
+    def cloak(self, op, body):
+        self.calls.append((op, body))
+        return json.dumps({"result": "done"} if op == "apply" else {"items": []})
+
+    def test_read_only_tools_leave_out_what_the_model_did_not_write(self):
+        anas.cloak_status()
+        anas.cloak_status(profile="Cleo Sample")
+        anas.cloak_guide(topic="channel", state="TX")
+        self.assertEqual(self.calls, [("status", {}), ("status", {"profile": "Cleo Sample"}),
+                                      ("guide", {"topic": "channel", "state": "TX"})])
+
+    def test_a_change_goes_on_as_the_model_wrote_it(self):
+        self.assertEqual(anas.cloak_send_letters(profile="self", brokers=["acxiom", "nuwber"]), "done")
+        anas.cloak_review_reply(profile="self", reply="r-1", verdict="deleted", note="")
+        (op, first), (_, second) = self.calls[:2]
+        self.assertEqual(op, "apply")
+        self.assertEqual(first["tool"], "mcp__anas__cloak_send_letters")
+        self.assertEqual(first["args"], {"profile": "self", "brokers": ["acxiom", "nuwber"]})
+        self.assertEqual(first["attachment"], "")
+        self.assertEqual(second["args"], {"profile": "self", "reply": "r-1", "verdict": "deleted"})
+        anas.cloak_send_appeal(profile="self", broker="acxiom")
+        self.assertEqual(self.calls[-1][1]["tool"], "mcp__anas__cloak_send_appeal")
+        self.assertEqual(self.calls[-1][1]["args"], {"profile": "self", "broker": "acxiom"})
+
+    def test_the_shared_calls_are_sent_as_the_product_service_expects(self):
+        # internal/cloak/contract_test.go reads the same cases: the card's call and this one
+        # must come to the same digest there.
+        fixture = Path(__file__).parent / "fixtures" / "cloak-apply.json"
+        for case in json.loads(fixture.read_text(encoding="utf-8")):
+            name = case["tool"].removeprefix("mcp__anas__")
+            getattr(anas, name)(**case["written"])
+            op, body = self.calls[-1]
+            self.assertEqual((op, body["tool"], body["args"]), ("apply", case["tool"], case["sent"]))
+
+    def test_profiles_are_filled_in_on_the_settings_page(self):
+        # What is said to VNAS goes to its cloud model: no tool takes a profile's details, and
+        # the tools say where the profile is filled in instead of claiming it stays on the NAS.
+        self.assertFalse(hasattr(anas, "cloak_save_profile"))
+        self.assertIn("设置 → 隐形斗篷", anas.CLOAK_NOTE)
+        self.assertIn("云端", anas.CLOAK_NOTE)
+        self.assertNotIn("只存在", anas.CLOAK_NOTE)
+        # A reply that waits is read by the member on the settings page; the
+        # tools never offer its words.
+        self.assertNotIn("摘要", anas.cloak_status.description)
+        self.assertIn("往来邮件", anas.cloak_review_reply.description)
+        self.assertIn("不要猜", anas.cloak_review_reply.description)
+        # What the member did themselves is theirs to record there too.
+        self.assertIn("我办完了", anas.CLOAK_NOTE)
+
+    def test_a_drop_screenshot_is_read_from_the_nas_only(self):
+        picture = Path(self.nas.name) / "drop.png"
+        picture.write_bytes(b"\x89PNG\r\n\x1a\n picture")
+        anas.cloak_record_drop(profile="self", stage="submitted", screenshot=str(picture))
+        body = self.calls[-1][1]
+        self.assertEqual(body["args"], {"profile": "self", "stage": "submitted", "screenshot": str(picture)})
+        self.assertEqual(base64.b64decode(body["attachment"]), picture.read_bytes())
+
+        with tempfile.NamedTemporaryFile(suffix=".png") as outside:
+            self.assertIn("/nas/", anas.cloak_record_drop(profile="self", stage="status", screenshot=outside.name))
+        self.assertIn("读不到", anas.cloak_record_drop(profile="self", stage="status", screenshot=str(Path(self.nas.name) / "none.png")))
+        large = Path(self.nas.name) / "large.png"
+        large.write_bytes(b"0" * (anas.MAX_SCREENSHOT + 1))
+        self.assertIn("10 MiB", anas.cloak_record_drop(profile="self", stage="status", screenshot=str(large)))
+        self.assertEqual(len(self.calls), 1)
+
+    def test_the_shared_note_is_said_once(self):
+        described = [function.description for function, _ in anas.CLOAK_TOOLS]
+        self.assertEqual(sum(anas.CLOAK_NOTE in text for text in described), 1)
+        self.assertIn(anas.CLOAK_NOTE, anas.cloak_status.description)
+        self.assertTrue(all(text.startswith("隐形斗篷：") for text in described))
+
+    def test_the_tools_are_there_only_while_the_cloak_is_on(self):
+        for answer, on in [(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}", True),
+                           (b"HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\n\r\n{}", False),
+                           # Busy, or gone in the middle: not an answer to the question.
+                           (b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 2\r\n\r\n{}", True),
+                           (b"", True)]:
+            ours, theirs = socket.socketpair()
+            with theirs, patch.object(anas.UnixHTTP, "connect", lambda conn, sock=ours: setattr(conn, "sock", sock)):
+                theirs.sendall(answer)
+                theirs.shutdown(socket.SHUT_WR)
+                self.assertIs(anas.cloak_on(), on, answer)
+        empty = os.path.join(self.nas.name, "empty.sock")
+        Path(empty).touch()
+        for path in (os.path.join(self.nas.name, "no.sock"), empty):
+            with patch.object(anas, "CLOAK", path):
+                self.assertFalse(anas.cloak_on(), path)
 
 
 if __name__ == "__main__":

@@ -22,7 +22,7 @@ import (
 // a deletion in progress, so they must not change.
 func accountDeletionSteps(config Config, users *accounts.Service, photoService *photos.Service, fileService *files.Service,
 	removeShares, removeFamily, removeMontage, removeWorkspace func(context.Context, string) error,
-	musicService *music.Service, mediaService *media.Service, transferService *transfers.Service) []accounts.DeletionStep {
+	removeCloak func(context.Context, string) error, musicService *music.Service, mediaService *media.Service, transferService *transfers.Service) []accounts.DeletionStep {
 	// The photo service names the album it handed the photos over in.
 	photosStep := func(ctx context.Context, removal accounts.Removal) (accounts.Handover, error) {
 		var result accountremoval.Result
@@ -66,6 +66,10 @@ func accountDeletionSteps(config Config, users *accounts.Service, photoService *
 		}),
 		accounts.ForgetStep("transfers", func(ctx context.Context, removal accounts.Removal) error {
 			return transferService.RemoveAccount(ctx, removal.UserID)
+		}),
+		// The cloak keeps accounts by name (docs/architecture/cloak.md).
+		accounts.ForgetStep("cloak", func(ctx context.Context, removal accounts.Removal) error {
+			return removeCloak(ctx, removal.Username)
 		}),
 		// The shared workspace forgets the account as a member; the pages and
 		// versions it saved stay under its name (ADR 0040). It comes

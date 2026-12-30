@@ -322,9 +322,10 @@ type AccountResolver interface {
 }
 
 // CompanionServer serves the socket of the window tools: POST /call for the
-// companion's, POST /desktop/call for those that operate the desktop, nothing
-// else. The peer's UID says whose assistant called, as on the photo service's
-// socket for assistants.
+// companion's, POST /desktop/call for those that operate the desktop, and
+// POST /cloak/ for the cloak's tools when the cloak is on, nothing else. The
+// peer's UID says whose assistant called, as on the photo service's socket
+// for assistants.
 //
 // Every process in a member's sandbox can reach the socket, so what one UID
 // holds of the service is bounded: maxCompanionConnections connections, each
@@ -341,6 +342,9 @@ func (h *Handler) CompanionServer() *http.Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /call", h.windowCallHTTP(companionFamily))
 	mux.HandleFunc("POST /desktop/call", h.windowCallHTTP(desktopFamily))
+	if h.options.Cloak != nil {
+		mux.HandleFunc("POST /cloak/", h.cloakHTTP)
+	}
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		httpjson.WriteError(w, http.StatusNotFound, "not_found", "resource not found")
 	})

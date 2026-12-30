@@ -68,6 +68,9 @@ function volumeReads(answer: (n: number) => Response | Promise<Response>) {
       signals.push(input.signal);
       return Promise.resolve(answer(signals.length));
     }
+    // Settings asks once, on opening, whether the device has 隐形斗篷 on to list it in the
+    // sidebar (docs/architecture/cloak.md): no volume read, and not one a refresh repeats.
+    if (input instanceof Request && new URL(input.url).pathname === "/api/v1/cloak/status") return send(input, init);
     if (input instanceof Request) other.push(input.method);
     return send(input, init);
   });

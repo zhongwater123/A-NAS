@@ -31,6 +31,7 @@ import (
 	"github.com/zhongwater123/A-NAS/internal/assistantapi"
 	"github.com/zhongwater123/A-NAS/internal/assistantkey"
 	"github.com/zhongwater123/A-NAS/internal/assistantkeyapi"
+	"github.com/zhongwater123/A-NAS/internal/cloakapi"
 	"github.com/zhongwater123/A-NAS/internal/containers"
 	containeragent "github.com/zhongwater123/A-NAS/internal/containers/agent"
 	fakecontainers "github.com/zhongwater123/A-NAS/internal/containers/fake"
@@ -394,7 +395,15 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	assistant := assistantAPI(background, config.Assistant, logger, broker, accountService, uids, assistantKey)
+	cloakAPI, removeCloak, err := configuredCloak(background, config, stateDirectory, logger)
+	if err != nil {
+		return err
+	}
+	assistantCloak := cloakAPI
+	if !config.CloakEnabled {
+		assistantCloak = nil
+	}
+	assistant := assistantAPI(background, config.Assistant, logger, broker, accountService, uids, assistantKey, assistantCloak)
 	hotspot, _ := operations.(phonehotspot.Switch)
 	if config.Mode == ModeFake {
 		hotspot = &phonehotspot.Memory{}
@@ -424,6 +433,7 @@ func run(logger *slog.Logger) error {
 		// Signing in keeps the member's assistant running (ADR 0024).
 		AssistantKeeper: assistant,
 		AssistantKey:    assistantkeyapi.New(assistantKey, logger),
+		Cloak:           cloakAPI,
 		SystemLogs:      systemLogs,
 		WebSearch:       websearchapi.New(webSearch, websearch.NewRelease(config.WebSearch.Release), logger),
 		PhoneHotspot:    hotspot,
@@ -445,7 +455,7 @@ func run(logger *slog.Logger) error {
 	// Deleted accounts are removed once their 30 days are over
 	// (docs/specs/account-enable-and-delete.md).
 	deletionSteps := accountDeletionSteps(config, accountService, photoService, fileService, removeShares, removeFamily, removeMontage,
-		removeWorkspace, musicService, mediaService, transferService)
+		removeWorkspace, removeCloak, musicService, mediaService, transferService)
 	tasks.Go(func() error { accountService.RunDeletions(background, deletionSteps, logger); return nil })
 	// The Host Agent takes scheduled snapshots, so they need no session. A
 	// snapshot that stopping interrupts is deleted again before the catalog
@@ -900,9 +910,13 @@ func configuredContainers(config Config) (containers.Manager, appstore.Store, co
 // spike's change broker, and cannot run a task now. The account store
 // keeps the notices of the members' scheduled tasks, and uids names the member
 // behind a companion tool's call. Its background work ends with background.
+// The cloak, when on, raises its cards and takes its tools' calls.
 func assistantAPI(background context.Context, config AssistantConfig, logger *slog.Logger, broker *filebroker.Client, notices assistantapi.TaskNotices,
-	uids assistantapi.AccountResolver, key assistantkey.Keeper) *assistantapi.Handler {
+	uids assistantapi.AccountResolver, key assistantkey.Keeper, cloak *cloakapi.API) *assistantapi.Handler {
 	options := assistantapi.Options{SocketDir: config.SocketDir, Notices: notices, Accounts: uids, Key: key, Logger: logger, Context: background}
+	if cloak != nil {
+		options.Cloak = cloak
+	}
 	switch {
 	case config.SocketDir == "":
 	case broker != nil:

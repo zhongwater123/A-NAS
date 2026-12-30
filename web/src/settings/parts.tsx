@@ -60,12 +60,15 @@ export function Group({
   title,
   aside,
   anchor,
+  vnasPrivate,
   children,
 }: {
   title?: string;
   aside?: ReactNode;
   // anchor names the group for the settings search, which scrolls to it.
   anchor?: string;
+  // vnasPrivate says what the card is when VNAS may not read it or act in it.
+  vnasPrivate?: string;
   children: ReactNode;
 }) {
   return (
@@ -76,7 +79,9 @@ export function Group({
           {aside && <span>{aside}</span>}
         </div>
       )}
-      <div className={styles.setCard}>{children}</div>
+      <div className={styles.setCard} data-vnas-private={vnasPrivate}>
+        {children}
+      </div>
     </section>
   );
 }

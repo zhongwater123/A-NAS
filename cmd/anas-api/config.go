@@ -89,8 +89,13 @@ type Config struct {
 	// MontageEnabled mounts /api/v1/montage, 剪辑中心 (ADR 0038). It stays off
 	// until the first film can be made end to end; while off the desktop
 	// shows no entry, and hiding the entry alone would not stop the API.
-	MontageEnabled bool   `env:"ANAS_MONTAGE_ENABLED"`
-	MontageSocket  string `env:"ANAS_MONTAGE_SOCKET" envDefault:"/run/a-nas-montage/montage.sock"`
+	MontageEnabled bool `env:"ANAS_MONTAGE_ENABLED"`
+	// CloakEnabled turns on the cloak (docs/architecture/cloak.md): members'
+	// assistants get its tools and the web its mailbox, and the service
+	// reads the replies in members' inboxes. It stays off until the people
+	// who try it agreed to; its data stays under StateDir/cloak.
+	CloakEnabled  bool   `env:"ANAS_CLOAK_ENABLED"`
+	MontageSocket string `env:"ANAS_MONTAGE_SOCKET" envDefault:"/run/a-nas-montage/montage.sock"`
 	// WorkspaceSocket is the shared workspace's service (ADR 0040).
 	WorkspaceSocket string `env:"ANAS_WORKSPACE_SOCKET" envDefault:"/run/a-nas-workspace/workspace.sock"`
 	// MontageMusicSocket and MontageComputeSocket reach the montage

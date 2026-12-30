@@ -1,6 +1,12 @@
 // 设置: what the Settings window reads on its own, the terminal's status and
 // 个性化. Accounts are in users.ts, the storage section in storage.ts.
-import type { HostStateResponse, LocalDisplay, Wallpaper, WallpaperStyleChange } from "../../api.generated";
+import type {
+  CloakStatus,
+  HostStateResponse,
+  LocalDisplay,
+  Wallpaper,
+  WallpaperStyleChange,
+} from "../../api.generated";
 import { healthyState } from "../fixtures";
 import { apiError, http } from "../server";
 import { type StorageOptions, storageHandlers } from "./storage";
@@ -9,12 +15,14 @@ import { type SystemUpdateOptions, systemUpdateHandlers } from "./systemupdate";
 export interface SettingsOptions extends StorageOptions {
   hostState?: HostStateResponse;
   systemUpdate?: SystemUpdateOptions;
+  // The device has the cloak on and this is where the member's stands; off when absent.
+  cloak?: CloakStatus;
 }
 
 // settingsHandlers answers what Settings reads whatever section it shows: the
 // host state the desktop shares with every window, the account's agents, the
-// data volumes, with the rest of the storage section, and the system update
-// an administrator's sidebar marks. sent is what storageHandlers records,
+// data volumes, with the rest of the storage section, the system update
+// an administrator's sidebar marks, and whether the device has the cloak on. sent is what storageHandlers records,
 // update what systemUpdateHandlers does.
 export function settingsHandlers(options: SettingsOptions = {}) {
   const storage = storageHandlers(options);
@@ -23,6 +31,9 @@ export function settingsHandlers(options: SettingsOptions = {}) {
     http.get("/api/v1/host-state", ({ response }) => response(200).json(options.hostState ?? healthyState)),
     // 我的账号 lists the agents the account connected to 共享工作区: none here.
     http.get("/api/v1/session/agent-tokens", ({ response }) => response(200).json({ items: [] })),
+    http.get("/api/v1/cloak/status", ({ response }) =>
+      options.cloak ? response(200).json(options.cloak) : response(503).json(apiError("cloak_unavailable")),
+    ),
     ...storage.handlers,
     ...update.handlers,
   ];

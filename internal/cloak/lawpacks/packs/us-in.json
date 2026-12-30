@@ -1,0 +1,128 @@
+{
+  "schema_version": 1,
+  "pack_id": "us-in",
+  "pack_version": "2026.11.30",
+  "status": "current",
+  "supersedes": null,
+  "superseded_by": null,
+  "jurisdiction": {
+    "country": "US",
+    "region": "IN",
+    "name": "Indiana"
+  },
+  "law": {
+    "name": "Indiana Consumer Data Protection Act",
+    "citation": "Ind. Code 24-15",
+    "law_version": "as read 2026-11-30",
+    "effective_date": "2026-01-01",
+    "effective_date_source": "IN-act"
+  },
+  "verified_on": "2026-11-30",
+  "review_by": "2027-05-30",
+  "reviewer": {
+    "handle": "k7cfo",
+    "role": "maintainer source check",
+    "legal_review": false
+  },
+  "changelog": [
+    {
+      "version": "2026.10.29",
+      "date": "2026-10-29",
+      "change": "Initial pack from issue #6 matrix, re-read against primary sources."
+    },
+    {
+      "version": "2026.11.30",
+      "date": "2026-11-30",
+      "change": "Authorized-agent note made precise: no authorized-agent provision, but IC 24-15-3-1(a) lets a known child's parent or legal guardian invoke rights for the child. authorized_agent values and clocks unchanged."
+    }
+  ],
+  "sources": [
+    {
+      "id": "IN-act",
+      "title": "Indiana SB 5 (2023) enrolled act",
+      "url": "https://iga.in.gov/pdf-documents/123/2023/senate/bills/SB0005/SB0005.05.ENRH.pdf",
+      "checked_on": "2026-11-30",
+      "sha256": "da721964e5ccfcaa3340d42a900d2162ca4763a89ab5d0ddc582c24ee57152b5",
+      "supports": [
+        "response",
+        "extension",
+        "appeal",
+        "delete_scope",
+        "effective_date",
+        "authorized_agent"
+      ]
+    }
+  ],
+  "applicability": {
+    "summary": "Applies only to controllers that meet the statute's thresholds and are not exempt. This tool does not decide whether a controller is covered.",
+    "narrow": false,
+    "attestations_required": [
+      "residency"
+    ]
+  },
+  "route": null,
+  "rights": {
+    "access": {
+      "available": true,
+      "authorized_agent": false,
+      "agent_note": "No authorized-agent provision; a known child's parent or legal guardian may act for the child (IC 24-15-3-1(a))."
+    },
+    "correct": {
+      "available": true,
+      "authorized_agent": false,
+      "agent_note": "No authorized-agent provision; a known child's parent or legal guardian may act for the child (IC 24-15-3-1(a))."
+    },
+    "delete": {
+      "available": true,
+      "authorized_agent": false,
+      "agent_note": "No authorized-agent provision; a known child's parent or legal guardian may act for the child (IC 24-15-3-1(a))."
+    },
+    "portability": {
+      "available": true,
+      "authorized_agent": false,
+      "agent_note": "No authorized-agent provision; a known child's parent or legal guardian may act for the child (IC 24-15-3-1(a))."
+    },
+    "opt_out": {
+      "available": true,
+      "authorized_agent": false,
+      "agent_note": "No authorized-agent provision; a known child's parent or legal guardian may act for the child (IC 24-15-3-1(a))."
+    }
+  },
+  "deletion_scope": {
+    "value": "all_personal_data",
+    "source": "IN-act",
+    "cite": "IC 24-15"
+  },
+  "clocks": {
+    "response": {
+      "days": 45,
+      "day_type": "calendar",
+      "source": "IN-act",
+      "cite": "IC 24-15"
+    },
+    "extension": {
+      "days": 45,
+      "day_type": "calendar",
+      "source": "IN-act",
+      "cite": "IC 24-15",
+      "notice_within_initial_period": true
+    },
+    "acknowledgement": null,
+    "opt_out": null,
+    "appeal": {
+      "available": true,
+      "response": {
+        "days": 60,
+        "day_type": "calendar",
+        "source": "IN-act",
+        "cite": "IC 24-15"
+      },
+      "consumer_filing_window": "reasonable period (no fixed number; do not compute a deadline)"
+    }
+  },
+  "templates": {
+    "request": "us-state-request-v1",
+    "appeal": "us-state-appeal-v1"
+  },
+  "notes": []
+}
