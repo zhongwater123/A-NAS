@@ -1,7 +1,7 @@
 # Venus 精修页的推荐标签与搜索
 
 状态：implemented
-更新时间：2026-12-29
+更新时间：2026-12-30
 
 成员在精修页换镜头时，常常不记得自己拍过什么。候选片段上方给出几个标签，点一下就看到这类画面；搜“美食”“人物”这样的大词，也直接看到对应的画面。
 
@@ -41,7 +41,7 @@
 - 选镜头和普通搜索照旧至多六个。点标签和搜大词显示全部，在面板里滚动。
 - 换镜头只换画面，标签这一行的位置不动。播放中面板跟哪个镜头走，以[成片页规格](venus-cut.md#定位试看和应用)为准。
 
-“好画面”是[按画面选片](venus-pick-by-pictures.md#3-打分与去重)留下的：6 分及以上，去掉了重复。选镜头时好画面在前，和现在一样，所以低分画面和同一场景的重拍再像也排在后面，只用来凑够六个。变的是好画面之间怎么排：现在还看和前后镜头接不接得上，改成只看和这个镜头像不像；挑选范围从规划留下的备选扩大到作品里的全部画面。
+“好画面”是[按画面选片](venus-pick-by-pictures.md#3-打分与去重)留下的：6 分及以上，去掉了重复。选镜头时好画面在前，和现在一样，所以低分画面和同一场景的重拍再像也排在后面，只用来凑够六个。变的是好画面之间怎么排：现在还看和前后镜头接不接得上，改成先看视频用没用过、方向合不合，再看和这个镜头像不像；挑选范围从规划留下的备选扩大到作品里的全部画面。
 
 算不出相似度时（相册没给画面向量，或视频重新分析过），照现在的推荐顺序显示，不报错。
 
@@ -54,7 +54,7 @@
 - **数量按视频段数算**：有几段视频里有这类画面，就是几，和点开后的列表是同一个口径。去重时剔除的重复画面不算，也不进标签的列表。
 - 按数量从多到少排。先露出“精选”和 4 个旅行标签，其余收在“更多”里。
 - **“人物”和“美食”超过 3 个时，一定在先露出来的 4 个里**（用户 2026-12-29 定），位置仍按数量排。3 个或更少时，和其他标签一样按下一条。
-- 没用过的不到 3 个的标签不显示。
+- 没用过的不到 3 个的标签不显示，“精选”也一样。**“人物”和“美食”超过 3 个时例外**：哪怕大多已在片中，也照上一条露出。
 - 算数量时不排除当前镜头那段视频，免得换个镜头标签就变。显示出来的标签至少有 3 段视频，排除一段后点开也不会是空的。
 - “山”和“雪山”只出一个，“海”和“湖”只出一个，留数量多的那个。
 - 页面开着时，标签不增减也不换位置，下次打开再按最新的片子算。唯一的例外：打开时还没算好，算好后补出一次。
@@ -79,6 +79,7 @@
 - “山”和“雪山”、“海”和“湖”按成员搜的那个词给，不合并。
 - 标签还没算好时，在现有搜索的时限内等它算好再给；等不到或算失败，照普通搜索处理。
 - 作品里没有这类画面，照普通搜索处理，没有结果时显示现在的“没有匹配素材”。
+- 作品里有，但全被排除了（比如唯一的美食就在当前镜头那段视频里），也照普通搜索处理。
 - 不是整句相等的都照普通搜索：“雪山前的合影”“吃虾”不算大词。
 
 同义词只收和标签同一个意思的说法。更窄的说法（“女子”“日出”“滑雪”“羊”）照普通搜索，不给大类，免得搜“女子”出来一批男子。
@@ -116,11 +117,13 @@
 - 重新生成后重算。旧作品没有存过标签，或词表改版后，打开作品时在后台算，算好后补出一次。
 - 数量、“已在片中”、排除和排序在显示时按最新的时间线算，不存。
 
+**在相册里算前台请求。** 算标签用的是搜索镜头的同一个检索（`searchWindows`），相册分不出是成员在搜还是后台在算，都当作[有人在用相册](../architecture/photo-ai.md#门控与三类工作)：加载模型前不看内存，算的期间和之后 5 分钟，相册自己的后台整理要等。剪辑素材的分析不受影响，只和它轮流用 AI Worker。一次只算一个作品的标签。
+
 **要取全。** 词表共 87 种说法，相册的检索每种最多答 200 个窗口（[上限](../../internal/photos/windowsearch.go)），一个窗口 2 秒，合起来约 6.7 分钟素材；一次最多收 8 种，要分 11 次。“人物”“海”这类说法，过线的可能不止 200 个，一段长视频就能占满。做法：
 
 1. 某种说法答满 200 个，而且最后一个仍过线，就是没取全。
 2. 没取全的说法，把视频分批再查，直到每批都取全。单独一段视频仍答满时，取它最像的 200 个，这段视频已经算进标签，不影响数量。
-3. 只查一部分视频，要给相册的检索加一个可选的视频范围。这是公共代码，单独提主干 PR，先于标签合入。
+3. 只查一部分视频，要给相册的检索加一个可选的视频范围。这是公共代码，由主干 PR [#1484](https://github.com/zhongwater123/A-NAS/pull/1484) 加入。
 
 ### 成片页添加的素材
 
@@ -154,9 +157,9 @@
 
 ### 同一场景拍了几遍
 
-- Given：镜头 05 是湖边，另有 3 段几乎一样的重拍，去重时只留了 1 段
+- Given：镜头 05 是湖边；另有 3 段拍的是同一片湖的另一处，彼此几乎一样，但和镜头 05 不算重复，去重时只留了 1 段
 - When：成员点镜头 05
-- Then：留下的那段排在前面，另外 2 段排在好画面后面，好画面够六个时不出现
+- Then：留下的那段和其他好画面一起按上表排，另外 2 段排在好画面后面，好画面够六个时不出现。要是这 3 段和镜头 05 也重复，去重通常只留镜头 05，3 段就都排在后面
 
 ### 搜的大词没有素材
 
@@ -195,8 +198,8 @@
 
 规则的测试在 [`venustags_test.go`（domain）](../../internal/videocut/domain/venustags_test.go)，后台计算与搜索的测试在 [`venustags_test.go`（app）](../../internal/videocut/app/venustags_test.go)，网页的在 [`Refine.test.tsx`](../../web/src/videocut/screens/cut/Refine.test.tsx) 的“the tags above the candidates”一组。
 
-- 标签的归属、按视频段数排序、“人物”“美食”的固定、同类合并、没用过的不到 3 个不显示：`TestWhichPicturesATagHas`、`TestTagsShowByTheirVideos`、`TestPeopleAndFoodShowAtOnce`、`TestOnlyOneOfTwinTagsShows`。
-- 选镜头时好画面在前、其中像的在前，重复的在后：`TestTheCandidatesMostLikeAShot`；算不出相似度时照现在的顺序：[`TestVenusReplacementRecommendations`](../../internal/videocut/app/venusedit_test.go)。
+- 标签的归属、按视频段数排序、“人物”“美食”的固定（都已在片中时也露出）、同类合并、没用过的不到 3 个不显示：`TestWhichPicturesATagHas`、`TestTagsShowByTheirVideos`、`TestPeopleAndFoodShowAtOnce`、`TestOnlyOneOfTwinTagsShows`。
+- 选镜头时好画面在前，其中依次看用没用过、方向、像不像，重复的在后：`TestTheCandidatesMostLikeAShot`；算不出相似度时照现在的顺序：[`TestVenusReplacementRecommendations`](../../internal/videocut/app/venusedit_test.go)。
 - 三种看法都不出现从这个镜头删除过的画面和当前镜头那段视频，标签点开不为空：`TestThePicturesOfATag`、`TestTheCandidatesMostLikeAShot`。
 - 一段长视频占满 200 个窗口时，其他视频仍进标签：`TestALongVideoLeavesNoOtherOutOfATag`；相册按名单检索、名单不放宽授权：[`TestWindowSearchAmongSomeOfTheVideos`](../../internal/photos/windowsearch_test.go)、[`TestAWindowSearchFindsOnlyTheGrantsVideos`](../../internal/photos/leak_test.go)。
 - 标签算得慢或失败不耽误成片：`TestTheTagsAreMadeWhileTheFilmIs`、`TestSlowOrFailedTagsHoldUpNoFilm`；缺的画面向量补齐后重算：`TestAVideoWithoutWindowsJoinsTheTagsLater`。
@@ -209,7 +212,8 @@
 
 - 规格：[成片页](venus-cut.md#定位试看和应用)、[按画面选片](venus-pick-by-pictures.md)、[Venus](venus.md)。
 - 决定：[推荐标签与搜索怎么做](../decisions/2026-12-29-venus-candidate-tags.md)
-- 架构：[推荐标签与精修候选](../architecture/venus-cut.md#推荐标签与精修候选)、[剪辑中心文字找片段](../architecture/videocut-jd.md)
+- 架构：[推荐标签与精修候选](../architecture/venus-cut.md#推荐标签与精修候选)、[剪辑中心文字找片段](../architecture/videocut-jd.md)、[相册 AI 的门控](../architecture/photo-ai.md#门控与三类工作)
+- 契约：[`videocut.yaml`](../../api/components/videocut.yaml) 的 `VideoCutCandidates` 与 `VideoCutTags`
 - ADR：不涉及
 - 代码：[`venustags.go`（规则）](../../internal/videocut/domain/venustags.go)、[`venustags.go`（后台计算）](../../internal/videocut/app/venustags.go)、[`retrieval.go`](../../internal/videocut/app/retrieval.go)、[`venussearch.go`](../../internal/videocut/domain/venussearch.go)、[`venuscandidates.go`](../../internal/videocut/domain/venuscandidates.go)、[`Adjust.tsx`](../../web/src/videocut/screens/cut/Adjust.tsx)
 - 测试：[`Refine.test.tsx`](../../web/src/videocut/screens/cut/Refine.test.tsx)
