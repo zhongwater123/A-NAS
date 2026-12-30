@@ -1,0 +1,52 @@
+[
+  {"name": "a verse louder than the chorus before it is the chorus", "bar": 2.0, "sections": [
+    {"label": "start", "start": 0, "end": 0.3, "loudness": 0, "want": "start"},
+    {"label": "verse", "start": 0.3, "end": 16, "loudness": 0.5, "want": "verse"},
+    {"label": "chorus", "start": 16, "end": 32, "loudness": 0.13, "want": "build"},
+    {"label": "verse", "start": 32, "end": 48, "loudness": 0.52, "want": "chorus"},
+    {"label": "chorus", "start": 48, "end": 64, "loudness": 0.55, "want": "chorus"},
+    {"label": "end", "start": 64, "end": 66, "loudness": 0, "want": "end"}
+  ]},
+  {"name": "so is an instrumental", "bar": 2.0, "sections": [
+    {"label": "verse", "start": 0, "end": 16, "loudness": 0.4, "want": "verse"},
+    {"label": "chorus", "start": 16, "end": 32, "loudness": 0.46, "want": "build"},
+    {"label": "inst", "start": 32, "end": 48, "loudness": 0.61, "want": "chorus"},
+    {"label": "chorus", "start": 48, "end": 72, "loudness": 0.62, "want": "chorus"}
+  ]},
+  {"name": "two builds in a row", "bar": 2.0, "sections": [
+    {"label": "verse", "start": 0, "end": 16, "loudness": 0.43, "want": "verse"},
+    {"label": "chorus", "start": 16, "end": 32, "loudness": 0.25, "want": "build"},
+    {"label": "chorus", "start": 32, "end": 48, "loudness": 0.37, "want": "build"},
+    {"label": "chorus", "start": 48, "end": 64, "loudness": 0.59, "want": "chorus"}
+  ]},
+  {"name": "less than 2 dB louder changes nothing", "bar": 2.0, "sections": [
+    {"label": "verse", "start": 0, "end": 16, "loudness": 0.09, "want": "verse"},
+    {"label": "chorus", "start": 16, "end": 32, "loudness": 0.1, "want": "chorus"},
+    {"label": "verse", "start": 32, "end": 48, "loudness": 0.125, "want": "verse"},
+    {"label": "chorus", "start": 48, "end": 64, "loudness": 0.15, "want": "chorus"}
+  ]},
+  {"name": "2 dB louder does", "bar": 2.0, "sections": [
+    {"label": "verse", "start": 0, "end": 16, "loudness": 0.09, "want": "verse"},
+    {"label": "chorus", "start": 16, "end": 32, "loudness": 0.1, "want": "build"},
+    {"label": "verse", "start": 32, "end": 48, "loudness": 0.127, "want": "chorus"},
+    {"label": "outro", "start": 48, "end": 64, "loudness": 0.05, "want": "outro"}
+  ]},
+  {"name": "a verse before a chorus is no build", "bar": 2.0, "sections": [
+    {"label": "verse", "start": 0, "end": 16, "loudness": 0.1, "want": "verse"},
+    {"label": "bridge", "start": 16, "end": 32, "loudness": 0.4, "want": "bridge"},
+    {"label": "chorus", "start": 32, "end": 48, "loudness": 0.4, "want": "chorus"}
+  ]},
+  {"name": "under two bars is part of the next", "bar": 2.0, "sections": [
+    {"label": "verse", "start": 0, "end": 16, "loudness": 0.2, "want": "verse"},
+    {"label": "chorus", "start": 16, "end": 32, "loudness": 0.2, "want": "build"},
+    {"label": "break", "start": 32, "end": 35, "loudness": 0.1, "want": "chorus"},
+    {"label": "inst", "start": 35, "end": 51, "loudness": 0.6, "want": "chorus"},
+    {"label": "outro", "start": 51, "end": 64, "loudness": 0.1, "want": "outro"}
+  ]},
+  {"name": "edges off the bar lines", "bar": 3.2, "sections": [
+    {"label": "verse", "start": 0.2, "end": 25.9, "loudness": 0.2, "want": "verse"},
+    {"label": "chorus", "start": 25.9, "end": 51.4, "loudness": 0.2, "want": "build"},
+    {"label": "verse", "start": 51.4, "end": 76.5, "loudness": 0.5, "want": "chorus"},
+    {"label": "outro", "start": 76.5, "end": 96, "loudness": 0.1, "want": "outro"}
+  ]}
+]

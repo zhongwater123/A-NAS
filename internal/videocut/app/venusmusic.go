@@ -17,7 +17,8 @@ import (
 // the empty parts of 生成中 from the same parts and slots.
 
 // venusMusicVersion is the version of how venus-song cuts the parts and
-// slots; a new one redoes the step and the planning after it.
+// slots; a new one redoes the step and the planning after it. Which section
+// is the chorus is in the structure (venusStructure), so in the key.
 const venusMusicVersion = "venus-music/v5-lengths"
 
 // venusSongResult is what the venus-song step keeps: the song it read, the
@@ -72,10 +73,28 @@ func (s *Store) venusProjectSong(ctx context.Context, project *venusProject) (do
 	if err != nil {
 		return *song, videocutcompute.Structure{}, err
 	}
-	if row.analysis.Structure == nil {
+	structure, err := row.venusStructure()
+	if err != nil {
+		return *song, videocutcompute.Structure{}, err
+	}
+	if structure == nil {
 		return *song, videocutcompute.Structure{}, domain.ErrSongAnalyzing
 	}
-	return *song, *row.analysis.Structure, nil
+	return *song, *structure, nil
+}
+
+// venusStructure is the imported song's structure as a film is cut to it,
+// its choruses found by its loudness too; nil until allin1 read it.
+func (r songRow) venusStructure() (*videocutcompute.Structure, error) {
+	if r.analysis.Structure == nil {
+		return nil, nil
+	}
+	loudness, err := domain.DecodeLoudness(r.Loudness)
+	if err != nil {
+		return nil, fmt.Errorf("song %s: %w", r.ID, err)
+	}
+	structure := domain.VenusByLoudness(*r.analysis.Structure, loudness, domain.LoudnessStep)
+	return &structure, nil
 }
 
 // venusSongStepError is what the venus-song step makes of the song's

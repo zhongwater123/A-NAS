@@ -14,6 +14,7 @@ import struct
 import tempfile
 import threading
 import unittest
+from pathlib import Path
 
 RUNTIME = bool(importlib.util.find_spec("numpy") and importlib.util.find_spec("PIL"))
 
@@ -23,6 +24,8 @@ if RUNTIME:
     from anas_videocut import worker
     from anas_videocut.algo import music
     from anas_videocut.ops import music as music_ops
+
+CHORUS = Path(__file__).resolve().parents[2] / "internal/videocut/domain/testdata/venus-chorus.json"
 
 
 def song(bar=2.0, bars=100, layout=None):
@@ -64,6 +67,22 @@ class MusicTest(unittest.TestCase):
         dragged = ask(st, rms, start=default["excerpt"][0], target=default["seconds"])
         self.assertEqual(dragged["excerpt"], default["excerpt"])
         self.assertEqual(dragged["parts"], default["parts"])
+
+    def test_the_chorus_is_where_the_song_gets_loud(self):
+        # Venus has the rule in Go (internal/videocut/domain/venuschorus.go): both read these songs to the same answer.
+        for case in json.loads(CHORUS.read_text(encoding="utf-8")):
+            with self.subTest(case["name"]):
+                bar, found = case["bar"], case["sections"]
+                times = np.arange(int(found[-1]["end"] * 22050 / 512) + 1) * 512 / 22050
+                rms = np.zeros(len(times), np.float32)
+                for s in found:
+                    rms[(times >= s["start"]) & (times < s["end"])] = s["loudness"]
+                st = {"downbeats": [bar * k for k in range(int(found[-1]["end"] / bar) + 1)], "segments": found}
+                segs, _ = music.sections(st, rms, times)
+                # One under two bars is part of the next here, and keeps a section of its own there.
+                for s in (s for s in found if s["end"] - s["start"] >= 2 * bar):
+                    middle = (s["start"] + s["end"]) / 2
+                    self.assertEqual(next(g["label"] for g in segs if g["start"] <= middle < g["end"]), s["want"])
 
     def test_no_chorus_takes_the_loudest_section_and_asks_to_listen(self):
         layout = [("intro", 0, 8), ("verse", 8, 24), ("bridge", 24, 40), ("verse", 40, 56), ("inst", 56, 72), ("outro", 72, 100)]
