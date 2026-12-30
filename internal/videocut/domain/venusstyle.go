@@ -9,7 +9,7 @@ package domain
 // venusStyleWords are the presets' sentences, without a full stop: the
 // planning joins them with ；. 人物优先 and 风景优先 ask for more of a
 // kind, never for that kind alone. 时间顺序 says nothing here: it keeps the
-// shooting order (VenusPlanning), and the default instruction starts with
+// shooting order (VenusStylePlanning), and the default instruction starts with
 // 按拍摄时间顺序. 智能推荐 says nothing: the model chooses as it would.
 var venusStyleWords = map[string]string{
 	VenusStylePeople:  "多用有人物的镜头，风景镜头照样可以用",

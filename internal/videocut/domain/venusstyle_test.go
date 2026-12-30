@@ -11,7 +11,7 @@ import (
 
 func TestTheStyleIsWordsForThePlanningModel(t *testing.T) {
 	// 智能推荐 says nothing, and 时间顺序 keeps the shooting order instead
-	// (VenusPlanning).
+	// (VenusStylePlanning).
 	// What a style says is held to whether it is open or not, so that opening
 	// one takes only its Open.
 	for _, style := range domain.VenusStyles {
@@ -63,8 +63,12 @@ func TestTheStyleIsTheAskOfThePlanningJob(t *testing.T) {
 		if got.Ask != sample.Planning.Ask || got.Chronological != sample.Planning.Chronological {
 			t.Errorf("%+v asks for %q, %v; the sample says %+v", sample.Settings, got.Ask, got.Chronological, sample.Planning)
 		}
-		// Only 智能推荐 is open, and it asks for nothing.
-		if now := domain.VenusPlanning(sample.Settings); now.Ask != "" || now.Chronological {
+		// Not open, it plans as 智能推荐, which asks for nothing.
+		want := domain.JobSettings{}
+		if domain.VenusOpenStyle(sample.Settings.Style) == sample.Settings.Style {
+			want = got
+		}
+		if now := domain.VenusPlanning(sample.Settings); now.Ask != want.Ask || now.Chronological != want.Chronological {
 			t.Errorf("%+v plans as %q, %v", sample.Settings, now.Ask, now.Chronological)
 		}
 	}
