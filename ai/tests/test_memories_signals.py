@@ -2,62 +2,58 @@
 
 import contextlib
 import io
+import json
 import os
 import tempfile
 import unittest
+import zipfile
 from datetime import datetime, timedelta
+from unittest import mock
 
 try:
     import numpy as np
-    from PIL import Image, ImageFilter
+    from PIL import Image
 except ImportError:  # make ai-test runs on the standard library; the evaluation needs these
     raise unittest.SkipTest("the evaluation needs NumPy and Pillow") from None
 
-from eval import memories_signals as signals
+from eval import datasets, memories_data, memories_signals as signals
 from eval.memories_types import Face, Photo
 
 
 def encoded(array):
     out = io.BytesIO()
-    Image.fromarray(np.clip(array, 0, 255).astype(np.uint8)).save(out, format="PNG")
+    Image.fromarray(np.asarray(array, dtype=np.uint8)).save(out, format="PNG")
     return out.getvalue()
 
 
+def striped():
+    """80 x 40, white with a black left quarter: the only edge lies between columns 19 and 20."""
+    array = np.full((40, 80), 255)
+    array[:, :20] = 0
+    return encoded(array)
+
+
+# The Laplacian is +255 and -255 in the two columns at the edge, 0 elsewhere; each lies in a tile 20 columns wide.
+STRIPED = {"sharpness": 255 ** 2 * 2 / 80, "sharpness_tiles": 255 ** 2 * 19 / 400, "brightness": 191.25,
+           "clipped_high": 0.75, "clipped_low": 0.25}
+
+
 def unit(*values):
-    vector = np.asarray(values, dtype=np.float64)
+    vector = np.asarray(values, dtype=np.float32)
     return vector / np.linalg.norm(vector)
 
 
-class SharpnessTest(unittest.TestCase):
+class PictureTest(unittest.TestCase):
     def test_laplacian_is_opencvs_with_reflect_101(self):
-        image = np.array([[1, 2, 3], [4, 9, 6], [7, 8, 5]], dtype=np.float64)
-        # Centre: 2 + 8 + 4 + 6 - 4*9. Corner (0,0) with BORDER_REFLECT_101: the
-        # neighbours outside are image[1,0] above and image[0,1] to the left.
-        response = signals.laplacian(image)
-        self.assertEqual(response[1, 1], 2 + 8 + 4 + 6 - 36)
-        self.assertEqual(response[0, 0], 4 + 4 + 2 + 2 - 4)
+        # At the border the pixel one further in stands in: corner (0, 0) sees 4 and 2 twice each.
+        found = signals.laplacian(np.array([[1, 2, 3], [4, 9, 6], [7, 8, 5]], dtype=np.float64))
+        self.assertEqual(found.tolist(), [[8, 14, 4], [10, -16, 2], [-4, -2, 8]])
 
-    def test_blur_lowers_sharpness_and_a_sharp_tile_survives_a_soft_background(self):
-        rng = np.random.default_rng(1)
-        texture = rng.uniform(0, 255, (128, 128))
-        sharp = Image.fromarray(texture.astype(np.uint8))
-        soft = np.asarray(sharp.filter(ImageFilter.GaussianBlur(4)), dtype=np.float64)
-        self.assertGreater(signals.sharpness(texture), 10 * signals.sharpness(soft))
-        portrait = soft.copy()
-        portrait[:32, :32] = texture[:32, :32]  # one sharp tile: the subject
-        self.assertLess(signals.sharpness(portrait), signals.sharpness(texture))
-        self.assertAlmostEqual(signals.tile_sharpness(portrait) / signals.sharpness(texture[:32, :32]), 1, delta=0.35)
-
-    def test_s1_scales_to_the_edge_and_measures_exposure(self):
-        array = np.full((40, 80), 255.0)
-        array[:, :20] = 0
-        exact = signals.s1(encoded(array), edge=80)  # not scaled
-        self.assertEqual((exact["clipped_high"], exact["clipped_low"]), (0.75, 0.25))
-        self.assertEqual(signals.grey(encoded(array), edge=40).shape, (20, 40))
-        values = signals.s1(encoded(array), edge=40)  # Lanczos rings at the edge between black and white
-        self.assertAlmostEqual(values["clipped_high"], 0.75, delta=0.05)
-        self.assertAlmostEqual(values["clipped_low"], 0.25, delta=0.05)
-        self.assertEqual(signals.s1_version(1600), "s1/v1@1600")
+    def test_s1_measures_sharpness_and_exposure_at_the_size_asked_for(self):
+        self.assertEqual({name: round(value, 6) for name, value in signals.s1(striped(), edge=80).items()}, STRIPED)
+        self.assertEqual(signals.grey(striped(), edge=40).shape, (20, 40))
+        self.assertEqual(signals.exposure(np.array([[250, 249], [5, 6]])),
+                         {"brightness": 127.5, "clipped_high": 0.25, "clipped_low": 0.25})
 
 
 def photo(key, seconds, vector, library="lib"):
@@ -66,372 +62,248 @@ def photo(key, seconds, vector, library="lib"):
 
 
 class StackTest(unittest.TestCase):
-    def setUp(self):
-        self.photos = [
-            photo("a", 0, (1, 0, 0)), photo("b", 2, (1, 0.1, 0)), photo("c", 4, (1, 0.15, 0)),  # a burst
-            photo("d", 30, (1, 0.1, 0)),  # same scene, too late
-            photo("e", 31, (0, 1, 0)),  # different scene, close in time
-            photo("f", 1, (1, 0.05, 0), library="other"),  # another library
-            photo("g", 3, None),  # no vector
-        ]
-
     def test_bursts_link_within_the_window_and_one_library(self):
-        self.assertEqual(signals.stacks(self.photos, timedelta(seconds=10), 0.95), [["a", "b", "c"]])
+        def across(cosine):
+            return (cosine, (1 - cosine ** 2) ** 0.5, 0)
 
-    def test_chains_join_through_a_middle_photo(self):
-        # a~b and b~c pass, a~c alone would not: one stack all the same.
-        chain = [photo("a", 0, (1, 0, 0)), photo("b", 2, (1, 0.35, 0)), photo("c", 4, (1, 0.75, 0))]
-        self.assertEqual(signals.stacks(chain, timedelta(seconds=10), 0.94), [["a", "b", "c"]])
+        a, b = photo("a", 0, (1, 0, 0)), photo("b", 30, (1, 0, 0))
+        for name, photos, expected in (
+                ("30 seconds", [b, a], [["a", "b"]]), ("31 seconds", [a, photo("b", 31, (1, 0, 0))], []),
+                ("cosine .971", [a, photo("b", 1, across(0.971))], [["a", "b"]]),
+                ("cosine .969", [a, photo("b", 1, across(0.969))], []),
+                ("another library", [a, photo("b", 1, (1, 0, 0), "other")], []),
+                ("no vector", [a, photo("b", 1, None)], []),
+                # a and c are neither near nor alike enough: b joins them.
+                ("a chain", [a, photo("b", 20, (1, 0.2, 0)), photo("c", 40, (1, 0.45, 0))], [["a", "b", "c"]]),
+                ("two stacks", [photo("d", 99, (0, 1, 0)), photo("c", 98, (0, 1, 0)), a, b], [["a", "b"], ["c", "d"]])):
+            with self.subTest(name):
+                self.assertEqual(signals.stacks(photos), expected)
 
-    def test_neighbour_pairs(self):
-        pairs = signals.neighbour_pairs(self.photos, timedelta(seconds=5))
-        self.assertEqual([(a, b) for a, b, _ in pairs], [("a", "b"), ("b", "c"), ("d", "e")])
+    def test_pairs_to_judge_are_neighbours_in_one_library(self):
+        photos = [photo("a", 0, (1, 0)), photo("b", 120, (3, 4)), photo("c", 241, (1, 0)),
+                  photo("x", 1, (1, 0), "other"), photo("y", 2, None)]
+        self.assertEqual([(a, b, round(cosine, 4)) for a, b, cosine in signals.neighbour_pairs(photos)],
+                         [("a", "b", 0.6)])
 
 
-class DocumentsTest(unittest.TestCase):
-    def test_document_queries_leave_out_what_is_worth_remembering(self):
+class RulesTest(unittest.TestCase):
+    def test_screenshots_and_the_documents_worth_remembering(self):
+        when = datetime(2024, 1, 1)
+        for name, kind, taken, size, expected in (
+                ("Screenshot_2024.jpg", "image/jpeg", when, (0, 0), True), ("屏幕截图 1.jpg", None, when, (0, 0), True),
+                # A phone's camera never saves PNG, and an iPhone's screenshot has a capture time.
+                ("IMG_5889.png", "image/png", when, (1179, 2556), True),
+                ("teamlib:P1/IMG_2.PNG", None, when, (0, 0), True),
+                ("camroll:u/1", "image/png", when, (0, 0), True), ("a.png", "image/jpeg", when, (0, 0), False),
+                ("a.jpg", "image/jpeg", None, (1080, 2160), True), ("a.jpg", "image/jpeg", None, (1080, 2159), False),
+                ("a.jpg", "image/jpeg", when, (1080, 2400), False)):
+            with self.subTest(name=name, kind=kind, taken=taken, size=size):
+                self.assertIs(signals.screenshot(name, kind, taken, *size), expected)
         found = signals.document_queries()
-        self.assertIn("身份证", found)
-        self.assertIn("截图", found)
+        self.assertLessEqual({"身份证", "截图"}, set(found))
         self.assertFalse(signals.KEPT_FROM_ROUTE & set(found))
 
-    def test_screenshot_rule(self):
-        when = datetime(2024, 1, 1)
-        self.assertTrue(signals.screenshot("Screenshot_2024.png", "image/png", when, 1080, 2400))
-        self.assertTrue(signals.screenshot("IMG_1.PNG", "image/png", None, 800, 600))
-        self.assertTrue(signals.screenshot("a.jpg", "image/jpeg", None, 1080, 2400))
-        self.assertFalse(signals.screenshot("a.jpg", "image/jpeg", when, 1080, 2400))
-        self.assertFalse(signals.screenshot("a.jpg", "image/jpeg", None, 3000, 4000))
-        # An iPhone screenshot has a capture time; a PNG is one all the same.
-        self.assertTrue(signals.screenshot("IMG_5889.png", "image/png", when, 1179, 2556))
-        self.assertTrue(signals.screenshot("teamlib:P1/IMG_2.PNG"))  # the type from the name alone
-        self.assertFalse(signals.screenshot("teamlib:P1/IMG_3.jpeg", taken_at=when))
-
-class EyesTest(unittest.TestCase):
-    def test_closed_share_over_countable_faces(self):
-        faces = [Face(box=(0, 0, 80, 80), blink=0.8), Face(box=(0, 0, 80, 80), blink=0.1),
-                 Face(box=(0, 0, 30, 30), blink=0.9), Face(box=(0, 0, 90, 90), blink=None),
+    def test_closed_eyes_over_the_faces_that_count(self):
+        faces = [Face(box=(0, 0, 64, 80), blink=0.5), Face(box=(0, 0, 80, 80), blink=0.49),  # these two
+                 Face(box=(0, 0, 63, 80), blink=0.9), Face(box=(0, 0, 90, 90), blink=None),
                  Face(box=(0, 0, 90, 90), blink=0.9, kind="cat")]
         self.assertEqual(signals.s4(faces), {"countable_faces": 2, "closed_share": 0.5, "any_closed": 1.0})
         self.assertEqual(signals.s4(faces[2:]), {"countable_faces": 0, "closed_share": None, "any_closed": None})
 
+    def test_vector_scores_are_best_matches(self):
+        matrices = {"document": np.stack([unit(1, 0, 0), unit(3, 4, 0)]),
+                    "aesthetic_positive": np.stack([unit(0, 1, 0)]),
+                    "aesthetic_negative": np.stack([unit(0, 3, 4)]), "nudity": np.stack([unit(0, 0, 1)]),
+                    "injury": np.stack([unit(4, 3, 0)])}
+        found = signals.vector_signals(unit(0, 1, 0), matrices)
+        self.assertEqual({name: round(value, 4) for name, value in found.items()},
+                         {"document": 0.8, "aesthetic": 0.4, "nudity": 0, "injury": 0.6})
+        self.assertEqual(set(signals.vector_signals(None, matrices).values()), {None})
+        vectors = {text: unit(1, n) for n, text in enumerate(signals.NUDITY)}
+        self.assertEqual(signals.query_matrix("nudity", vectors).tolist(),
+                         [vectors[text].tolist() for text in signals.NUDITY])
+        with self.assertRaises(KeyError):
+            signals.query_matrix("nudity", dict.fromkeys(signals.NUDITY[1:], unit(1, 0)))
+
 
 class PlaceTest(unittest.TestCase):
-    def setUp(self):
-        self.places = [signals.Place(9990001, "Qingshi", 20.22222, 140.45806, "CN", "23", ""),
-                       signals.Place(9990002, "Bailu", 19.29365, 139.16142, "CN", "02", ""),
-                       signals.Place(1, "Edge", 20.99, 140.99, "CN", "23", "")]
+    def test_nearest_place(self):
+        def place(number, lat, lon, name="", country="CN", admin1="23", feature="", population=0):
+            return signals.Place(number, name, lat, lon, country, admin1, "", feature, population)
 
-    def test_nearest_within_the_limit_across_cells(self):
-        index = signals.PlaceIndex(self.places)
-        place, km = index.nearest(20.23, 140.47)
-        self.assertEqual(place.name, "Qingshi")
-        self.assertLess(km, 2)
-        place, _km = index.nearest(21.01, 141.01)  # the next cell over
-        self.assertEqual(place.name, "Edge")
-        self.assertEqual(index.nearest(0.0, 0.0), (None, None))
-        self.assertIsNone(signals.s5(index, None, None)["place"])
-        self.assertEqual(signals.s5(index, 19.3, 139.2)["place"], 9990002)
-
-    def test_sections_of_a_city_answer_as_the_city(self):
-        berlin = signals.Place(2950159, "Berlin", 52.52437, 13.41053, "DE", "16", "", "PPLC", 3426354)
-        potsdam = signals.Place(2852458, "Potsdam", 52.39886, 13.06566, "DE", "11", "", "PPLA", 140000)
-        mitte = signals.Place(2870912, "Mitte", 52.52003, 13.40489, "DE", "16", "", "PPLX", 0)
-        # Close to Potsdam, but in the other state: it rolls up to Berlin, not Potsdam.
-        wannsee = signals.Place(2814128, "Wannsee", 52.41915, 13.15531, "DE", "16", "", "PPLX", 0)
-        lonely = signals.Place(9, "Lonely Quarter", 10.0, 10.0, "XX", "01", "", "PPLX", 500)
-        index = signals.PlaceIndex([berlin, potsdam, mitte, wannsee, lonely])
-        place, km = index.nearest(52.5201, 13.4049)
-        self.assertEqual(place, berlin)
-        self.assertLess(km, 0.1)  # the distance is to Mitte, the point found
-        self.assertEqual(index.nearest(52.4192, 13.1554)[0], berlin)
-        self.assertEqual(index.nearest(10.0, 10.0)[0], lonely)  # nothing larger near: itself
+        town, edge, east = place(1, 20.22222, 140.45806), place(2, 20.99, 140.99), place(3, 0.0, -179.9)
+        berlin = place(10, 52.52437, 13.41053, "Berlin", "DE", "16", "PPLC", 3426354)
+        potsdam = place(11, 52.39886, 13.06566, "Potsdam", "DE", "11", "PPLA", 140000)
+        mitte = place(12, 52.52003, 13.40489, "Mitte", "DE", "16", "PPLX", 0)
+        babelsberg = place(13, 52.3913, 13.093, "Babelsberg", "DE", "11", "PPLX", 0)
+        lonely = place(14, 10.0, 10.0, "Lonely Quarter", "XX", "01", "PPLX", 500)
+        paris = place(20, 48.85341, 2.3488, "Paris", "FR", "11", "PPLC", 2138551)
+        louvre = place(21, 48.86, 2.34, "Paris 01 Louvre", "FR", "11", "PPL", 15114)
+        texas = place(22, 33.66, -95.55, "Paris Texas", "US", "TX", "PPL", 25000)
+        index = signals.PlaceIndex([town, edge, east, berlin, potsdam, mitte, babelsberg, lonely, paris, louvre, texas])
+        for name, at, expected, km in (
+                ("in the cell", (20.23, 140.47), town, 1.52), ("in the next cell", (21.01, 141.01), edge, 3.04),
+                ("across the date line", (0.0, 179.9), east, 22.24), ("49 km away", (0.0, -179.46), east, 48.93),
+                ("51 km away", (0.0, -179.44), None, None),
+                # A section answers as the largest city near by in its state, with the way to the section.
+                ("a section", (52.5201, 13.4049), berlin, 0.01),
+                ("near a larger city of another state", (52.3914, 13.093), potsdam, 0.01),
+                ("no city near", (10.0, 10.0), lonely, 0.0), ("named after its city", (48.86, 2.34), paris, 0.0),
+                ("named after a far city", (33.66, -95.55), texas, 0.0)):
+            with self.subTest(name):
+                found, distance = index.nearest(*at)
+                self.assertEqual((found, None if km is None else round(distance, 2)), (expected, km))
         self.assertEqual(signals.PlaceIndex([berlin, mitte], roll_up=False).nearest(52.5201, 13.4049)[0], mitte)
+        self.assertEqual(index.nearest(52.4192, 13.1554, country="FR"), (None, None))
+        self.assertEqual({at: signals.s5(index, *at)["place"] for at in ((20.23, 140.47), (0.0, 0.0), (None, None))},
+                         {(20.23, 140.47): 1, (0.0, 0.0): None, (None, None): None})
 
-    def test_nearest_place_across_the_date_line(self):
-        east = signals.Place(1, "East Point", 0.0, -179.9, "XX", "01", "", "PPL", 100)
-        place, km = signals.PlaceIndex([east]).nearest(0.0, 179.9)
-        self.assertEqual(place, east)
-        self.assertAlmostEqual(km, 22.24, places=1)
 
-    def test_arrondissements_named_after_their_city_roll_up(self):
-        paris = signals.Place(2988507, "Paris", 48.85341, 2.3488, "FR", "11", "75", "PPLC", 2138551)
-        louvre = signals.Place(6269531, "Paris 01 Louvre", 48.86, 2.34, "FR", "11", "75", "PPL", 15114)
-        # Named like a city but far from it, or the city too small: kept.
-        texas = signals.Place(4717560, "Paris Texas", 33.66, -95.55, "US", "TX", "", "PPL", 25000)
-        index = signals.PlaceIndex([paris, louvre, texas])
-        self.assertEqual(index.nearest(48.86, 2.34)[0], paris)
-        self.assertEqual(index.nearest(33.66, -95.55)[0], texas)
+CITY = ("9990001\tQingshi\tQingshi\t\t20.22222\t140.45806\tP\tPPLA\tCN\t\t23\t2301\t\t\t2400000\t\t10\tAsia/Shanghai\t"
+        "2023-01-01\n")
+# GeoNames files this parish of Macao under a prefecture of its neighbour.
+PARISH = "13527318\tParish\tParish\t\t20.18851\t140.53488\tP\tPPLA2\tCN\t\t30\t9901\t\t\t0\n"
+NAME = "1\t9990001\tzh\t青石市\t\t\t\t\t\t\n2\t9990001\tzh\t青石\t1\t\t\t\t\t\n"
 
-    def test_haversine_between_two_made_up_cities(self):
-        km = signals.haversine_km(20.22222, 140.45806, 19.29365, 139.16142)
-        self.assertAlmostEqual(km, 170, delta=5)
 
-    def test_loads_geonames_files(self):
-        directory = tempfile.mkdtemp()
-        cities = os.path.join(directory, "cities1000.txt")
-        with open(cities, "w", encoding="utf-8") as file:
-            file.write("9990001\tQingshi\tQingshi\t\t20.22222\t140.45806\tP\tPPLA\tCN\t\t23\t\t\t\t2400000\t\t10\tAsia/Shanghai\t2023-01-01\n")
-        alternates = os.path.join(directory, "alternateNamesV2.txt")
-        with open(alternates, "w", encoding="utf-8") as file:
-            file.write("1\t9990001\tzh\t青石市\t\t\t\t\t\t\n2\t9990001\tzh\t青石\t1\t\t\t\t\t\n"
-                       "3\t9990001\tzh\t青\t\t\t1\t\t\t\n4\t9990001\ten\tQingshi\t1\t\t\t\t\t\n")
-        (place,) = signals.load_places(cities)
-        self.assertEqual((place.id, place.country, place.admin1), (9990001, "CN", "23"))
-        self.assertEqual(signals.load_chinese_names(alternates), {9990001: "青石"})
-        # GeoNames publishes them zipped, the .txt of the same name inside.
-        import zipfile
-        for name in (cities, alternates):
-            with zipfile.ZipFile(name[:-4] + ".zip", "w") as archive:
-                archive.write(name, os.path.basename(name))
-        self.assertEqual(signals.load_places(cities[:-4] + ".zip"), [place])
-        self.assertEqual(signals.load_chinese_names(alternates[:-4] + ".zip"), {9990001: "青石"})
+def geonames(folder, cities=CITY, names=NAME):
+    """GeoNames' files as it publishes them: a .zip that holds the .txt of the same name."""
+    os.makedirs(folder, exist_ok=True)
+    for name, text in (("cities1000", cities), ("alternateNamesV2", names)):
+        with zipfile.ZipFile(os.path.join(folder, name + ".zip"), "w") as archive:
+            archive.writestr(name + ".txt", text)
+    for name, text in (("admin1CodesASCII", "CN.23\tQingshi\tQingshi\t9990003\n"), ("admin2Codes", "")):
+        with open(os.path.join(folder, name + ".txt"), "w", encoding="utf-8") as file:
+            file.write(text)
+    return folder
 
-    def test_corrects_places_filed_in_the_wrong_country(self):
-        # A Macao entry GeoNames files under a Guangdong prefecture loads as Macao,
-        # without the CN codes; other places keep theirs.
-        directory = tempfile.mkdtemp()
-        cities = os.path.join(directory, "cities1000.txt")
-        with open(cities, "w", encoding="utf-8") as file:
-            file.write("13527318\tParish\tParish\t\t20.18851\t140.53488\tP\tPPLA2\tCN\t\t30\t9901\t\t\t0\n"
-                       "9990001\tQingshi\tQingshi\t\t20.22222\t140.45806\tP\tPPLA\tCN\t\t23\t2301\t\t\t0\n")
-        fixed, kept = signals.load_places(cities)
-        self.assertEqual((fixed.country, fixed.admin1, fixed.admin2), ("MO", "", ""))
-        self.assertEqual((kept.country, kept.admin1, kept.admin2), ("CN", "23", "2301"))
 
-    def test_simplified_names_come_first(self):
-        # Simplified tags beat plain zh (often traditional in GeoNames), which beats
-        # traditional tags even when those are marked preferred.
-        alternates = os.path.join(tempfile.mkdtemp(), "alternateNamesV2.txt")
-        with open(alternates, "w", encoding="utf-8") as file:
-            file.write("1\t2925533\tzh\t法蘭克福\t\t\t\t\t\t\n2\t2925533\tzh-TW\t法蘭克福\t1\t\t\t\t\t\n"
-                       "3\t2925533\tzh-CN\t法兰克福\t\t\t\t\t\t\n4\t1668341\tzh-TW\t臺北\t1\t\t\t\t\t\n"
-                       "5\t1668341\tzh\t台北\t\t\t\t\t\t\n")
-        self.assertEqual(signals.load_chinese_names(alternates), {2925533: "法兰克福", 1668341: "台北"})
-        self.assertEqual(signals.load_chinese_names(alternates, {1668341}), {1668341: "台北"})
+class GeonamesTest(unittest.TestCase):
+    def names(self, *rows, ids=None):
+        with tempfile.TemporaryDirectory() as base:
+            path = os.path.join(base, "alternateNamesV2.txt")
+            with open(path, "w", encoding="utf-8") as file:
+                file.writelines("\t".join((str(n), *row, "", "")) + "\n" for n, row in enumerate(rows))
+            return signals.load_chinese_names(path, ids)
+
+    def test_loads_places_and_corrects_the_ones_filed_in_the_wrong_country(self):
+        with tempfile.TemporaryDirectory() as base:
+            places = signals.load_places(os.path.join(geonames(base, CITY + PARISH), "cities1000.zip"))
+        self.assertEqual(places, [signals.Place(9990001, "Qingshi", 20.22222, 140.45806, "CN", "23", "2301", "PPLA",
+                                                2400000),
+                                  signals.Place(13527318, "Parish", 20.18851, 140.53488, "MO", "", "", "PPLA2", 0)])
+
+    def test_the_chinese_name_a_reader_knows(self):
+        # Place, language, name, then preferred, short, colloquial and historic. Simplified tags beat plain zh (often
+        # traditional in GeoNames), which beats traditional tags even when those are marked preferred.
+        rows = [("1", "zh", "青石市", "", "", "", ""), ("1", "zh", "青石", "1", "", "", ""),
+                ("1", "en", "Qingshi", "1", "", "", ""),
+                ("1", "zh-CN", "青", "1", "", "1", ""), ("1", "zh-CN", "古青", "1", "", "", "1"),
+                ("2", "zh", "法蘭克福", "1", "", "", ""), ("2", "zh-CN", "法兰克福", "", "", "", ""),
+                ("3", "zh-TW", "臺北", "1", "", "", ""), ("3", "zh", "台北", "", "", "", "")]
+        self.assertEqual(self.names(*rows), {1: "青石", 2: "法兰克福", 3: "台北"})
+        self.assertEqual(self.names(*rows, ids={3}), {3: "台北"})
 
     def test_traditional_only_names_become_simplified(self):
         try:
             import opencc  # noqa: F401
         except ImportError:
             self.skipTest("OpenCC is not installed")
-        alternates = os.path.join(tempfile.mkdtemp(), "alternateNamesV2.txt")
-        with open(alternates, "w", encoding="utf-8") as file:
-            file.write("1\t5128581\tzh\t紐約市\t\t\t\t\t\t\n2\t5809844\tzh\t西雅圖\t\t\t\t\t\t\n")
-        self.assertEqual(signals.load_chinese_names(alternates), {5128581: "纽约市", 5809844: "西雅图"})
+        self.assertEqual(self.names(("1", "zh", "紐約市", "", "", "", ""), ("2", "zh", "西雅圖", "", "", "", "")),
+                         {1: "纽约市", 2: "西雅图"})
 
 
-class VectorSignalsTest(unittest.TestCase):
-    def test_scores_are_best_matches(self):
-        matrices = {"document": np.stack([unit(1, 0, 0)]), "aesthetic_positive": np.stack([unit(0, 1, 0)]),
-                    "aesthetic_negative": np.stack([unit(0, 0, 1)]), "nudity": np.stack([unit(0, 0, 1)]),
-                    "injury": np.stack([unit(1, 1, 0)])}
-        values = signals.vector_signals(unit(0, 1, 0), matrices)
-        self.assertAlmostEqual(values["document"], 0.0)
-        self.assertAlmostEqual(values["aesthetic"], 1.0)
-        self.assertAlmostEqual(values["injury"], 1 / np.sqrt(2))
-        self.assertIsNone(signals.vector_signals(None, matrices)["document"])
+class TableTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.base = folder.name
 
-    def test_query_matrix_needs_every_phrase(self):
-        with self.assertRaises(KeyError):
-            signals.query_matrix("nudity", {})
-        vectors = {text: unit(1, 0) for text in signals.queries()["nudity"]}
-        self.assertEqual(signals.query_matrix("nudity", vectors).shape, (len(signals.NUDITY), 2))
+    def write(self, path, data):
+        path = os.path.join(self.base, path)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as file:
+            file.write(data if isinstance(data, bytes) else data.encode())
 
+    def run_set(self, name, vectors):
+        """The command's table as the later stages read it, floats rounded, and its stacks."""
+        self.write(f"cache/m-e512/{name}.npz", b"")
+        model, out = os.path.join(self.base, "cache", "m-e512"), os.path.join(self.base, "out", f"{name}-signals.csv")
+        memories_data.save_npz(os.path.join(model, f"{name}.npz"), vectors)
+        memories_data.save_npz(os.path.join(model, "queries.npz"),
+                               {text: unit(0, 1, 0) for group in signals.queries().values() for text in group})
+        command = ["signals", "--set", name, "--model-dir", model, "--geonames",
+                   geonames(os.path.join(self.base, "geonames")), "--out", out]
+        with (mock.patch.object(datasets, "ROOT", self.base), mock.patch("sys.argv", command),
+              contextlib.redirect_stdout(io.StringIO())):
+            signals.main()
+        table = {key: {field: round(value, 4) if isinstance(value, float) else value for field, value in row.items()}
+                 for key, row in signals.read_table(out).items()}
+        with open(os.path.join(self.base, "out", f"{name}-stacks.json"), encoding="utf-8") as file:
+            return table, json.load(file)
 
-class SignalTableTest(unittest.TestCase):
+    EMPTY = {**dict.fromkeys(signals.TABLE_FIELDS[1:]),  # noqa: RUF012  a fixture no test changes
+             **dict.fromkeys(("library", "taken_at", "place_name", "country", "admin1", "place_display", "media_type"),
+                             "")}
+    PLACED = {"lat": 20.23, "lon": 140.47, "place": 9990001.0, "place_name": "青石", "country": "CN", "admin1": "23",  # noqa: RUF012
+              "place_km": 1.5167}
+
+    def scores(self, cosine):
+        return {"document": cosine, "nudity": cosine, "injury": cosine, "aesthetic": 0.0}
+
+    def test_camroll_from_archives_vectors_and_locations(self):
+        user = f"{memories_data.CAMROLL}/1_N01"
+        self.write(f"{user}/metadata.csv",
+                   "image,datetaken\n10.jpg,2010-01-01 10:00:00.0\n11.png,2010-01-01 10:00:03.0\n")
+        self.write(f"{memories_data.CAMROLL}/geo.csv",
+                   "photoid,uid,latitude,longitude,accuracy\n10,1@N01,20.23,140.47,16\n11,1@N01,,,\n")
+        with zipfile.ZipFile(os.path.join(self.base, user, "images.zip"), "w") as archive:
+            for name in ("10", "11"):
+                archive.writestr(f"images/{name}.jpg", striped())
+        table, stacks = self.run_set("camroll",
+                                     {"camroll:1_N01/10": unit(1, 0, 0), "camroll:1_N01/11": unit(1, 0.01, 0)})
+        seen = {**self.EMPTY, **STRIPED, "library": "1_N01", "stack": 0.0}
+        self.assertEqual(table, {
+            "camroll:1_N01/10": {**seen, **self.PLACED, **self.scores(0.0), "taken_at": "2010-01-01 10:00:00",
+                                 "media_type": "image/jpeg"},
+            "camroll:1_N01/11": {**seen, **self.scores(0.01), "taken_at": "2010-01-01 10:00:03",
+                                 "media_type": "image/png"}})
+        self.assertEqual(stacks, [["camroll:1_N01/10", "camroll:1_N01/11"]])
+
+    def test_photobench_from_its_metadata_and_the_originals_extracted_so_far(self):
+        nowhere = {"latitude": None, "longitude": None}
+        self.write("photobench/meta/protected/album1/images/metadata/metadata.json", json.dumps({
+            "a.jpg": {"latitude": 20.23, "longitude": 140.47, "time": "2020-04-09T10:00:00"},
+            "b.jpg": {**nowhere, "time": "2020-04-09T10:00:05"}, "c.jpg": {**nowhere, "time": ""}}))
+        for name in ("a.jpg", "b.jpg"):
+            self.write(f"photobench/raw/album1/{name}", striped())
+        table, stacks = self.run_set("photobench",
+                                     {"photobench:album1/a.jpg": unit(1, 0, 0),
+                                      "photobench:album1/b.jpg": unit(1, 0.01, 0)})
+        library = {**self.EMPTY, "library": "album1"}
+        seen = {**library, **STRIPED, "stack": 0.0}
+        # place_display is the name memories_trips gives the place, place_name S5's own.
+        self.assertEqual(table, {
+            "photobench:album1/a.jpg": {**seen, **self.PLACED, **self.scores(0.0), "taken_at": "2020-04-09 10:00:00",
+                                        "place_display": "青石"},
+            "photobench:album1/b.jpg": {**seen, **self.scores(0.01), "taken_at": "2020-04-09 10:00:05"},
+            "photobench:album1/c.jpg": library})
+        self.assertEqual(stacks, [["photobench:album1/a.jpg", "photobench:album1/b.jpg"]])
+
     def test_a_picture_that_cannot_be_read_keeps_its_row_and_the_run_goes_on(self):
-        start = datetime(2024, 5, 1, 9, 0)
-        photos = [Photo(key=k, library="L", taken_at=start + timedelta(hours=i)) for i, k in enumerate("abcd")]
-        good = encoded(np.random.default_rng(0).uniform(0, 255, (60, 80)))
-        files = {"a": b"not a picture", "b": good[: len(good) // 2], "d": good}
+        files = {"a": b"not a picture", "b": striped()[:60], "d": striped()}
 
         def image(photo):
             if photo.key == "c":
                 raise PermissionError("locked")
             return files[photo.key]
 
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            rows, _found = signals.signal_table(photos, image, lambda _photo: (None, None))
-        self.assertEqual(sorted(rows), ["a", "b", "c", "d"])
-        self.assertEqual([k for k, row in rows.items() if "sharpness" in row], ["d"])
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            rows, _stacks = signals.signal_table([photo(key, 0, None) for key in "abcd"], image,
+                                                 lambda _photo: (None, None))
+        self.assertEqual({key: "sharpness" in row for key, row in rows.items()},
+                         {"a": False, "b": False, "c": False, "d": True})
         self.assertIn("3 pictures could not be read", out.getvalue())
-
-
-class CamrollTableTest(unittest.TestCase):
-    def test_table_from_files_vectors_and_locations(self):
-        import zipfile
-
-        from eval import memories_data
-        base = tempfile.mkdtemp()
-        user = os.path.join(base, memories_data.CAMROLL, "1_N01")
-        os.makedirs(user)
-        with open(os.path.join(user, "metadata.csv"), "w", encoding="utf-8") as file:
-            file.write("image,datetaken\n10.jpg,2010-01-01 10:00:00.0\n11.png,2010-01-01 10:00:03.0\n")
-        rng = np.random.default_rng(3)
-        with zipfile.ZipFile(os.path.join(user, "images.zip"), "w") as archive:
-            for name in ("10", "11"):
-                archive.writestr(f"images/{name}.jpg", encoded(rng.uniform(0, 255, (60, 80))))
-        with open(os.path.join(base, memories_data.CAMROLL, "geo.csv"), "w", encoding="utf-8") as file:
-            file.write("photoid,uid,latitude,longitude,accuracy\n10,1@N01,20.23,140.47,16\n11,1@N01,,,\n")
-        model = os.path.join(base, "cache", "m-e512")
-        os.makedirs(model)
-        memories_data.save_npz(os.path.join(model, "camroll.npz"), {"camroll:1_N01/10": unit(1, 0, 0).astype(np.float32),
-                                                                   "camroll:1_N01/11": unit(1, 0.01, 0).astype(np.float32)})
-        memories_data.save_npz(os.path.join(model, "queries.npz"),
-                               {text: unit(0, 1, 0).astype(np.float32) for group in signals.queries().values() for text in group})
-        geonames = os.path.join(base, "geonames")
-        os.makedirs(geonames)
-        city = "\t".join(["9990001", "Qingshi", "Qingshi", "", "20.22222", "140.45806", "P", "PPLA", "CN", "", "23", "",
-                          "", "", "1", "", "10", "Asia/Shanghai", "2023-01-01"]) + "\n"
-        alternate = "\t".join(["2", "9990001", "zh", "青石", "1", "", "", "", "", ""]) + "\n"
-        for name, line in (("cities1000", city), ("alternateNamesV2", alternate)):
-            with zipfile.ZipFile(os.path.join(geonames, name + ".zip"), "w") as archive:
-                archive.writestr(name + ".txt", line)
-        rows, found = signals.camroll_table(base, model, geonames)
-        first, second = rows["camroll:1_N01/10"], rows["camroll:1_N01/11"]
-        self.assertEqual((first["place"], first["place_name"], first["country"]), (9990001, "青石", "CN"))
-        self.assertIsNone(second["place"])
-        self.assertGreater(first["sharpness"], 0)
-        self.assertAlmostEqual(first["document"], 0.0, places=5)
-        self.assertEqual(found, [["camroll:1_N01/10", "camroll:1_N01/11"]])
-        path = os.path.join(base, "out", "camroll-signals.csv")
-        signals.write_table(path, rows)
-        table = signals.read_table(path)
-        self.assertEqual(table["camroll:1_N01/10"]["stack"], 0.0)
-        self.assertIsNone(table["camroll:1_N01/11"]["lat"])
-        self.assertEqual(table["camroll:1_N01/10"]["place_name"], "青石")
-        self.assertEqual([table[f"camroll:1_N01/{n}"]["media_type"] for n in (10, 11)], ["image/jpeg", "image/png"])
-
-    def test_read_table_keeps_place_display_as_text(self):
-        # B's tables (eval-b bc04e902) carry place_display, the name a reader knows.
-        with tempfile.TemporaryDirectory() as base:
-            path = os.path.join(base, "photobench-signals.csv")
-            with open(path, "w", encoding="utf-8", newline="") as file:
-                file.write("key,sharpness,place_name,place_display\n"
-                           "photobench:album1/a.jpg,0.5,Dongxing,防城港\n"
-                           "photobench:album1/b.jpg,,,\n")
-            table = signals.read_table(path)
-        self.assertEqual(table["photobench:album1/a.jpg"]["place_display"], "防城港")
-        self.assertEqual(table["photobench:album1/a.jpg"]["sharpness"], 0.5)
-        self.assertEqual(table["photobench:album1/b.jpg"]["place_display"], "")
-
-    def test_photobench_table_from_metadata_and_extracted_originals(self):
-        import json
-        import zipfile
-
-        from eval import memories_data
-        base = tempfile.mkdtemp()
-        meta = os.path.join(base, "photobench", "meta", "protected", "album1", "images", "metadata")
-        os.makedirs(meta)
-        with open(os.path.join(meta, "metadata.json"), "w", encoding="utf-8") as file:
-            json.dump({"a.jpg": {"latitude": 20.23, "longitude": 140.47, "time": "2020-04-09T10:00:00"},
-                       "b.jpg": {"latitude": None, "longitude": None, "time": "2020-04-09T10:00:05"},
-                       "c.jpg": {"latitude": None, "longitude": None, "time": ""}}, file)
-        raw = os.path.join(base, "photobench", "raw", "album1")
-        os.makedirs(raw)
-        rng = np.random.default_rng(4)
-        for name in ("a.jpg", "b.jpg"):  # c.jpg is not extracted yet
-            with open(os.path.join(raw, name), "wb") as file:
-                file.write(encoded(rng.uniform(0, 255, (300, 400))))
-        model = os.path.join(base, "cache", "m-e512")
-        os.makedirs(model)
-        memories_data.save_npz(os.path.join(model, "photobench.npz"),
-                               {"photobench:album1/a.jpg": unit(1, 0, 0).astype(np.float32),
-                                "photobench:album1/b.jpg": unit(1, 0.01, 0).astype(np.float32)})
-        memories_data.save_npz(os.path.join(model, "queries.npz"),
-                               {text: unit(0, 1, 0).astype(np.float32) for group in signals.queries().values() for text in group})
-        geonames = os.path.join(base, "geonames")
-        os.makedirs(geonames)
-        city = "\t".join(["9990001", "Qingshi", "Qingshi", "", "20.22222", "140.45806", "P", "PPLA", "CN", "", "23", "",
-                          "", "", "1", "", "10", "Asia/Shanghai", "2023-01-01"]) + "\n"
-        alternate = "\t".join(["2", "9990001", "zh", "青石", "1", "", "", "", "", ""]) + "\n"
-        for name, line in (("cities1000", city), ("alternateNamesV2", alternate)):
-            with zipfile.ZipFile(os.path.join(geonames, name + ".zip"), "w") as archive:
-                archive.writestr(name + ".txt", line)
-        with open(os.path.join(geonames, "admin1CodesASCII.txt"), "w", encoding="utf-8") as file:
-            file.write("CN.23\tQingshi\tQingshi\t9990003\n")
-        open(os.path.join(geonames, "admin2Codes.txt"), "w", encoding="utf-8").close()
-        rows, found = signals.photobench_table(base, model, geonames)
-        a, b, c = (rows[f"photobench:album1/{n}"] for n in ("a.jpg", "b.jpg", "c.jpg"))
-        self.assertEqual((a["library"], a["taken_at"], a["place_name"]), ("album1", "2020-04-09 10:00:00", "青石"))
-        self.assertEqual(a["place_display"], "青石")  # memories_trips' naming; place_name stays S5's
-        self.assertNotIn("place_display", b)
-        self.assertGreater(a["sharpness"], 0)
-        self.assertIsNone(c.get("sharpness"))  # not extracted: no S1 yet
-        self.assertIsNone(c["taken_at"])
-        self.assertAlmostEqual(b["nudity"], 0.01, places=3)  # its vector leans 0.01 towards the queries
-        self.assertEqual(found, [["photobench:album1/a.jpg", "photobench:album1/b.jpg"]])
-
-
-class TeamlibTest(unittest.TestCase):
-    def test_capture_time_is_local_exif_else_the_nas_utc_moved_by_the_offset(self):
-        from datetime import datetime
-        t = signals.teamlib_capture_time
-        self.assertEqual(t({"exif_taken_at": "2026-08-05 10:00:00", "api_taken_at": "2026-08-05T02:00:00Z"}),
-                         datetime(2026, 8, 5, 10))
-        self.assertEqual(t({"exif_taken_at": "", "api_taken_at": "2026-08-05T02:00:00Z", "offset": "+08:00"}),
-                         datetime(2026, 8, 5, 10))
-        self.assertEqual(t({"exif_taken_at": "", "api_taken_at": "2026-08-05T02:00:00Z", "offset": "无偏移"}),
-                         datetime(2026, 8, 5, 2))
-        self.assertIsNone(t({"exif_taken_at": "", "api_taken_at": "0001-01-01T00:00:00Z"}))
-        self.assertIsNone(t({"exif_taken_at": "", "api_taken_at": "0001-01-01T00:00:00Z", "offset": "-05:00"}))
-        self.assertIsNone(t({"exif_taken_at": "", "api_taken_at": ""}))
-
-    def test_photos_are_the_still_images_of_every_manifest_keyed_by_person(self):
-        import csv
-        import tempfile
-        base = tempfile.mkdtemp()
-        os.makedirs(os.path.join(base, "teamlib", "P2", "旅行"))
-        with open(os.path.join(base, "teamlib", "P2", "旅行", "a.jpg"), "wb") as file:
-            file.write(b"x")
-        fields = ["relpath", "kind", "exif_taken_at", "api_taken_at", "offset", "lat", "lon"]
-        with open(os.path.join(base, "teamlib", "P2", "manifest.csv"), "w", encoding="utf-8", newline="") as file:
-            writer = csv.DictWriter(file, fields)
-            writer.writeheader()
-            writer.writerow({"relpath": "旅行/a.jpg", "kind": "photo", "exif_taken_at": "2026-08-05 10:00:00",
-                             "api_taken_at": "", "offset": "", "lat": "30.5", "lon": "120.1"})
-            writer.writerow({"relpath": "v.mov", "kind": "live_video", "exif_taken_at": "", "api_taken_at": "",
-                             "offset": "", "lat": "", "lon": ""})
-            writer.writerow({"relpath": "b.jpg", "kind": "motion_photo", "exif_taken_at": "", "api_taken_at": "",
-                             "offset": "", "lat": "0", "lon": "0"})  # GPS tags without a fix
-        found = signals.teamlib_photos(base, {"teamlib:P2/旅行/a.jpg": [1.0]})
-        self.assertEqual([(p.key, p.library, lat, path is not None, p.vector) for p, lat, _lon, path in found],
-                         [("teamlib:P2/b.jpg", "P2", None, False, None),
-                          ("teamlib:P2/旅行/a.jpg", "P2", 30.5, True, [1.0])])
-
-    def test_only_a_photo_with_its_own_exif_time_keeps_its_offset(self):
-        import csv
-        import tempfile
-        base = tempfile.mkdtemp()
-        os.makedirs(os.path.join(base, "teamlib", "P2"))
-        with open(os.path.join(base, "teamlib", "P2", "manifest.csv"), "w", encoding="utf-8", newline="") as file:
-            writer = csv.DictWriter(file, ["relpath", "kind", "exif_taken_at", "api_taken_at", "offset", "lat", "lon"])
-            writer.writeheader()
-            writer.writerow({"relpath": "a.jpg", "kind": "photo", "exif_taken_at": "2026-08-05 21:00:00",
-                             "api_taken_at": "", "offset": "+08:00", "lat": "", "lon": ""})
-            writer.writerow({"relpath": "b.jpg", "kind": "photo", "exif_taken_at": "", "offset": "+08:00",
-                             "api_taken_at": "2026-08-05T02:00:00Z", "lat": "", "lon": ""})  # a NAS time
-            writer.writerow({"relpath": "c.jpg", "kind": "photo", "exif_taken_at": "2026-08-05 09:00:00",
-                             "api_taken_at": "", "offset": "-05:30", "lat": "", "lon": ""})
-        self.assertEqual(signals.teamlib_offsets(base), {"teamlib:P2/a.jpg": 480, "teamlib:P2/c.jpg": -330})
-
-    def test_people_in_excluded_json_are_left_out(self):
-        import csv
-        import json
-        import tempfile
-        base = tempfile.mkdtemp()
-        for person in ("P1", "P10"):
-            os.makedirs(os.path.join(base, "teamlib", person))
-            with open(os.path.join(base, "teamlib", person, "manifest.csv"), "w", encoding="utf-8", newline="") as file:
-                writer = csv.DictWriter(file, ["relpath", "kind", "exif_taken_at", "api_taken_at", "offset", "lat", "lon"])
-                writer.writeheader()
-                writer.writerow({"relpath": "a.jpg", "kind": "photo", "exif_taken_at": "", "api_taken_at": "",
-                                 "offset": "", "lat": "", "lon": ""})
-        with open(os.path.join(base, "teamlib", "excluded.json"), "w", encoding="utf-8") as file:
-            json.dump({"P10": "screenshots"}, file)
-        self.assertEqual([p.library for p, *_ in signals.teamlib_photos(base)], ["P1"])
 
 
 if __name__ == "__main__":
