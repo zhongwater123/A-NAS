@@ -207,8 +207,9 @@ func (s *Store) catalogSong(project *venusProject) {
 	project.settings.Song.Replaced = replaced
 }
 
-// OpenVenusSong opens owner's project id's song to listen to: a song of the
-// catalog, or the one imported. The caller closes it.
+// OpenVenusSong opens owner's project id's song as it came: a song of the
+// catalog, or the one imported. Exporting reads it; ListenVenusSong is what
+// a browser plays. The caller closes it.
 func (s *Store) OpenVenusSong(ctx context.Context, owner, id string) (CatalogAudio, error) {
 	var settings domain.VenusSettings
 	if id == VenusSampleID {
@@ -239,5 +240,6 @@ func (s *Store) OpenVenusSong(ctx context.Context, owner, id string) (CatalogAud
 	if contentType == "" {
 		contentType = audioType(filepath.Ext(row.Title))
 	}
-	return CatalogAudio{File: file, ContentType: contentType, Tag: "song-" + row.Sha}, nil
+	return CatalogAudio{File: file, ContentType: contentType, Tag: "song-" + row.Sha,
+		seconds: row.Duration, playback: filepath.Join(filepath.Dir(s.songPath(row.Sha)), playbackFile)}, nil
 }

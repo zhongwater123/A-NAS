@@ -2869,7 +2869,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** One of the catalog's songs, to listen to before choosing it (试听), with Range support */
+        /**
+         * One of the catalog's songs, to listen to before choosing it (试听), with Range support
+         * @description What browsers play: a song in MP4 or WAV as it is, any other from a WAV of its samples, as Safari starts a FLAC or an MP3 of changing bitrate in the wrong place. The first request for a song waits a few seconds while the WAV is made. One that cannot be made is media_unavailable (503), or not_audio (422) when the song cannot be decoded; the song's own file is not sent instead.
+         */
         get: operations["getVideoCutCatalogSongAudio"];
         put?: never;
         post?: never;
@@ -3074,7 +3077,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The project's song, to listen to and for the film page's preview, with Range support */
+        /**
+         * The project's song, to listen to and for the film page's preview, with Range support
+         * @description What browsers play: a song in MP4 or WAV as it is, any other from a WAV of its samples, as Safari starts a FLAC or an MP3 of changing bitrate in the wrong place. The first request for a song waits a few seconds while the WAV is made. One that cannot be made is media_unavailable (503), or not_audio (422) when the song cannot be decoded; the song's own file is not sent instead.
+         */
         get: operations["getVideoCutSongAudio"];
         put?: never;
         post?: never;
@@ -16807,6 +16813,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ProductError"];
+            503: components["responses"]["ProductError"];
         };
     };
     listVideoCutProjects: {
@@ -17291,6 +17299,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            422: components["responses"]["ProductError"];
+            503: components["responses"]["ProductError"];
         };
     };
     reportVideoCutProject: {
