@@ -27,7 +27,11 @@ func (h *handler) handleAssistantKey(w http.ResponseWriter, r *http.Request) {
 	)
 	switch r.Method {
 	case http.MethodGet:
-		state, err = h.assistantKey.AssistantKey(r.Context())
+		if r.URL.RawQuery == wire.AssistantKeyCheck {
+			state, err = h.assistantKey.CheckAssistantKey(r.Context())
+		} else {
+			state, err = h.assistantKey.AssistantKey(r.Context())
+		}
 	case http.MethodPut:
 		var request wire.AssistantKeyRequest
 		if err := decodeRequest(r, &request); err != nil || !assistantkey.ValidKey(request.Key) {
@@ -35,8 +39,11 @@ func (h *handler) handleAssistantKey(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		state, err = h.assistantKey.SetAssistantKey(r.Context(), request.Key)
-		if err == nil {
-			h.logger.InfoContext(r.Context(), "assistant key saved")
+		switch {
+		case err == nil && state.Check == assistantkey.Refused:
+			h.logger.InfoContext(r.Context(), "assistant key refused by the model, not saved")
+		case err == nil:
+			h.logger.InfoContext(r.Context(), "assistant key saved", "check", state.Check)
 		}
 	default:
 		state, err = h.assistantKey.DeleteAssistantKey(r.Context())

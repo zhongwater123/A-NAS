@@ -9,7 +9,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -24,6 +27,7 @@ import (
 
 	"github.com/zhongwater123/A-NAS/internal/accountid"
 	"github.com/zhongwater123/A-NAS/internal/assistantkey"
+	"github.com/zhongwater123/A-NAS/internal/atomicfile"
 )
 
 // The AI assistant (ADR 0024) is on while the administrator's DeepSeek key is saved
@@ -207,18 +211,107 @@ func (e *Executor) AssistantKey(ctx context.Context) (assistantkey.State, error)
 	return state, nil
 }
 
+// CheckAssistantKey is AssistantKey with DeepSeek asked, through the running gateway,
+// about the key saved (#952 P0-9): a key that worked when it was saved may have been
+// revoked since, and one saved before the check existed was never asked about.
+func (e *Executor) CheckAssistantKey(ctx context.Context) (assistantkey.State, error) {
+	state, err := e.AssistantKey(ctx)
+	if err == nil && state.Configured && state.Gateway == assistantkey.Running {
+		state.Check = e.checkAssistantGateway(ctx)
+	}
+	return state, err
+}
+
+// How long the key's check waits for the gateway to listen after its restart, and for
+// DeepSeek's answer to GET /v1/models, which costs no tokens.
+const (
+	assistantGatewayStart = 10 * time.Second
+	assistantCheckAnswer  = 15 * time.Second
+)
+
+// Once saving or deleting the key has begun it runs to an end of its own, whatever becomes of
+// the request that asked for it (the page closed or reloaded, the connection lost): a check
+// cut short would keep a key DeepSeek refuses and drop the one before it, and a deletion
+// stopped halfway would leave the gateway running with the key it deleted. assistantKeyChange
+// bounds it, and assistantMu is held as long: well past a gateway restart (systemd stops the
+// old one within 90 s by default), assistantGatewayStart and assistantCheckAnswer, with every
+// member's assistant to prepare after. assistantKeyRollback bounds putting the key before
+// back, after a save that ran out of that time or one the Host Agent's exit cut short.
+const (
+	assistantKeyChange   = 5 * time.Minute
+	assistantKeyRollback = time.Minute
+)
+
+// checkAssistantGateway asks DeepSeek, through the gateway and with the key it holds, for
+// its models: what the answer says of the key (assistantkey.CheckOf), Unverified when the
+// gateway does not listen within assistantGatewayStart or DeepSeek does not answer.
+func (e *Executor) checkAssistantGateway(ctx context.Context) string {
+	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		var dialer net.Dialer
+		return dialer.DialContext(ctx, "unix", e.assistantGateway)
+	}, DisableKeepAlives: true}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport, Timeout: assistantCheckAnswer}
+	started := time.Now()
+	for {
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://gateway/v1/models", nil)
+		if err != nil {
+			return assistantkey.Unverified
+		}
+		response, err := client.Do(request)
+		if err == nil {
+			_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 1<<20))
+			_ = response.Body.Close()
+			return assistantkey.CheckOf(response.StatusCode)
+		}
+		// Not listening yet: the gateway restarted moments ago.
+		var dial *net.OpError
+		if !errors.As(err, &dial) || dial.Op != "dial" || time.Since(started) >= assistantGatewayStart {
+			e.logger.Warn("the model gateway could not be asked about the assistant's key", "error", err)
+			return assistantkey.Unverified
+		}
+		select {
+		case <-ctx.Done():
+			return assistantkey.Unverified
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+}
+
 // SetAssistantKey saves the administrator's key, encrypted with the machine's credential key,
-// restarts the gateway with it and prepares the assistant of every active member. A member
-// who cannot be prepared does not keep the others from theirs.
+// restarts the gateway with it and asks DeepSeek about it (#952 P0-9). A key DeepSeek refuses
+// is not kept: the key saved before, or none, is put back, and the state says Refused. A key
+// it could not be asked about is kept and the state says Unverified. A kept key turns on the
+// assistant of every active member; a member who cannot be prepared does not keep the others
+// from theirs. The request going away does not stop it (assistantKeyChange).
 func (e *Executor) SetAssistantKey(ctx context.Context, key string) (assistantkey.State, error) {
 	if !assistantkey.ValidKey(key) {
 		return assistantkey.State{}, errors.New("invalid assistant key")
 	}
 	e.assistantMu.Lock()
 	defer e.assistantMu.Unlock()
+	// A request given up while it waited for the lock changes nothing.
+	if err := ctx.Err(); err != nil {
+		return assistantkey.State{}, err
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), assistantKeyChange)
+	defer cancel()
 	path := e.assistantCredentialPath()
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return assistantkey.State{}, fmt.Errorf("prepare the credential store: %w", err)
+	}
+	// The key saved before, to put back if DeepSeek refuses this one: a second name for its
+	// file, which takes no room on disk, and which a rename puts back in place even on a full
+	// disk (restoreAssistantKey). A copy that a save stopped halfway left is removed first.
+	backup := path + assistantKeyBefore
+	if err := os.Remove(backup); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return assistantkey.State{}, fmt.Errorf("clear the assistant's key before: %w", err)
+	}
+	hadKey := true
+	if err := os.Link(path, backup); errors.Is(err, os.ErrNotExist) {
+		hadKey = false
+	} else if err != nil {
+		return assistantkey.State{}, fmt.Errorf("keep the assistant's key before: %w", err)
 	}
 	// The key reaches systemd-creds on its standard input, never on a command line, and the
 	// credential comes back on its standard output. The machine's own credential key
@@ -234,11 +327,45 @@ func (e *Executor) SetAssistantKey(ctx context.Context, key string) (assistantke
 	}
 	// Whole on disk before the gateway restarts with it, also across a power cut.
 	if err := writeAtomic(path, encrypted, 0o600); err != nil {
+		_ = os.Remove(backup)
 		return assistantkey.State{}, fmt.Errorf("save the assistant's key: %w", err)
 	}
+	// The gateway reads the key as it starts: the restart is waited for, so that what answers
+	// the check holds the new key. A gateway that did not restart may still hold the old one,
+	// and is not asked.
 	var failures []error
-	for _, command := range [][]string{{"restart", "--no-block", assistantGatewayUnit}, {"start", "--no-block", assistantWakerUnit},
-		{"start", "--no-block", assistantPlannerUnit}} {
+	check := assistantkey.Unverified
+	if output, err := e.runner.Run(ctx, "systemctl", []string{"restart", assistantGatewayUnit}, ""); err != nil {
+		failures = append(failures, commandError("restart "+assistantGatewayUnit, err, output))
+	} else {
+		check = e.checkAssistantGateway(ctx)
+	}
+	// A check that assistantKeyChange cut short decided nothing of the key: it is not kept,
+	// as one refused is not, and the request says that it ran out of time.
+	outOfTime := check == assistantkey.Unverified && ctx.Err() != nil
+	if check == assistantkey.Refused || outOfTime {
+		restore, cancelRestore := context.WithTimeout(context.WithoutCancel(ctx), assistantKeyRollback)
+		defer cancelRestore()
+		if err := e.restoreAssistantKey(restore, path, backup, hadKey); err != nil {
+			e.logger.Error("the assistant's new key is not kept, and the key before is not fully back", "error", err)
+			return assistantkey.State{}, err
+		}
+		if outOfTime {
+			return assistantkey.State{}, errors.New("save the assistant's key: DeepSeek did not answer in time; the key before stays")
+		}
+		state, err := e.AssistantKey(restore)
+		state.Check = check
+		return state, err
+	}
+	// The key is kept: the key before goes, on disk before anything else, since a second name
+	// that a power cut brought back would put the key before over this one as the Host Agent
+	// starts (RecoverAssistantKey).
+	if hadKey {
+		if err := removeSynced(backup); err != nil {
+			failures = append(failures, fmt.Errorf("delete the assistant's key before: %w", err))
+		}
+	}
+	for _, command := range [][]string{{"start", "--no-block", assistantWakerUnit}, {"start", "--no-block", assistantPlannerUnit}} {
 		if output, err := e.runner.Run(ctx, "systemctl", command, ""); err != nil {
 			failures = append(failures, commandError(command[0]+" "+command[2], err, output))
 		}
@@ -251,19 +378,121 @@ func (e *Executor) SetAssistantKey(ctx context.Context, key string) (assistantke
 	if err := errors.Join(failures...); err != nil {
 		e.logger.Error("the assistant's key is saved, but not every assistant is ready", "error", err)
 	}
-	return e.AssistantKey(ctx)
+	state, err := e.AssistantKey(ctx)
+	state.Check = check
+	return state, err
+}
+
+// assistantKeyBefore names, after the key's file, the key saved before while a new one is
+// asked about (SetAssistantKey).
+const assistantKeyBefore = ".before"
+
+// syncDir makes what a directory holds survive a power cut; tests watch it.
+var syncDir = atomicfile.SyncDir
+
+// removeSynced removes name, already gone or not, so that a power cut does not bring it back.
+func removeSynced(name string) error {
+	if err := os.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return syncDir(filepath.Dir(name))
+}
+
+// RecoverAssistantKey finishes a save of the key that the Host Agent's exit cut short (a
+// crash, an update restarting it, a power cut), as the Host Agent starts. Such a save leaves
+// the key before beside the key's file: while that is still the same file, the new key was
+// never written and the second name goes; otherwise DeepSeek may not have answered for the
+// new key, which is not kept, and the key before is put back, as for one refused (#1346).
+// A save that DeepSeek had accepted and that stopped just before removing the second name
+// loses its key the same way; the page then shows the key before. A first key, with none before
+// it, leaves no second name: one cut short stays, and the page's check tells whether DeepSeek
+// takes it.
+func (e *Executor) RecoverAssistantKey(ctx context.Context) error {
+	e.assistantMu.Lock()
+	defer e.assistantMu.Unlock()
+	path := e.assistantCredentialPath()
+	backup := path + assistantKeyBefore
+	before, err := os.Stat(backup)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("inspect the assistant's key before: %w", err)
+	}
+	if current, err := os.Stat(path); err == nil && os.SameFile(before, current) {
+		if err := os.Remove(backup); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("clear the assistant's key before: %w", err)
+		}
+		return nil
+	}
+	e.logger.Warn("a save of the assistant's key was cut short; the key before is put back")
+	// Once the key before is back in place the gateway must restart with it, even if the Host
+	// Agent is told to stop meanwhile: nothing would be left to recover.
+	restore, cancel := context.WithTimeout(context.WithoutCancel(ctx), assistantKeyRollback)
+	defer cancel()
+	return e.restoreAssistantKey(restore, path, backup, true)
+}
+
+// restoreAssistantKey puts back the key saved before a refused one (backup, when hadKey)
+// and restarts the gateway with it; with none, the refused key is deleted and the gateway
+// stopped, which nothing else had started for it. The refused key's file never stays: when
+// the key before cannot be put back, it is deleted and the gateway stopped, and the error
+// says so. A gateway that does not restart may still hold the refused key, which the
+// page's check then shows.
+func (e *Executor) restoreAssistantKey(ctx context.Context, path, backup string, hadKey bool) error {
+	var failures []error
+	if hadKey {
+		err := os.Rename(backup, path)
+		if err == nil {
+			// Back on disk also across a power cut, before the gateway restarts with it. The
+			// gateway restarts even when that sync fails: the key is back in place, and the
+			// gateway would otherwise go on with the refused one.
+			if err := syncDir(filepath.Dir(path)); err != nil {
+				failures = append(failures, fmt.Errorf("put back the assistant's key before: %w", err))
+			}
+			if output, err := e.runner.Run(ctx, "systemctl", []string{"restart", "--no-block", assistantGatewayUnit}, ""); err != nil {
+				failures = append(failures, commandError("restart "+assistantGatewayUnit+" with the key before", err, output))
+			}
+			return errors.Join(failures...)
+		}
+		failures = append(failures, fmt.Errorf("put back the assistant's key before: %w", err))
+	}
+	// Gone across a power cut too, or the gateway would start with it at boot.
+	if err := removeSynced(path); err != nil {
+		failures = append(failures, fmt.Errorf("delete the refused assistant key: %w", err))
+	}
+	if output, err := e.systemctlWithoutKey(ctx, "stop", assistantGatewayUnit); err != nil {
+		failures = append(failures, commandError("stop the model gateway", err, output))
+	}
+	return errors.Join(failures...)
 }
 
 // DeleteAssistantKey deletes the key and turns every member's assistant off: its entry
 // points no longer start it and what runs stops. Their folders, conversations, memory,
-// scheduled tasks and secrets stay, so saving a key again brings each back as it was.
+// scheduled tasks and secrets stay, so saving a key again brings each back as it was. The
+// request going away does not stop it (assistantKeyChange).
 func (e *Executor) DeleteAssistantKey(ctx context.Context) (assistantkey.State, error) {
 	e.assistantMu.Lock()
 	defer e.assistantMu.Unlock()
-	if err := os.Remove(e.assistantCredentialPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return assistantkey.State{}, fmt.Errorf("delete the assistant's key: %w", err)
+	// A request given up while it waited for the lock changes nothing.
+	if err := ctx.Err(); err != nil {
+		return assistantkey.State{}, err
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), assistantKeyChange)
+	defer cancel()
+	// The key before goes first: an exit between the two leaves the key saved, not a second name
+	// that the next start would put back. Both stay gone across a power cut, or the gateway
+	// would start again at boot with a key the administrator deleted.
+	path := e.assistantCredentialPath()
+	for _, name := range []string{path + assistantKeyBefore, path} {
+		if err := os.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return assistantkey.State{}, fmt.Errorf("delete the assistant's key: %w", err)
+		}
 	}
 	var failures []error
+	if err := syncDir(filepath.Dir(path)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		failures = append(failures, fmt.Errorf("delete the assistant's key: %w", err))
+	}
 	if output, err := e.systemctlWithoutKey(ctx, "stop", assistantWakerUnit, assistantPlannerUnit, assistantGatewayUnit); err != nil {
 		failures = append(failures, commandError("stop the model gateway", err, output))
 	}

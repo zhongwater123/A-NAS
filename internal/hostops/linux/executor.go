@@ -90,6 +90,9 @@ type Options struct {
 	// Logger receives what background work, such as converting the data
 	// volume, reports after the request that started it returned.
 	Logger *slog.Logger
+	// AssistantGateway is the model gateway's socket, which the key is
+	// checked through; under SystemRoot by default.
+	AssistantGateway string
 }
 
 type Executor struct {
@@ -152,6 +155,8 @@ type Executor struct {
 	// assistantMu orders saving and deleting the assistant's key with preparing,
 	// enabling and disabling members' assistants, so the units always follow the key.
 	assistantMu sync.Mutex
+	// assistantGateway is the model gateway's socket (Options).
+	assistantGateway string
 	// operations is the journal of data-volume operations by plan ID.
 	operationsMu    sync.Mutex
 	operations      map[string]*volumeOperation
@@ -200,6 +205,10 @@ func NewExecutor(resolver DeviceResolver, runner CommandRunner, options Options)
 	}
 	if executor.now == nil {
 		executor.now = time.Now
+	}
+	executor.assistantGateway = options.AssistantGateway
+	if executor.assistantGateway == "" {
+		executor.assistantGateway = filepath.Join(executor.systemRoot, "run", "anas-assistant-gw", "model.sock")
 	}
 	executor.logger = options.Logger
 	if executor.logger == nil {
