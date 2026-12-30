@@ -41,7 +41,7 @@ func (s *Service) RemoveAccount(ctx context.Context, removal AccountRemoval) (st
 	s.commitMu.Lock()
 	defer s.commitMu.Unlock()
 	var album string
-	var unused unusedObjects
+	var unused []string
 	err := s.withTx(ctx, func(tx *sql.Tx) error {
 		lib, err := s.privateLibrary(ctx, tx, removal.UserID)
 		if errors.Is(err, ErrNotFound) {
@@ -74,7 +74,7 @@ func (s *Service) RemoveAccount(ctx context.Context, removal AccountRemoval) (st
 				return fmt.Errorf("remove the private library: %w", err)
 			}
 		}
-		if unused, err = forgetUnusedObjects(ctx, tx, objects); err != nil {
+		if unused, err = s.forgetUnusedObjects(ctx, tx, objects); err != nil {
 			return err
 		}
 		return s.forgetAccount(ctx, tx, removal.UserID)
@@ -83,10 +83,11 @@ func (s *Service) RemoveAccount(ctx context.Context, removal AccountRemoval) (st
 		return "", err
 	}
 	// The library is gone once the transaction commits. A retry cannot find
-	// it. Report the failure without logging object paths or losing the
-	// album's name for the administrator's notice.
+	// it; ExpireTrash removes what is left of its files. Report the failure
+	// without logging object paths or losing the album's name for the
+	// administrator's notice.
 	if err := s.removeObjectFiles(unused); err != nil {
-		slog.WarnContext(ctx, "photo file cleanup incomplete after account removal")
+		slog.WarnContext(ctx, "photo file cleanup incomplete after account removal; it is tried again every hour")
 	}
 	return album, nil
 }

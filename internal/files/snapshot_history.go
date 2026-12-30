@@ -262,7 +262,8 @@ func (s *Service) annotateRemoved(ctx context.Context, spaceID string, items []R
 		item := &items[index]
 		folder, name := path.Split(item.Path)
 		if err := s.store.db.QueryRowContext(ctx,
-			"SELECT EXISTS (SELECT 1 FROM trash WHERE space_id = ? AND original_path = ? AND original_name = ?)",
+			`SELECT EXISTS (SELECT 1 FROM trash t LEFT JOIN entries e ON e.id = t.entry_id
+WHERE t.space_id = ? AND t.original_path = ? AND t.original_name = ? AND NOT `+unsettledTrash+")",
 			spaceID, strings.TrimSuffix(folder, "/"), name,
 		).Scan(&item.InTrash); err != nil {
 			return err
