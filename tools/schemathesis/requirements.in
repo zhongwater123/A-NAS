@@ -7,4 +7,4 @@
 #    uv pip compile --universal --generate-hashes --python-version 3.13 requirements.in -o requirements.txt
 # and run `make test`: the test reads the tool's requests, not its report, and
 # fails when the tool no longer asks an operation or gets other answers.
-schemathesis==4.34.4
+schemathesis==4.36.5
